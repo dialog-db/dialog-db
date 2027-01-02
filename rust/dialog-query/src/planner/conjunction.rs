@@ -1274,10 +1274,11 @@ impl Conjunction {
     /// [`weigh`](Self::weigh) finds by the sizes of what the plan reads.
     ///
     /// A plan that computes something may not need to weigh. Its first read is
-    /// made whichever way is chosen, and where that finds [`FEW`] rows the loop
-    /// looks these up. Weighing reads the others from their starts meanwhile,
-    /// so a page that names one entity fetched the rows its lists hold of
-    /// every other. That begins once it can't be for nothing, or costs little
+    /// made whichever way is chosen, and where that finds few rows
+    /// ([`begins_with_few`](Self::begins_with_few)) the loop looks these up.
+    /// Weighing reads the others from their starts meanwhile, so a page that
+    /// names one entity fetched the rows its lists hold of every other. That
+    /// begins once it can't be for nothing, or costs little
     /// ([`begins_beside_first`](Self::begins_beside_first)).
     async fn decide<'a, Env>(
         &self,
@@ -1362,28 +1363,46 @@ impl Conjunction {
     /// ([`MUCH_LARGER`]), which makes it cheap to read them from their starts.
     /// It is asked again whenever something arrives, and doesn't end where none
     /// of these is so.
-    async fn begins_beside_first<'a, Env>(&self, row: &Match, env: &'a Env)
+    fn begins_beside_first<'a, Env>(
+        &self,
+        row: &Match,
+        env: &'a Env,
+    ) -> impl Future<Output = ()> + use<'a, Env>
     where
         Env: crate::Scope<'a>,
     {
         let mut reads = self.steps.iter().filter(|step| !is_computed(step));
-        let Some(first) = reads.next() else {
-            return;
-        };
-        let Some(range) = Self::stored_range(first, row) else {
-            return;
+        let first = reads.next();
+        let range = first.and_then(|first| Self::stored_range(first, row));
+        let reach = match first {
+            Some(Plan::Concept(_, query)) => {
+                MergeInput::relation_field(query).map(|(_, field)| Reach::of(field.the()))
+            }
+            _ => None,
         };
         let others: Vec<_> = reads
             .filter_map(|step| Self::stored_range(step, row))
             .collect();
+        Self::begins_beside(range, reach, others, env)
+    }
+
+    /// [`begins_beside_first`](Self::begins_beside_first) of what the first
+    /// read is of and the ranges of the others.
+    async fn begins_beside<'a, Env>(
+        range: Option<Selector<Constrained>>,
+        reach: Option<Reach>,
+        others: Vec<Selector<Constrained>>,
+        env: &'a Env,
+    ) where
+        Env: crate::Scope<'a>,
+    {
+        let Some(range) = range else {
+            return;
+        };
         let derived = async {
-            let Plan::Concept(_, query) = first else {
+            let Some(reach) = reach else {
                 return false;
             };
-            let Some((_, field)) = MergeInput::relation_field(query) else {
-                return false;
-            };
-            let reach = Reach::of(field.the());
             matches!(
                 Provider::<DerivesRelation>::execute(env, reach).await,
                 Ok(true)
@@ -1411,7 +1430,10 @@ impl Conjunction {
         .await;
     }
 
-    /// Whether the first read finds [`FEW`] rows for `row` or fewer.
+    /// Whether the first read finds so few rows for `row` that the loop looks
+    /// them up without weighing a merge: [`FEW`], or no more than are looked up
+    /// together ([`PROBE_LOOKAHEAD`]) where another read may find far more, as
+    /// [`derives_far_more`](Self::derives_far_more) says of what is merged.
     async fn begins_with_few<'a, Env>(
         &self,
         row: &Match,
@@ -1428,12 +1450,23 @@ impl Conjunction {
         let rows = first
             .clone()
             .evaluate_boxed_within(rows, env, descent.clone());
-        let mut rows = pin!(rows.take(FEW + 1));
+        let mut rows = pin!(rows.take(PROBE_LOOKAHEAD + 1));
         let mut found = 0;
         while rows.try_next().await?.is_some() {
             found += 1;
         }
-        Ok(found <= FEW)
+        if found <= FEW || found > PROBE_LOOKAHEAD {
+            return Ok(found <= FEW);
+        }
+        let far_more = found as u64 * MERGE_NUMBER_BALANCE as u64;
+        let others = self.steps.iter().filter(|step| !is_computed(step)).skip(1);
+        for range in others.filter_map(|step| Self::stored_range(step, row)) {
+            let most = Provider::<AtMost>::execute(env, range).await;
+            if most.is_some_and(|most| most > far_more) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Whether to merge, by what `row` binds
@@ -1502,6 +1535,8 @@ impl Conjunction {
         // Reads through a concept have no range that is estimated as a scan's
         // is: only what they are derived from is weighed. A merge reads them
         // all, and a loop begins with one of them, so all are read on for it.
+        // In a plan that computes the others wait until they may begin beside
+        // the first, as in `decide`: that may find few rows of a long relation.
         // One that a rule derives begins the reads of its rules, which begin
         // those of theirs, so that a chain of rules would begin more at every
         // link. So the outermost read alone begins those.
@@ -1509,7 +1544,8 @@ impl Conjunction {
         if !picks && reads().all(|step| matches!(step, Plan::Concept(..))) {
             let ahead = descent.reads_ahead();
             let below = descent.clone().read_ahead();
-            let inputs = reads().map(|step| {
+            let computes = self.steps.iter().any(is_computed);
+            let inputs = reads().enumerate().map(|(at, step)| {
                 let field = match step {
                     Plan::Concept(_, query) => MergeInput::relation_field(query),
                     _ => None,
@@ -1517,7 +1553,11 @@ impl Conjunction {
                 let relation = field.map(|(_, field)| Reach::of(field.the()));
                 let rows = row.clone().seed();
                 let rows = step.clone().evaluate_boxed_within(rows, env, below.clone());
+                let beside = (computes && at > 0).then(|| self.begins_beside_first(row, env));
                 let rows = async move {
+                    if let Some(beside) = beside {
+                        beside.await;
+                    }
                     let begun = match relation {
                         _ if ahead => true,
                         Some(relation) => {

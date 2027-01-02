@@ -177,6 +177,8 @@ mod word;
 mod write;
 
 pub use error::{BuildError, CanonicalError, Part, ReadError, Unsayable, WriteError};
+#[cfg(feature = "count-rows")]
+pub use lower::definitions_lowered;
 pub use lower::{LowerError, Lowered, OfSyntax, Place};
 pub(crate) use named::definition_of;
 pub use named::{NamedDefinition, NamedError, SIZE, VERSION, names_definition, version_of};

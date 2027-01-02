@@ -56,8 +56,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use dialog_corpus::selector::Constrained;
 use dialog_corpus::tree::CLAIM_VALUE;
 use dialog_corpus::{Entity, Fact as Stored, Relation, Selector, Value};
-use dialog_query::definition::NamedDefinition;
 use dialog_query::definition::syntax::SyntaxRule;
+use dialog_query::definition::{Lowered, NamedDefinition};
 use dialog_query::error::EvaluationError;
 use dialog_query::rule::source::{SourceMap, mapped, maps_at, names_attr};
 use dialog_query::rule::statement::{finding_attrs, source_attr};
@@ -741,19 +741,28 @@ fn gathers(body: &Value) -> bool {
 /// `of`, which is the definition stored, with the notation's names for the
 /// words of it.
 pub(crate) fn stored_form(of: &Entity, body: &Value) -> Result<Syntax, Error> {
-    let named = match InductiveRule::restore(body) {
-        Ok(rule) => rule.stored_as(of),
-        Err(unread) => DeductiveRule::restore(body)
-            .map_err(|_| {
-                Error::Refused(format!(
-                    "the body stored under {of} does not read: {unread}"
-                ))
-            })?
-            .stored_as(of),
+    let lowered = NamedDefinition::of(body)
+        .ok()
+        .and_then(|named| named.lower().ok());
+    let named = match lowered {
+        Some(Lowered::Deduce(rule)) => rule.stored_as(of),
+        Some(Lowered::Induce(rule)) => rule.stored_as(of),
+        _ => {
+            let unread = InductiveRule::restore(body).err();
+            let unread = unread.map(|error| error.to_string()).unwrap_or_default();
+            return Err(Error::Refused(format!(
+                "the body stored under {of} does not read: {unread}"
+            )));
+        }
     };
     if !named {
         return Err(misplaced(of));
     }
+    form_read(of, body)
+}
+
+/// [`stored_form`] of a `body` that was read as the rule stored under `of`.
+pub(crate) fn form_read(of: &Entity, body: &Value) -> Result<Syntax, Error> {
     let Syntax::Application(kind, operand) = Syntax::try_from(body)? else {
         return Err(Error::Refused(format!("{of} is a rule with no form")));
     };

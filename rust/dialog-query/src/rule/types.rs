@@ -745,12 +745,34 @@ impl TypeEnv {
                 .get(name)
                 .and_then(|group| group.iter().min().copied())
         };
+        // Where no shape holds a variable that is given one, the first round
+        // says all there is to say.
+        let given: HashSet<&str> = tying
+            .iter()
+            .flat_map(|equality| [equality.this.name(), equality.is.name()])
+            .flatten()
+            .flat_map(|name| {
+                [name]
+                    .into_iter()
+                    .chain(groups.get(name).into_iter().flatten().copied())
+            })
+            .collect();
+        let holds_given = tying
+            .iter()
+            .flat_map(|equality| [&equality.this, &equality.is])
+            .filter(|side| side.is_composite())
+            .flat_map(|side| side.terms())
+            .any(|term| term.name().is_some_and(|name| given.contains(name)));
+        let rounds = match holds_given {
+            true => tying.len().min(SHAPES_WITHIN),
+            false => 1,
+        };
         let bare = (self.by_name.clone(), self.tied.clone());
         // A member may be a variable that is itself set equal to a shape, so
         // what a shape holds is known once those are: one more round for each
         // shape within another. A variable set equal to what holds it has no
         // value, and is typed as far as the rounds go.
-        for _ in 0..tying.len().min(SHAPES_WITHIN) {
+        for round in 1..=rounds {
             let mut found: BTreeMap<String, BTreeSet<Arc<ValueShape>>> = BTreeMap::new();
             for equality in &tying {
                 for (side, other) in [
@@ -791,7 +813,7 @@ impl TypeEnv {
                     }
                 }
             }
-            let settled = by_name == self.by_name;
+            let settled = round == rounds || by_name == self.by_name;
             self.by_name = by_name;
             self.tied = tied;
             if settled {
