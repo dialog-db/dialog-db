@@ -399,6 +399,7 @@ fn word(error: &Error) -> &str {
         Error::Unknown(_) => "unknown",
         Error::Unshown(..) => "unshown",
         Error::Conditioned(..) => "conditioned",
+        Error::SeveralUnless(..) => "several-unless",
         Error::Lacking(..) => "lacking",
         Error::Undeclared(_) => "undeclared",
         Error::Modified(_) => "modified",
