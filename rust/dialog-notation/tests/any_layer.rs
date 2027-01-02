@@ -307,16 +307,11 @@ const STORED: &str = r#"(deduce {:version "1"
 const ELECTS: &str = "(rule (deduce (?t :todo/seen* ?x)) \
     (_ claim-one {:the :app.todo/title :of ?t :is (text ?x)}))";
 
-/// A rule an earlier build stored keeps its name and elects one value across
-/// every layer, the newest, in a read and where the read is kept open. It is
-/// shown in a text that saves as that rule, and not as `:in _`, which is
-/// another one.
-#[dialog_common::test]
-async fn it_goes_on_electing_by_a_rule_stored_with_a_blank() -> Result<()> {
-    let named = NamedDefinition::of(&parse(STORED)?[0].value()?)?;
+/// A notebook that the rule of the definition `stored` arrived in from a peer,
+/// and the rule's entity.
+async fn holding(stored: &str) -> Result<(Notebook, Entity)> {
+    let named = NamedDefinition::of(&parse(stored)?[0].value()?)?;
     let stored = named.entity().clone();
-    assert_eq!(rule(ELECTS).await?, stored);
-
     let mut changes = Changes::new();
     for (the, is) in [
         ("dialog.rule/source", named.value().clone()),
@@ -331,6 +326,30 @@ async fn it_goes_on_electing_by_a_rule_stored_with_a_blank() -> Result<()> {
     notebook.submit(HELD).await?;
     dialog_repository::arrive(&notebook.branch, &notebook.operator, changes).await?;
     notebook.branch.refresh(&notebook.operator).await?;
+    Ok((notebook, stored))
+}
+
+/// The text the rule `stored` is shown in.
+async fn shown(notebook: &mut Notebook, stored: &Entity) -> Result<String> {
+    let (rows, _) = notebook
+        .submit(&format!("(select ({stored} :syntax ?form))"))
+        .await?;
+    let shown = rows[0]
+        .strip_prefix(&format!("({stored} :syntax "))
+        .and_then(|row| row.strip_suffix(')'))
+        .map(|form| form.trim_start_matches(['\'', '`']))
+        .with_context(|| rows[0].clone())?;
+    Ok(shown.to_string())
+}
+
+/// A rule an earlier build stored keeps its name and elects one value across
+/// every layer, the newest, in a read and where the read is kept open. It is
+/// shown in a text that saves as that rule, and not as `:in _`, which is
+/// another one.
+#[dialog_common::test]
+async fn it_goes_on_electing_by_a_rule_stored_with_a_blank() -> Result<()> {
+    let (mut notebook, stored) = holding(STORED).await?;
+    assert_eq!(rule(ELECTS).await?, stored);
 
     let (mut rows, _) = notebook.submit("(select (?t :todo/seen* ?x))").await?;
     rows.sort();
@@ -341,17 +360,31 @@ async fn it_goes_on_electing_by_a_rule_stored_with_a_blank() -> Result<()> {
             r#"(t:2 :todo/seen* "alone")"#
         ]
     );
-    let (rows, _) = notebook
-        .submit(&format!("(select ({stored} :syntax ?form))"))
-        .await?;
-    let shown = rows[0]
-        .strip_prefix(&format!("({stored} :syntax "))
-        .and_then(|row| row.strip_suffix(')'))
-        .map(|form| form.trim_start_matches(['\'', '`']))
-        .with_context(|| rows[0].clone())?;
+    let shown = shown(&mut notebook, &stored).await?;
     assert!(shown.contains("(_ claim-one {"), "{shown}");
     assert!(!shown.contains(":in _"), "{shown}");
-    assert_eq!(rule(shown).await?, stored, "{shown}");
+    assert_eq!(rule(&shown).await?, stored, "{shown}");
+    Ok(())
+}
+
+/// What an earlier build made of `(rule (deduce (?t :todo/seen* ?x))
+/// (?t :todo/tag* ?x :in ?layer))`: a starred read held the variable of a layer
+/// that nothing else names, where one written today holds `_`.
+const STORED_STARRED: &str = r#"(deduce {:version "1"
+    :when #{(?2 dialog/claim-many {:the :app.todo/tag :of ?0 :is (text ?1)})}
+    :assert #{(_ dialog/claim-many {:the :app.todo/seen :of ?0 :is ?1})}})"#;
+
+/// Such a rule is shown in a text that saves as that rule too.
+#[dialog_common::test]
+async fn it_shows_a_starred_read_stored_with_a_layer_as_the_rule_it_is() -> Result<()> {
+    let (mut notebook, stored) = holding(STORED_STARRED).await?;
+    let text =
+        |layer: &str| format!("(rule (deduce (?t :todo/seen* ?x)) (?t :todo/tag* ?x :in {layer}))");
+    assert_eq!(rule(&text("_")).await?, rule(&text("?layer")).await?);
+    assert_ne!(rule(&text("_")).await?, stored);
+    let shown = shown(&mut notebook, &stored).await?;
+    assert!(shown.contains("claim-many {"), "{shown}");
+    assert_eq!(rule(&shown).await?, stored, "{shown}");
     Ok(())
 }
 
