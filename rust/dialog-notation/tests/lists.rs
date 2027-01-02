@@ -1,5 +1,5 @@
 //! A view shows a list. The haiku todo list's view of a list repeats a
-//! row for each task, `... {?position [:li …]}`, and that
+//! row for each task, `... (list [:li …] :by ?position)`, and that
 //! one form is one rule whose head holds its markup (`prelude.clj`,
 //! `repeat`), kept as the shape of its value
 //! (`design/views/differential-subscriptions.md`): a task's row is told
@@ -97,8 +97,8 @@ fn it_expands_a_view_that_repeats_to_one_rule_whose_head_holds_its_markup() -> R
                             (?todo :todo/status ?status)}
                   :assert #{(?list :list/view
                               {:html [:section [:h1 ?name]
-                                       [:ul ... {?position [:li [:span ?status] ?title
-                                                  [:button {:on/click (todo/complete! {:todo ?todo})} "Done"]]}]]})}
+                                       [:ul ... (list [:li [:span ?status] ?title
+                                                  [:button {:on/click (todo/complete! {:todo ?todo})} "Done"]] :by ?position)]]})}
                   :name   :list/view})"#
         )
         .to_string()]
@@ -812,7 +812,7 @@ async fn it_refuses_a_view_it_cannot_shape_and_writes_nothing() -> Result<()> {
 }
 
 /// A spread in markup whose row is no element, text a row reads,
-/// `[:p ... (distinct ?title)]` or `[:ul ... {?position ?title}]`, or a constant,
+/// `[:p ... (distinct ?title)]` or `[:ul ... (list ?title :by ?position)]`, or a constant,
 /// would stand at no element of the page, so a mount of it could not
 /// place it: it is refused where it is checked, as a row that is no
 /// element, `ShapeError::Unelemented`, naming the spread, and nothing of
@@ -835,7 +835,10 @@ async fn it_refuses_a_spread_in_markup_whose_row_is_no_element() -> Result<()> {
                (?view = [:section [:h1 ?name] {markup}]))"
         )
     };
-    for markup in ["[:p ... (distinct ?title)]", "[:ul ... {?position ?title}]"] {
+    for markup in [
+        "[:p ... (distinct ?title)]",
+        "[:ul ... (list ?title :by ?position)]",
+    ] {
         let text = viewed(markup);
         let refused = refusals(&format!("{claim}\n{text}"))?;
         assert!(
