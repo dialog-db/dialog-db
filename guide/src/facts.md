@@ -157,18 +157,20 @@ A calculation takes its inputs as their types read them. Whole numbers and decim
 
 So an amount of money is a decimal, and a measured temperature can be a float.
 
-A rule's result goes through the lens of the field it is written into. A result outside the field's type is not concluded and not written, so no reader of the relation sees it, through any lens. If `?x` is a `natural8` read of `200`, then `(deduce {:when #{(?p :a/n8 ?x) ({:of ?x :with 100} math-sum ?r)} :assert #{(?p :total/n8 ?r)}})`, where `:total/n8` is a `natural8` field, concludes nothing for that row: `300` is no `natural8`. Nothing wraps around to `44`, and nothing is clipped to `255`. The rule simply has no result for that row, as a division by zero has none.
+A rule's result goes through the lens of the field it is written into. A result outside the field's type is not concluded and not written, so no reader of the relation sees it, through any lens. If `?x` is a `natural8` read of `200`, then `(deduce {:when #{(?p :a/n8 ?x) ([?x 100] math-sum ?r)} :assert #{(?p :total/n8 ?r)}})`, where `:total/n8` is a `natural8` field, concludes nothing for that row: `300` is no `natural8`. Nothing wraps around to `44`, and nothing is clipped to `255`. The rule simply has no result for that row, as a division by zero has none.
 
-Every natural is an integer, so arithmetic of a `natural:` and an `integer:` is arithmetic of integers, and so is that of a `natural:` and a negative number written out. What it makes is an integer, which a `natural:` field does not take. With `?n`, a `natural:`, at `7`, and `?i`, an `integer:`, at `-3`:
+Every natural is an integer, so arithmetic of a `natural:` and an `integer:` is arithmetic of integers, and so is that of a `natural:` and a negative number written out. What it makes is an integer, which a `natural:` field does not take.
+
+A formula of two numbers takes them as a list, in the order you would say them: `([?total ?paid] math-difference ?left)` is the total minus what was paid, and `([?total ?people] math-quotient ?share)` is the total divided by the people. With `?n`, a `natural:`, at `7`, and `?i`, an `integer:`, at `-3`:
 
 | formula | result |
 |---|--:|
-| `({:of ?n :with ?i} math-sum ?r)` | `4` |
-| `({:of ?n :subtract ?i} math-difference ?r)` | `10` |
-| `({:of ?i :subtract ?n} math-difference ?r)` | `-10` |
-| `({:of ?n :times ?i} math-product ?r)` | `-21` |
-| `({:of ?n :by ?i} math-modulo ?r)` | `1` |
-| `({:of ?i :by ?n} math-modulo ?r)` | `-3` |
+| `([?n ?i] math-sum ?r)` | `4` |
+| `([?n ?i] math-difference ?r)` | `10` |
+| `([?i ?n] math-difference ?r)` | `-10` |
+| `([?n ?i] math-product ?r)` | `-21` |
+| `([?n ?i] math-modulo ?r)` | `1` |
+| `([?i ?n] math-modulo ?r)` | `-3` |
 
 The remainder `math-modulo` gives has the sign of the number that is divided:
 
@@ -191,7 +193,7 @@ A variable can also be typed by the cases it may be, `(?t :todo/state (#[:done :
 
 A rule that writes a variable into a concept listing its cases reads it by those cases, as if the listing were written on the read. Say the concept of `:out/state*` lists `#[:done :todo]`. Then `(rule (deduce (?t :out/state* ?v)) (?t :todo/state ?v))` is the same rule as `(rule (deduce (?t :out/state* ?v)) (?t :todo/state (#[:done :todo] ?v)))`, and concludes no other case, whatever a peer stores under `:todo/state` later. The same goes for what a rule asserts, and for a value of an attribute typed `any`. One read as an `entity` or a `keyword` is refused, though: it was given a type, and the type is wider than the listing. What a rule retracts is not narrowed for you: where the variable is read as `any`, or by a concept that lists more, the rule is refused. In both cases you write the listing on the read.
 
-A case the listing does not have counts as missing, so a `coalesce` gives its fallback for it. With `(?t :todo/state (option ?s)) ({:source ?s :fallback :todo} coalesce ?v)`, a card whose stored state is `:huge` is concluded as `:todo`. To tell such a card from one with no state, read the state in a rule that writes into no listing. A value can also be typed as a record, `(?t :c/any ({:title text :note (option text)} ?card))`: a record that has a text under `:title`, and under `:note` a text or nothing. A concept that says it holds a record is read whole by that type, without your writing it, and what is stored there of another type is no match. A record with more members is a match.
+A case the listing does not have counts as missing, so a `coalesce` gives its fallback for it. With `(?t :todo/state (option ?s)) ({:value ?s :default :todo} coalesce ?v)`, a card whose stored state is `:huge` is concluded as `:todo`. To tell such a card from one with no state, read the state in a rule that writes into no listing. A value can also be typed as a record, `(?t :c/any ({:title text :note (option text)} ?card))`: a record that has a text under `:title`, and under `:note` a text or nothing. A concept that says it holds a record is read whole by that type, without your writing it, and what is stored there of another type is no match. A record with more members is a match.
 
 A `select` of the state itself, `(?t :todo/state ?s)`, leaves out a card whose state the listing does not have. So does one that reads a listed member of a record by its name, `(?t :x/card {:state ?s})`. A member the pattern does not name is held to nothing: `(?t :x/card {:title ?title})` answers whatever the state is. To see what is stored, unlisted cases too, read the attribute through a concept that says `any`.
 

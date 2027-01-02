@@ -216,7 +216,7 @@ Beside the form, resolving keeps a list of **uses**: for each short name, the co
 
 ## Compiling
 
-Two people can write the same rule with different variable names, or with the premises in another order. They should store one rule. Compiling makes that so. It sorts the premises and renames the variables to `?0`, `?1` and so on, in a way that depends on the rule's structure alone. A variable used only once becomes `_`. A record that a fact is read through takes one that holds more, and the form says so: `{:item ?i}` is `{:item ?i ... _}` there. A number written in a rule is seen through its relation's type, so `1` and `1.0` are the same where the concept says `integer`. The form says the type beside the number, `(integer 1)`, since a rule holds its relations and not the concepts. Under `float` it is the nearest float, and a number its type does not have, `(natural 4.3)`, is refused. A number that `=` ties to a variable is put in the variable's place. A formula, a check and a pick are written by their full names, `dialog/boolean-not` for `boolean-not` and `dialog/=` for `=`. What is left is the rule's **canonical form**.
+Two people can write the same rule with different variable names, or with the premises in another order. They should store one rule. Compiling makes that so. It sorts the premises and renames the variables to `?0`, `?1` and so on, in a way that depends on the rule's structure alone. A variable used only once becomes `_`, except in the place of the layer a plain premise reads in: `:in _` and `:in ?layer` are both written with a variable there. A record that a fact is read through takes one that holds more, and the form says so: `{:item ?i}` is `{:item ?i ... _}` there. A number written in a rule is seen through its relation's type, so `1` and `1.0` are the same where the concept says `integer`. The form says the type beside the number, `(integer 1)`, since a rule holds its relations and not the concepts. Under `float` it is the nearest float, and a number its type does not have, `(natural 4.3)`, is refused. A number that `=` ties to a variable is put in the variable's place. A formula, a check and a pick are written by their full names, `dialog/boolean-not` for `boolean-not` and `dialog/=` for `=`. What is left is the rule's **canonical form**.
 
 **Out:**
 
@@ -273,7 +273,7 @@ A rule can gather what it finds into one value. `(count ?item)` in a head is how
 
 The gathering is done for each `?shop`, as the head has no other variable. What leads only to the thing counted may be missing, and everything else has to hold. So a shop with nothing left has a `count` of `0`, a `distinct` of `#{}` and an empty tuple, and another condition has to say which shops are meant, `(?shop :shop/name _)`. A rule without one is refused, with the condition to add. With two gathered beside each other, what leads only to the one asks nothing of the other. `(max ?x)` and `(min ?x)` find no greatest or least of nothing, and conclude nothing then. A condition that needs the result names it, `(?n = (count ?item))`, and `?n` is then a variable like any other: `(?n > 3)`. `(?last = (max ?at))` works the same way. The time orders the names and is not in the tuple. Two names added at one time are both there, and a name added at two times is there twice. The rule is kept as one, whatever it gathers: you list it, change it and uninstall it by its one name.
 
-`...` puts the items of one collection among others: `["Get:" ... (list ?name :by ?at)]`, or `["Get:" ... ?names]` where `?names` holds a tuple. A `?name` that takes several values is not one collection, so `[... ?name]` is refused, and the message shows the set and the list to write.
+`...` puts the items of one collection among others: `["Get:" ... (list ?name :by ?at)]`, or `["Get:" ... ?names]` where `?names` holds a tuple or a set, whose items come in the order the set keeps them. In a set, `#{"Milk" ... (distinct ?name)}` is the set of both. In a condition `...` takes the other items: `(?list = ["Get:" ... ?names])` and `(?shop :grocery/list ["Get:" ... ?names])` give the tuple of them, or the set where another condition reads a set as `?names`. What `...` takes of a set is a set. A `?name` that takes several values is not one collection, so `[... ?name]` is refused, and the message shows the set and the list to write.
 
 What is gathered is read with a star, or of many things. `(rule (deduce (?item :grocery/tags (count ?tag))) (?item :grocery/name _) (?item :grocery/tag ?tag))` is refused: `:grocery/tag` has no star, so each item has one tag there and the count could only say 1 or 0. The error shows the line to write, `(?item :grocery/tag* ?tag)`. The same goes for `distinct`, `list`, `max` and `min`, in a rule, a view and a `select`.
 
@@ -401,7 +401,7 @@ type       ::= bytes | entity | boolean | text | symbol
             |  #[ keyword … ]              ; one of these, #[:done :todo]
 
 formula    ::= (input name output)         ; (?done dialog/boolean-not ?flipped)
-            |  ({:of ?a :with ?b} dialog/math-sum ?c)
+            |  ([?a ?b] dialog/math-sum ?c)
 constraint ::= (term name term)            ; dialog/=, dialog/<, dialog/<=,
                                            ; dialog/>, dialog/>=,
                                            ; dialog/starts-with

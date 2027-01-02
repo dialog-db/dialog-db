@@ -1818,7 +1818,7 @@ async fn it_waits_no_longer_to_apply_a_shape_again_than_a_rule() -> Result<()> {
     for (value, read) in [
         ("{:v ?v :x ?x}", ":k8/v"),
         ("{:v ?v :many (count ?x)}", ":k8/v*"),
-        ("{:v ?v :rows [... (distinct ?x)]}", ":k8/v"),
+        ("{:v ?v :rows [... (distinct ?x)]}", ":k8/v*"),
     ] {
         let text = text(value, read);
         waited.push(
@@ -1965,10 +1965,10 @@ async fn it_reads_a_built_value_in_the_trips_of_its_facts() -> Result<()> {
         ),
         (
             "{:v ?v :rows [... (distinct ?x)]}",
-            "(?t :k7/v ?v) (?t :k8/v ?x)",
+            "(?t :k7/v ?v) (?t :k8/v* ?x)",
             "{:rows [] :v ",
         ),
-        ("[... (distinct ?x)]", "(?t :k7/v _) (?t :k7/v ?x)", "["),
+        ("[... (distinct ?x)]", "(?t :k7/v _) (?t :k7/v* ?x)", "["),
     ] {
         let text = format!("{claim}(rule (deduce (?t :k400/loud {value})) {reads})");
         for ahead in [false, true] {

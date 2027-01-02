@@ -75,22 +75,22 @@ const RULES: [(&str, &[&str]); 16] = [
     // A fallback or a source that the rule builds.
     (
         "(rule (deduce (?e :o/r* ?h)) (?e :c/v ?v) (?e :o/m (option ?m)) \
-         ({:source ?m :fallback [?v 1]} coalesce ?h))",
+         ({:value ?m :default [?v 1]} coalesce ?h))",
         &["[3 1]"],
     ),
     (
         "(rule (deduce (?e :o/r* ?h)) (?e :c/v ?v) (?e :o/m (option ?m)) \
-         ({:source ?m :fallback {:k ?v}} coalesce ?h))",
+         ({:value ?m :default {:k ?v}} coalesce ?h))",
         &["{:k 3}"],
     ),
     (
         "(rule (deduce (?e :o/r* ?h)) (?e :c/v ?v) (?e :o/m (option ?m)) \
-         ({:source ?m :fallback #{?v}} coalesce ?h))",
+         ({:value ?m :default #{?v}} coalesce ?h))",
         &["#{3}"],
     ),
     (
         "(rule (deduce (?e :o/r* ?h)) (?e :c/v ?v) \
-         ({:source [?v 1] :fallback ?v} coalesce ?h))",
+         ({:value [?v 1] :default ?v} coalesce ?h))",
         &["[3 1]"],
     ),
 ];

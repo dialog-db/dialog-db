@@ -66,7 +66,7 @@ const DEFINITIONS: &[&str] = &[
     "(induce {:on #{:task/title :task/done} \
      :when #{(?t :task/title ?x) (?t :task/done true) (?t :task/rank 4)} \
      :assert #{(?t :task/place ?x)}})",
-    "(rule (?t :task/rank ?a) ({:of ?a :with 1} math-sum ?b) (?b < 9) \
+    "(rule (?t :task/rank ?a) ([?a 1] math-sum ?b) (?b < 9) \
      (assert (?t :task/total ?b)))",
     "(rule (?t :task/half ?h) (?h = 1.5) (assert (?t :task/done true)))",
     "(rule (?t :task/title ?x :in ?layer) (assert (?t :task/place ?x :in ?layer)))",
@@ -78,6 +78,11 @@ const DEFINITIONS: &[&str] = &[
      (?t :task/note (option ?n)))",
     "(rule (deduce (?t :task/total (count ?g))) (?t :task/tag* _) (?t :task/tag* ?g))",
     "(rule (deduce (?t :task/groups* (distinct ?g))) (?t :task/tag* _) (?t :task/tag* ?g))",
+    // What is gathered of those that go with what another gathers.
+    "(rule (deduce (?t :task/total ?n)) (?t :task/title _) (?t :task/next* ?o) (?o :task/rank ?r) \
+     (?top = (max ?r)) (?t :task/next* ?w) (?w :task/rank ?top) (?n = (count ?w)))",
+    "(rule (deduce (?t :task/total ?n)) (?t :task/title _) (?t :task/next* ?o) (?o :task/rank ?r) \
+     (?top = (max ?r)) (?t :task/next* ?w) (?w :task/rank ?top) (?n = (count ?w)) (?n > 1))",
     "(rule (deduce (?t :task/best {:rank (max ?r) :title ?x})) (?t :task/next* ?o) (?o :task/rank ?r) \
      (?o :task/title ?x))",
     "(rule (deduce (cfg:list :list/first {:rank (min ?r)})) (_ :task/rank ?r))",
@@ -95,12 +100,12 @@ const DEFINITIONS: &[&str] = &[
     // Rules, by what they read.
     "(rule (deduce (?t :task/done true)) (?t :task/title _ :in _) (?t :task/tag* :new))",
     "(rule (deduce (?t :task/title ?x)) (?t :task/any ?x))",
-    "(rule (deduce (?t :task/half ?h)) (?t :task/rank ?r) ({:of ?r :by 2} math-quotient ?h))",
+    "(rule (deduce (?t :task/half ?h)) (?t :task/rank ?r) ([?r 2] math-quotient ?h))",
     "(rule (deduce (?t :task/half ?h)) (?t :task/rank ?r) (?t :task/total ?n) \
-     ({:of ?r :by ?n} math-quotient ?h))",
+     ([?r ?n] math-quotient ?h))",
     "(rule (deduce (?t :task/rank ?n)) (?t :task/title ?x) (?x text-length ?n))",
     "(rule (deduce (?t :task/title ?x)) (?t :task/place _) (?t :task/note (option ?n)) \
-     ({:source ?n :fallback \"none\"} coalesce ?x))",
+     ({:value ?n :default \"none\"} coalesce ?x))",
     "(rule (deduce (?t :task/next ?o)) (?t :task/title ?x) ({:title ?x} entity-from ?o))",
     "(rule (deduce (?t :task/done true)) (?t :task/state :open :task/rank ?r) (?r >= 2) (?r <= 8))",
     "(rule (deduce (?t :task/done false)) (?t :task/title ?x) (?x text-lower-case \"a\") \

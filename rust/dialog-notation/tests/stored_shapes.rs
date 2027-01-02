@@ -1011,7 +1011,7 @@ async fn it_collects_and_counts_what_another_rule_collected() -> Result<()> {
         (
             "[... (distinct ?t)]",
             "[... (distinct ?v)]",
-            " ?v",
+            "* ?v",
             r#"[{:r ["Eggs" "Milk"]}]"#,
             r#"[{:r ["Eggs" "Milk" "Tea"]}]"#,
         ),
@@ -1026,7 +1026,7 @@ async fn it_collects_and_counts_what_another_rule_collected() -> Result<()> {
         (
             "[... (distinct ?t)]",
             "[... (distinct ?v)]",
-            " {:r ?v}",
+            "* {:r ?v}",
             r#"[["Eggs" "Milk"]]"#,
             r#"[["Eggs" "Milk" "Tea"]]"#,
         ),
@@ -1040,14 +1040,14 @@ async fn it_collects_and_counts_what_another_rule_collected() -> Result<()> {
         (
             "(distinct ?t)",
             "[... (distinct ?v)]",
-            " ?v",
+            "* ?v",
             r#"[{:r #{"Eggs" "Milk"}}]"#,
             r#"[{:r #{"Eggs" "Milk" "Tea"}}]"#,
         ),
         (
             "(count ?t)",
             "[... (distinct ?v)]",
-            " ?v",
+            "* ?v",
             "[{:r 2}]",
             "[{:r 3}]",
         ),

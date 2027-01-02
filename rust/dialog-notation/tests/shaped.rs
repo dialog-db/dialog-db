@@ -630,7 +630,7 @@ async fn it_collects_what_another_rule_collected_whoever_asks() -> Result<()> {
         (
             "[... (distinct ?t)]",
             "[... (distinct ?v)]",
-            " ?v",
+            "* ?v",
             r#"[{:r ["A" "B"]}]"#,
         ),
         (
@@ -643,14 +643,14 @@ async fn it_collects_what_another_rule_collected_whoever_asks() -> Result<()> {
         (
             "(distinct ?t)",
             "[... (distinct ?v)]",
-            " ?v",
+            "* ?v",
             r#"[{:r #{"A" "B"}}]"#,
         ),
-        ("(count ?t)", "[... (distinct ?v)]", " ?v", "[{:r 2}]"),
+        ("(count ?t)", "[... (distinct ?v)]", "* ?v", "[{:r 2}]"),
         (
             "[... (distinct ?t)]",
             "[... (distinct ?v)]",
-            " {:r ?v}",
+            "* {:r ?v}",
             r#"[["A" "B"]]"#,
         ),
         ("[... (distinct ?t)]", "?v", " ?v", r#"{:r ["A" "B"]}"#),
@@ -785,7 +785,7 @@ async fn it_answers_a_select_of_one_member_with_the_whole_record() -> Result<()>
     for (built, read, held) in [
         ("?x", ":b/x", "3"),
         ("(count ?x)", ":b/x*", "1"),
-        ("[... (distinct ?x)]", ":b/x", "[3]"),
+        ("[... (distinct ?x)]", ":b/x*", "[3]"),
     ] {
         let mut opened = Notebook::open_branches(&["main", "main"])
             .await?
@@ -954,7 +954,7 @@ async fn it_draws_what_a_record_holds_of_another_rule() -> Result<()> {
         (
             "(rule (deduce (?s :shop/out {:html [:b ?t]})) (?s :shop/name ?t))",
             "(rule (deduce (?s :shop/two {:in ?v :got [... (distinct ?w)]}))
-               (?s :shop/name _) (?s :shop/out {:html ?v}) (?s :shop/list {:r ?w}))",
+               (?s :shop/name _) (?s :shop/out {:html ?v}) (?s :shop/list* {:r ?w}))",
             "(?s :shop/two {:in ?h})",
             "[:div [:b \"Corner\"]]",
             "<div><b>Corner</b></div>",

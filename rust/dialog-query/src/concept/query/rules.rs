@@ -1032,7 +1032,7 @@ impl ConceptRules {
             env: scope.clone(),
             checks: None,
             conclusions: None,
-            repeats: false,
+            repeats: None,
             others: None,
         }
     }

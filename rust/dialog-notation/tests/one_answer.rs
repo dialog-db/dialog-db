@@ -43,12 +43,12 @@ const BODIES: [&[&str]; 14] = [
     &["(?p :a/f ?v)", "(?p :a/i ?v)"],
     &[
         "(?p :a/f ?x)",
-        "({:of ?x :with 1} math-sum ?v)",
+        "([?x 1] math-sum ?v)",
         "(?v >= 2)",
         "(?v <= 2)",
     ],
-    &["(?p :a/f ?x)", "({:of ?x :with 1} math-sum ?v)", "(?v = 2)"],
-    &["(?p :a/i ?x)", "({:of ?x :with 1} math-sum ?v)", "(?v = 1)"],
+    &["(?p :a/f ?x)", "([?x 1] math-sum ?v)", "(?v = 2)"],
+    &["(?p :a/i ?x)", "([?x 1] math-sum ?v)", "(?v = 1)"],
     &["(?p :a/f ?v)", "(?v = 1)", "(unless (?p :a/any ?v))"],
     &["(?p :a/f ?v)", "(?v = 0)", "(?p :a/any ?w)", "(?w = 1)"],
     &[
@@ -286,18 +286,18 @@ async fn it_answers_one_body_alike_in_every_form_and_order() -> Result<()> {
 const MADE: [&[&str]; 3] = [
     &[
         "(?c :c/i ?b)",
-        "({:source ?b :fallback 0} coalesce ?n)",
+        "({:value ?b :default 0} coalesce ?n)",
         "(?c :c/n ?n)",
     ],
     &[
         "(?c :c/i (option ?b))",
-        "({:source ?b :fallback 7} coalesce ?n)",
+        "({:value ?b :default 7} coalesce ?n)",
         "(?c :c/n ?n)",
     ],
     &[
         "(?c :c/id _)",
         "(?c :c/i (option ?b))",
-        "({:source ?b :fallback 0} coalesce ?n)",
+        "({:value ?b :default 0} coalesce ?n)",
         "(?c :c/n ?n)",
     ],
 ];

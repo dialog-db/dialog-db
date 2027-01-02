@@ -130,6 +130,20 @@ async fn it_refuses_a_gather_of_one() -> Result<()> {
             "?t",
             "(?p :post/tag* ?t)",
         ),
+        // A list, ordered by what each thing has one of, and a tuple of bare values.
+        (
+            "(rule (deduce (?p :post/all (list ?t :by ?title)))
+               (?p :post/title ?title) (?p :post/tag ?t))",
+            "list",
+            "?t",
+            "(?p :post/tag* ?t)",
+        ),
+        (
+            "(rule (deduce (?p :post/all {:tags [... (distinct ?t)]})) (?p :post/title _) (?p :post/tag ?t))",
+            "distinct",
+            "?t",
+            "(?p :post/tag* ?t)",
+        ),
         // One that may be missing is one at most.
         (
             "(select [?p (count ?t)] (?p :post/title _) (?p :post/tag (option ?t)))",
@@ -150,7 +164,7 @@ async fn it_refuses_a_gather_of_one() -> Result<()> {
                (?p :todo/owner _) (?p :post/title ?title) (?p :post/tag ?t))",
             "distinct",
             "[?title ?t]",
-            "(?p :post/title* ?title)",
+            "(?p :post/tag* ?t)",
         ),
         // The one a field of a record is picked by.
         (
@@ -325,6 +339,22 @@ async fn it_takes_a_spread_of_one() -> Result<()> {
         )
         .await?;
     assert_eq!(notebook.submit(WARNING).await?.0, Vec::<String>::new());
+    Ok(())
+}
+
+/// A list is refused with the one value in a tuple, which is what it would be.
+#[dialog_common::test]
+async fn it_shows_a_list_of_one_as_a_tuple() -> Result<()> {
+    let refused = refusal(
+        "(rule (deduce (?p :post/all (list ?t :by ?title)))
+           (?p :post/title ?title) (?p :post/tag ?t))",
+    )?;
+    let refused = refused.context("it is refused")?.to_string();
+    assert!(
+        refused.starts_with("(list ?t :by …) gathers one value at most"),
+        "{refused}"
+    );
+    assert!(refused.ends_with("write [?t] in its place"), "{refused}");
     Ok(())
 }
 

@@ -14,7 +14,7 @@
 //! several rules: `tests/lists.rs` holds that the spelling of one does not
 //! change them.
 //!
-//! This is not every spelling. Left out: arithmetic (an exchanged sum, `{:of ?n :with 1}` and `{:of 1 :with ?n}`, among it), `coalesce`,
+//! This is not every spelling. Left out: arithmetic (an exchanged sum, `[?n 1]` and `[1 ?n]`, among it), `coalesce`,
 //! a constant under a key or in a list, a variable a type is written on, which keeps its `=`, a number read as two
 //! types, a head field named
 //! in digits, and a body that arrives already stored, which nothing here

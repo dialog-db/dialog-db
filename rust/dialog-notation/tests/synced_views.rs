@@ -461,6 +461,14 @@ async fn it_draws_every_kind_of_view_another_program_stored() -> Result<()> {
             (?l :list/name _) (?i :item/list ?l) (?i :item/title ?t))"#,
         r#"(view/html (?l :page/view [:ul ... (distinct [:li ?t (option [:small ?n])])])
             (?l :list/name _) (?i :item/list ?l) (?i :item/title ?t) (?i :item/note (option ?n)))"#,
+        // What is counted of those that go with the first of all titles, shown
+        // and read by a condition.
+        r#"(view/html (?l :page/view [:p ?n]) (?l :list/name _) (?i :item/list ?l)
+            (?i :item/title ?t) (?first = (min ?t)) (?j :item/list ?l) (?j :item/title ?first)
+            (?n = (count ?j)))"#,
+        r#"(view/html (?l :page/view [:p ?n]) (?l :list/name _) (?i :item/list ?l)
+            (?i :item/title ?t) (?first = (min ?t)) (?j :item/list ?l) (?j :item/title ?first)
+            (?n = (count ?j)) (?n > 0))"#,
         // A view that shows the thing it is of, of things no variable names and
         // of ones one does, alone, in rows, and beside what has a name.
         r#"(view/html (p:1 :page/view [:ul ... (distinct ?row)]) (_ :item/row {:html ?row}))"#,
@@ -483,7 +491,7 @@ async fn it_draws_every_kind_of_view_another_program_stored() -> Result<()> {
         let (own, drawn, said) = author.ask(select).await?;
         assert!(
             drawn && said.is_empty() && !own.is_empty(),
-            "{view}: {said:?}"
+            "{view}: {said:?} {drawn} {own:?}"
         );
         let (others, drawn, said) = reader.ask(select).await?;
         assert!(drawn && said.is_empty(), "{view}: {said:?}");
@@ -610,7 +618,7 @@ async fn it_draws_rows_that_may_lack_several_members() -> Result<()> {
             :as {:m (option text) :n (option text) :t text})";
         author.write(claim).await?;
         let said = match row.contains("?s") {
-            true => r#"({:source ?m :fallback "-"} coalesce ?s)"#,
+            true => r#"({:value ?m :default "-"} coalesce ?s)"#,
             false => "",
         };
         author
@@ -3353,7 +3361,7 @@ async fn it_tells_later_what_one_list_said_while_another_failed() -> Result<()> 
     program.write(FACTS).await?;
     program.write("(assert (l:1 :list/step* 1))").await?;
     let climb = r#"(rule (deduce (?l :list/step* ?m)) (?l :list/step* ?n) (?n < 3)
-  ({:of ?n :with 1} math-sum ?m))"#;
+  ([?n 1] math-sum ?m))"#;
     let climbing = program.write(climb).await?;
     let climbing = climbing.steps().iter().find_map(|step| match step {
         Step::Deduce(rule) => Some(rule.this()),

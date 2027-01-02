@@ -293,12 +293,6 @@ pub enum ShapeError {
          {0} has items and no keys: write it under a key, `{{:items {0}}}`"
     )]
     ListInRecord(String),
-    /// A set of rows beside other members of a set, `#{9 ... (distinct ?t)}`.
-    #[error(
-        "{0} beside other members: a set is either gathered or written out. Conclude {1} in a \
-         rule of its own, and add to what that holds, `#{{… ... ?held}}`"
-    )]
-    SetAmong(String, String),
     /// A fold where nothing works it out: as a row, `[... (distinct
     /// (count ?t))]`, or where a member holds a fold it does not gather
     /// ([`spread::Gather`]).
@@ -324,8 +318,8 @@ pub enum ShapeError {
     /// ?x)`, and outside markup their set, `(distinct ?x)` (the
     /// maintainer, 2026-12-13: "use either something like (max ?s) or
     /// (distinct ?s) … so you conform to singular relation"). A read `:in`
-    /// a free layer is many however it elects (R45): the layer is bound,
-    /// or read `:in _`.
+    /// a free layer, `_` or a variable nothing else binds, is many however it
+    /// elects (R45): the layer is named, or bound.
     #[error(
         "?{0} can take several values for one subject, and the relation is written as one. To keep \
          each of them, a rule writes the relation with a star, `:my/relation*`. To keep one, \
@@ -335,10 +329,9 @@ pub enum ShapeError {
          relation named with no `*`, for its last value; show each as a row of a spread, in markup an \
          element a row, `[:ul ... (distinct [:li ?{0}])]`, and elsewhere `[... (distinct ?{0})]`; or \
          gather them into one value, how many there are, `(count ?{0})`, or outside markup \
-         their set, `(distinct ?{0})`. Where ?{0} is read `:in` a layer nothing else binds, \
-         it is read in every layer, one value a layer, elected or not: bind the layer by \
-         another premise to read that layer's, or read it `:in _` for one value elected \
-         across every layer"
+         their set, `(distinct ?{0})`. Where ?{0} is read `:in _`, or `:in` a \
+         variable nothing else binds, it is read in every layer, one value a layer: name the \
+         layer, `:in :session`, or bind it by another premise, to read that layer's"
     )]
     Undetermined(String),
     /// An entry of a keyed collection holding one value a key whose value,
@@ -352,9 +345,9 @@ pub enum ShapeError {
          `:my/collection*`. To keep one, read ?{0} of a relation named with no `*`, for its last value, or of a \
          collection named with no `*`, at the key the head writes; or conclude one of them, \
          `(max ?{0})` or `(min ?{0})`, how many there are, `(count ?{0})`, or their set, \
-         `(distinct ?{0})`, in the head of a rule of their own, and read that. Where ?{0} is read `:in` a layer nothing else binds, it is read in every layer, \
-         one value a layer: bind the layer by another premise to read that layer's, or read it \
-         `:in _` for one value elected across every layer"
+         `(distinct ?{0})`, in the head of a rule of their own, and read that. Where ?{0} is read `:in _`, or `:in` a \
+         variable nothing else binds, it is read in every layer, one value a layer: name the \
+         layer, `:in :session`, or bind it by another premise, to read that layer's"
     )]
     UndeterminedEntry(String),
     /// A spread in a view's markup whose row is no element, the spread
@@ -652,7 +645,6 @@ impl ShapeError {
                 row: say(&row),
             },
             ShapeError::ListInRecord(list) => ShapeError::ListInRecord(say(&list)),
-            ShapeError::SetAmong(said, set) => ShapeError::SetAmong(say(&said), say(&set)),
             ShapeError::Ordered(repeat) => ShapeError::Ordered(say(&repeat)),
             ShapeError::Listed(why) => ShapeError::Listed(say(&why)),
             ShapeError::Folded {
@@ -2884,10 +2876,14 @@ pub(crate) fn selected(tree: &Syntax) -> Option<Read<'_>> {
     read_of(read)
 }
 
-/// Whether a read `:in` `layer` finds what is concluded: one of every
-/// layer, or of the primary, which a read naming no layer is.
+/// Whether a read `:in` `layer` finds what is concluded: one of any
+/// layer, `_` under whichever name it has, or of the primary, which a read
+/// naming no layer is.
 fn everywhere(layer: &Syntax) -> bool {
-    *layer == Syntax::Blank || layer.as_label() == Some(crate::primitive::MEMORY)
+    let unwritten = |name: &String| crate::syntax::unwritten(name);
+    *layer == Syntax::Blank
+        || matches!(layer, Syntax::Variable(name) if unwritten(name))
+        || layer.as_label() == Some(crate::primitive::MEMORY)
 }
 
 /// `premise` as an author writes it, `(?t :todo/card ?card)`, and not as
@@ -4215,7 +4211,7 @@ fn bare(tree: &Syntax, into: &mut Vec<String>) {
 
 /// What a head gathers, `(count ?x)`.
 pub(crate) struct Gathered {
-    /// How: `count`, `distinct`, `max` or `min`.
+    /// How: `count`, `distinct`, `list`, `max` or `min`.
     pub word: String,
     /// What is gathered, as it is said: of a record chosen by a field of it, the
     /// field.
@@ -4255,6 +4251,19 @@ fn gathers_in(tree: &Syntax, shown: &BTreeSet<String>, into: &mut Vec<Gathered>)
         return;
     }
     if let Some((row, key)) = spread::parts(tree) {
+        // `[... (distinct ?tag)]` and `(list ?tag :by ?at)` gather as a set does.
+        // Rows that are built, `... (distinct [:li ?tag])`, are how a page shows a
+        // line only where a value is.
+        if let Syntax::Variable(_) = row {
+            let mut names = names(row);
+            names.extend(key.map(str::to_string));
+            return into.push(Gathered {
+                word: key.map_or(DISTINCT, |_| LIST).to_string(),
+                of: row.clone(),
+                names,
+                beside: shown.clone(),
+            });
+        }
         let mut shown = shown.clone();
         shown.extend(key.map(str::to_string));
         shown.extend(beside(row));

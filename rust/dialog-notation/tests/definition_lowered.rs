@@ -152,11 +152,11 @@ fn it_keeps_the_definition_of_a_rule_that_ties_a_number() {
         // Two floats to its author, a natural and a float in its definition.
         (
             "(?p :c/out ?n)",
-            "(?p :c/f ?n) ({:source ?n :fallback 1.5} coalesce 4.0)",
+            "(?p :c/f ?n) ({:value ?n :default 1.5} coalesce 4.0)",
         ),
         (
             "(?p :c/out ?n)",
-            "(?p :c/f ?n) ({:source ?n :fallback 4.0} coalesce 1.0e30)",
+            "(?p :c/f ?n) ({:value ?n :default 4.0} coalesce 1.0e30)",
         ),
     ] {
         let analyzer = Analyzer::new().expect("an analyzer");
@@ -213,11 +213,11 @@ fn it_lowers_the_definition_of_a_rule_to_the_rule() {
         "(rule (deduce (?p :c/out ?k)) (?p :c/r {:k ?k}))",
         "(rule (deduce (?p :c/out ?k)) (?p :c/r {:k ?k :m (option ?m)}))",
         "(rule (deduce (?p :c/out ?n)) (?p :c/n ?n) (?n > 2) (unless (?n = 5)))",
-        "(rule (deduce (?p :c/out ?s)) (?p :c/n ?n) ({:of ?n :with 1} math-sum ?s))",
+        "(rule (deduce (?p :c/out ?s)) (?p :c/n ?n) ([?n 1] math-sum ?s))",
         "(rule (deduce (?p :c/out ?l)) (?p :c/t ?t) (?t text-length ?l))",
         "(rule (deduce (?q :c/outs* ?n)) (?p :c/n ?n) (?p :c/e ?q))",
-        "(rule (deduce (?p :c/out ?s)) (?p :c/n ?n) ({:of ?n :with 1} math-sum ?m) ({:of ?m :times 2} math-product ?s))",
-        "(rule (deduce (?p :c/out ?s)) (?p :c/n ?s) ({:of 1 :with 2} math-sum ?s))",
+        "(rule (deduce (?p :c/out ?s)) (?p :c/n ?n) ([?n 1] math-sum ?m) ([?m 2] math-product ?s))",
+        "(rule (deduce (?p :c/out ?s)) (?p :c/n ?s) ([1 2] math-sum ?s))",
         "(rule (deduce (?p :c/outs* ?n)) (?p :c/many* ?n))",
         "(rule (deduce (?p :c/out8 ?n)) (?p :c/n8 ?n) (?p :c/i8 ?n))",
         "(rule (deduce (?p :c/out8 ?n)) (?p :c/i8 ?n) (?p :c/n8 ?n))",
@@ -231,7 +231,7 @@ fn it_lowers_the_definition_of_a_rule_to_the_rule() {
         "(rule (deduce (?p :c/outr (max ?r))) (?p :c/outs* ?r))",
         "(rule (deduce (?p :c/outn (count ?n))) (?p :c/many* _) (?p :c/many* ?n))",
         "(rule (deduce (?p :c/out [?n ?t])) (?p :c/n ?n) (?p :c/t ?t))",
-        "(rule (deduce (?p :c/out ?s)) (?p :c/n ?n) ({:of ?n :by 2} math-quotient ?s))",
+        "(rule (deduce (?p :c/out ?s)) (?p :c/n ?n) ([?n 2] math-quotient ?s))",
     ] {
         let analyzer = Analyzer::new().expect("an analyzer");
         let checked = check(&analyzer, &format!("{claims} {body}"));

@@ -353,13 +353,13 @@ const NAMES: &[(At, &str, &str)] = &[
     ),
     (
         At::Premise,
-        "(_ dialog/claim-one {:the :a/b :of ?0 :is ?1}) ({:source ?1 :fallback :none} dialog/coalesce ?2)",
-        "6a8f1debc694ac26fec5d18cdf504308d67a50675777ca9068c64ca01e0f31ff",
+        "(_ dialog/claim-one {:the :a/b :of ?0 :is ?1}) ({:value ?1 :default :none} dialog/coalesce ?2)",
+        "05f1d0d78a3a3ed83f34c32ff440d0b59198a451674ea51c60d7d55cf4e7c740",
     ),
     (
         At::Premise,
-        "(_ dialog/claim-one {:the :a/b :of ?0 :is ?1}) ({:of ?1 :with 1} dialog/math-sum ?2)",
-        "acbc17424d1809c2622473dc918251c677ba178601fe1ebed3a0bb18b4057f11",
+        "(_ dialog/claim-one {:the :a/b :of ?0 :is ?1}) ([?1 1] dialog/math-sum ?2)",
+        "c305c6b0cd7739812b693b8afa2c058710524e3ef769ddedc754c08453015d0b",
     ),
     (
         At::Premise,

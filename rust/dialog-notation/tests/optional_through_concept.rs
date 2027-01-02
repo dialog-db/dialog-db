@@ -13,6 +13,10 @@ use dialog_notation::{Analyzer, Error, Step, compiler};
 use dialog_query::Proposition;
 use dialog_query::error::TypeError;
 
+#[path = "support/elects.rs"]
+mod elects;
+use elects::elects;
+
 #[path = "support/asking.rs"]
 mod asking;
 use asking::asking;
@@ -491,7 +495,8 @@ async fn it_follows_the_field_as_it_goes_and_comes() -> Result<()> {
 
 /// The rules of these concepts are the ones stored without this change:
 /// only what they answer changed. A premise that names no layer is stored
-/// with `:memory`, and one `:in _` with no layer, so each has an identity.
+/// with `:memory`, and one that elects across every layer with none, so each has
+/// an identity.
 #[dialog_common::test]
 fn it_keeps_the_identity_of_the_rules() -> Result<()> {
     let mut moved = Vec::new();
@@ -509,11 +514,12 @@ fn it_keeps_the_identity_of_the_rules() -> Result<()> {
         ),
     ] {
         for (layer, recorded) in [("", in_memory), (" :in _", in_every_layer)] {
-            let concept = concept.replace('@', layer);
+            let defined = DEFINED.replace("(option text)", "(option any)");
+            let concept = elects(&defined, &concept.replace('@', layer));
             let analyzer = Analyzer::new()?;
             let checked = compiler::check(
                 &analyzer,
-                &format!("{}\n{concept}", DEFINED.replace("(option text)", "(option any)")),
+                &format!("{defined}\n{concept}"),
             );
             let last = checked
                 .steps()

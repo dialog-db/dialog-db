@@ -5,6 +5,8 @@
 //! - Type conversions (to_string, parse_number)
 //! - Boolean logic (and, or, not)
 
+/// How the arguments of a formula are written, beside the engine's cells.
+pub mod arguments;
 /// Bindings for reading/writing values during formula evaluation.
 pub mod bindings;
 pub mod cache;

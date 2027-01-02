@@ -38,7 +38,7 @@ use crate::view::shape::{self, ShapeError, spread};
 use super::core::Kind;
 use super::defined::defined;
 use super::primitive::{Definition, Fact, Premise, Selector, The};
-use super::{claim, keyword, member, option, typed};
+use super::{arguments, claim, keyword, member, option, typed};
 
 /// What a primitive form compiles to.
 #[derive(Debug, Clone)]
@@ -370,6 +370,12 @@ fn ungathered(value: &Syntax) -> Syntax {
     }
     if let Some(Syntax::Application(_, held)) = spread::Gather::node(value) {
         return held.items[0].clone();
+    }
+    // A set gathered among other members is one member of it here.
+    if let Some(set) =
+        crate::pattern::rest_of(value).filter(|set| spread::Gather::node(set).is_some())
+    {
+        return ungathered(set);
     }
     match value {
         Syntax::Map(entries) => Syntax::Map(
@@ -767,7 +773,7 @@ pub(crate) fn several(definition: &Definition) -> Result<Several, Error> {
 
 /// What `definition` gathers in a head that has one value alone of what it
 /// gathers, by the place of the fact in `:assert`: the word, `count`, `distinct`,
-/// `max` or `min`, and what it gathers.
+/// `list`, `max` or `min`, and what it gathers.
 ///
 /// The values gathered are those of each subject, and of what the head says
 /// beside ([`shape::Gathered`]). Where those determine each variable of what is
@@ -816,7 +822,7 @@ pub(crate) fn gathers_one(definition: &Definition) -> Result<Vec<(usize, String,
             // so does `(?t :app/n (count ?t))`: refused as that
             // ([`shape::ShapeError::Beside`]).
             if let Syntax::Variable(of) = &gathered.of {
-                if given.contains(of) && matches!(&*gathered.word, "count" | "distinct") {
+                if given.contains(of) && !matches!(&*gathered.word, "max" | "min") {
                     continue;
                 }
                 beside.remove(of);
@@ -1944,7 +1950,7 @@ fn reported(held: &Syntax) -> Option<Syntax> {
     }
 }
 
-/// The variables a `coalesce` of `given`, `{:source ?a :fallback ?b}`, reads
+/// The variables a `coalesce` of `given`, `{:value ?a :default ?b}`, reads
 /// as its source and its fallback, where both are variables.
 pub(crate) fn coalesced_of(given: &Syntax) -> Option<(&String, &String)> {
     let Syntax::Map(entries) = given else {
@@ -1957,7 +1963,7 @@ pub(crate) fn coalesced_of(given: &Syntax) -> Option<(&String, &String)> {
             _ => None,
         }
     };
-    Some((cell("source")?, cell("fallback")?))
+    Some((cell("value")?, cell("default")?))
 }
 
 /// A formula, a constraint or a type as the engine reads one:
@@ -1984,14 +1990,9 @@ pub(crate) fn engine_premise(premise: &Premise) -> Result<Syntax, Error> {
                 vec![left.clone()],
                 BTreeMap::from([(String::new(), right.clone())]),
             )),
-            // `({:source ?found :fallback ?none} coalesce ?rows)`: the
+            // `({:value ?found :default ?none} coalesce ?rows)`: the
             // engine's `coalesce`, its cells the record's members.
             "coalesce" => {
-                let Syntax::Map(entries) = left else {
-                    return Err(Error::Refused(format!(
-                        "{tree}: coalesce takes a record, `{{:source ?a :fallback ?b}}`"
-                    )));
-                };
                 let mut terms = match super::written_type(right) {
                     Some((word, given)) => BTreeMap::from([
                         ("is".to_string(), given.clone()),
@@ -2013,23 +2014,17 @@ pub(crate) fn engine_premise(premise: &Premise) -> Result<Syntax, Error> {
                 {
                     return Err(Error::OwnFallback(tree.to_string(), source.clone()));
                 }
-                for (key, part) in entries {
-                    match member(key) {
-                        // Dialog-DB drops the rows whose source has no value,
-                        // which a premise that asks for one says.
-                        Some("fallback") if *part == Syntax::Blank => {
-                            return Err(Error::BlankInput(tree.to_string(), "`:fallback`".into()));
-                        }
-                        Some(cell @ ("source" | "fallback")) => {
-                            terms.insert(cell.to_string(), part.clone());
-                        }
-                        _ => {
-                            return Err(Error::Refused(format!(
-                                "{tree}: coalesce takes `:source` and `:fallback`, and {key} is \
-                                 neither"
-                            )));
-                        }
+                for (cell, part) in arguments::in_cells(&tree, left, name)?
+                    .into_iter()
+                    .flatten()
+                {
+                    // Dialog-DB drops the rows whose source has no value,
+                    // which a premise that asks for one says.
+                    if cell == "fallback" && part == Syntax::Blank {
+                        let called = arguments::called(name, cell);
+                        return Err(Error::BlankInput(tree.to_string(), called));
                     }
+                    terms.insert(cell.to_string(), part);
                 }
                 Ok(application(label("coalesce")?, Vec::new(), terms))
             }
@@ -2129,10 +2124,18 @@ pub(crate) fn engine_premise(premise: &Premise) -> Result<Syntax, Error> {
                     ))
                 }
                 engine if ENGINE_FORMULAS.iter().any(|(known, _)| *known == engine) => {
-                    let mut parts: BTreeMap<String, Syntax> =
-                        record(&format!("`{engine}`"))?.into_iter().collect();
+                    let given = arguments::in_cells(&tree, input, engine)?;
+                    let named = given.is_some();
+                    let mut parts: BTreeMap<String, Syntax> = match given {
+                        Some(given) => given
+                            .into_iter()
+                            .map(|(cell, part)| (cell.to_string(), part))
+                            .collect(),
+                        None => record(&format!("`{engine}`"))?.into_iter().collect(),
+                    };
                     parts.insert("is".into(), output.clone());
                     let items = match input {
+                        _ if named => Vec::new(),
                         Syntax::Map(_) => Vec::new(),
                         single => vec![single.clone()],
                     };

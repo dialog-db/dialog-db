@@ -518,6 +518,7 @@ impl Error {
             Error::Contested(name, claims) => Error::Contested(name, claims),
             Error::Misnamed(a, b) => Error::Misnamed(a, b),
             Error::Disjoint(a, b, c) => Error::Disjoint(a, b, c),
+            Error::Unordered(a, b, c) => Error::Unordered(say(&a), say(&b), say(&c)),
             Error::Supplants(a, b) => Error::Supplants(a, b),
             Error::Overlapping(a, b, c) => Error::Overlapping(a, b, c),
             Error::ClaimlessConcept(a, b, c) => Error::ClaimlessConcept(say(&a), b, c),
@@ -1571,8 +1572,16 @@ pub enum Error {
     /// it gathers, and the condition that finds it with its star, empty where no
     /// condition reads it.
     #[error(
-        "({0} {1}) gathers one value at most: what it gathers is read by a name with no `*`, which \
-         gives one value for each thing the head is of{star}. Where one is meant, write {1} in its place",
+        "{gather} gathers one value at most: what it gathers is read by a name with no `*`, which \
+         gives one value for each thing the head is of{star}. Where one is meant, write {one} in its place",
+        gather = match .0.as_str() {
+            crate::primitive::LIST => format!("(list {} :by …)", .1),
+            word => format!("({word} {})", .1),
+        },
+        one = match .0.as_str() {
+            crate::primitive::LIST => format!("[{}]", .1),
+            _ => .1.clone(),
+        },
         star = match .2.is_empty() {
             true => String::new(),
             false => format!(". To gather each of them, write {}", .2),
@@ -1726,6 +1735,13 @@ pub enum Error {
         read = .2.join(" and as ")
     )]
     Disjoint(String, String, Vec<String>),
+    /// A comparison of two values of which none is ever before or after the
+    /// other: the comparison, and what each side is.
+    #[error(
+        "{0} never holds: {1} and {2}, and only two numbers, two texts, two entities, two \
+         symbols or two bytes are before or after one another"
+    )]
+    Unordered(String, String, String),
     /// A concept of a name no claim declares: the form, the name, and the
     /// type its body gives the relation, for the claim to write. The claim
     /// says where facts of the relation are kept; the concept only adds
@@ -1867,8 +1883,8 @@ pub enum Error {
     /// fallback has a value where the source has one and none where it has
     /// none, so it never stands in for it.
     #[error(
-        "{0} has its own source as its fallback, by the same variable or one an `=` makes equal \
-         to it: `?{1}` can never stand in for `?{1}`; write a value as the `:fallback`, or a \
+        "{0} has its own value as its default, by the same variable or one an `=` makes equal \
+         to it: `?{1}` can never stand in for `?{1}`; write a value as the `:default`, or a \
          variable that another premise binds, or leave the `coalesce` out and use `?{1}`"
     )]
     OwnFallback(String, String),
@@ -1877,7 +1893,7 @@ pub enum Error {
     /// the variable. Where it has none the list is not there to be given.
     #[error(
         "{0} builds its `:{1}` of `?{2}`, which may have no value, and there is no such value \
-         then: give it one first, by a `coalesce` whose `:source` is `?{2}` alone, and build of \
+         then: give it one first, by a `coalesce` whose `:value` is `?{2}` alone, and build of \
          what that gives; or keep only the rows that have one, by a premise of its type, as in \
          `(text ?{2})`; under a key of a map, `(option ?{2})` leaves the entry out"
     )]
