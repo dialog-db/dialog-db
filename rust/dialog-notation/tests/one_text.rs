@@ -402,7 +402,7 @@ async fn it_answers_a_rule_edited_to_read_itself_as_any_program_does() -> Result
             let (once, _) = notebook.submit(&select).await?;
             assert_eq!(once, kept, "{of} after {known:?}");
             assert_eq!(once.len(), 1, "{of} after {known:?}: {once:?}");
-            let all = format!("(select ({of} :list/shape* ?v))");
+            let all = format!("({of} :list/shape* ?v)");
             let (all, _) = notebook.submit(&all).await?;
             assert!(
                 all.iter().any(|row| row.contains(expected)),

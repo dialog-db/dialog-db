@@ -405,7 +405,7 @@ fn it_knows_no_gather_in_what_a_premise_reads() -> Result<()> {
         ];
         // A select of one fact, which says all it asks.
         if !premise.contains("unless") {
-            forms.push(format!("(select {premise})"));
+            forms.push(format!("{premise}"));
         }
         // A rule that writes is told first of the entry nothing fires it by.
         if !premise.contains("entry") {

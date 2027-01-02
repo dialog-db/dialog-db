@@ -1980,7 +1980,7 @@ async fn it_reads_two_rules_of_a_record_side_by_side_for_a_page() -> Result<()> 
             let live = Live::from(&device.branch);
             simulation::lockstep(true);
             let started = tokio::time::Instant::now();
-            let shown = format!("(select ({of} :k400/view {{:html ?html}}))");
+            let shown = format!("({of} :k400/view {{:html ?html}})");
             let mut followed = live.follow(&analyzer, &shown, &device.session).await?;
             let first = followed.poll(&device.session).await?;
             assert!(matches!(first, Shown::Drawn { .. }), "{first:?}");

@@ -132,7 +132,7 @@ const ACCEPTED: &[(&str, &[&str])] = &[
     ),
     (
         "(query (deduce (my:row :my/row* {:t ?t :n (count ?x)})) (?t :todo/title _ :in _) (?t :todo/title ?x :in %))",
-        &["{:t t:1 :n 2}", "{:t t:2 :n 1}"],
+        &["{:n 1 :t t:2}", "{:n 2 :t t:1}"],
     ),
     (
         "(query (deduce (my:row :my/row* {:n ?n})) (?t :todo/there true) (?t :todo/tag* ?x :in %) (?n = (count ?x)))",

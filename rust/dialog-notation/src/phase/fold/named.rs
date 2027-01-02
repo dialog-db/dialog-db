@@ -771,8 +771,20 @@ fn is_part(heads: &[Syntax], name: &str) -> bool {
     fn places(value: &Syntax, name: &str, whole: bool) -> usize {
         match value {
             Syntax::Variable(held) if held == name && !whole => 1,
+            // An entry under a key that is read has a fact of its own, which
+            // gathers nothing.
+            Syntax::Map(entries)
+                if whole
+                    && !(entries.iter()).all(|(key, _)| matches!(key, Syntax::Reference(_))) =>
+            {
+                0
+            }
             Syntax::Map(entries) => {
-                let held = entries.iter().map(|(_, held)| places(held, name, false));
+                // Markup shows values, and gathers none by itself.
+                let held = entries.iter().map(|(key, held)| match key {
+                    Syntax::Reference(key) if key == "html" => 0,
+                    _ => places(held, name, false),
+                });
                 held.sum()
             }
             Syntax::Tuple(items) => items.iter().map(|item| places(item, name, false)).sum(),

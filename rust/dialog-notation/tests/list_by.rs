@@ -127,7 +127,11 @@ async fn it_shows_a_list_in_the_names_it_was_written_in() -> Result<()> {
     for head in ["(list ?n :by ?at)", "[... (list ?n :by ?at)]"] {
         let mut notebook = open().await?;
         answers(&mut notebook, &rule(head)).await?;
-        let forms = answers(&mut notebook, "(select [?f] (?r :syntax ?f))").await?;
+        let forms = answers(
+            &mut notebook,
+            "(query (deduce (my:row :my/row* [?f])) (?r :syntax ?f))",
+        )
+        .await?;
         assert!(forms.contains(&format!("['{shown}]")), "{head}: {forms:?}");
     }
     Ok(())

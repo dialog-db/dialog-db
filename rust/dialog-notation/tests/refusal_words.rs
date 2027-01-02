@@ -36,14 +36,14 @@ fn said(document: &str) -> Result<Vec<String>> {
 fn it_says_what_to_write() -> Result<()> {
     let cases = [
         (
-            "(select {:n ?n} (?p :p/name ?n) (?n starts-with \"A\"))",
+            "(query (deduce (my:row :my/row* {:n ?n})) (?p :p/name ?n) (?n starts-with \"A\"))",
             "write `({:text ?n :pattern \"A*\"} text-like _)`",
-            "(select {:n ?n} (?p :p/name ?n) ({:text ?n :pattern \"A*\"} text-like _))",
+            "(query (deduce (my:row :my/row* {:n ?n})) (?p :p/name ?n) ({:text ?n :pattern \"A*\"} text-like _))",
         ),
         (
-            "(select {:p ?p} (?p :p/name _) (unless (?p :p/nick (option ?k))))",
+            "(query (deduce (my:row :my/row* {:p ?p})) (?p :p/name _) (unless (?p :p/nick (option ?k))))",
             "`(option ?k)` under `unless`",
-            "(select {:p ?p} (?p :p/name _) (unless (?p :p/nick _)))",
+            "(query (deduce (my:row :my/row* {:p ?p})) (?p :p/name _) (unless (?p :p/nick _)))",
         ),
         (
             "(rule (deduce (?p :o/one 1)) (?p :p/name _) (unless (?p :p/nick (option ?k))))",
@@ -51,9 +51,9 @@ fn it_says_what_to_write() -> Result<()> {
             "(rule (deduce (?p :o/one 1)) (?p :p/name _) (unless (?p :p/nick _)))",
         ),
         (
-            "(select {:p ?p} (?p :p/name _) (unless (unless (?p :p/nick _))))",
+            "(query (deduce (my:row :my/row* {:p ?p})) (?p :p/name _) (unless (unless (?p :p/nick _))))",
             "write `(?p :p/nick _)` as a condition",
-            "(select {:p ?p} (?p :p/name _) (?p :p/nick _))",
+            "(query (deduce (my:row :my/row* {:p ?p})) (?p :p/name _) (?p :p/nick _))",
         ),
         (
             "(rule (deduce (?p :o/one 1)) (?p :p/name _) (unless (unless (?p :p/nick _))))",
@@ -81,14 +81,14 @@ fn it_says_what_to_write() -> Result<()> {
             "(retract (ada: :p/note _))",
         ),
         (
-            "(select (:p/name \"Ada\"))",
+            "(:p/name \"Ada\")",
             "before the relation",
-            "(select (?it :p/name \"Ada\"))",
+            "(?it :p/name \"Ada\")",
         ),
         (
-            "(select {:n (count 1)} (?p :p/name _))",
+            "(query (deduce (my:row :my/row* {:n (count 1)})) (?p :p/name _))",
             "a variable, `(count ?x)`",
-            "(select {:n (count ?p)} (?p :p/name _))",
+            "(query (deduce (my:row :my/row* {:n (count ?p)})) (?p :p/name _))",
         ),
         (
             "(rule (deduce (?t :o/one (max 1))) (?p :p/team ?t))",
@@ -106,14 +106,14 @@ fn it_says_what_to_write() -> Result<()> {
             "(concept :p/x :the app.p/x :as text)",
         ),
         (
-            "(select {:n ?n} (?p :p/name ?n) (?p :p/phone _))",
+            "(query (deduce (my:row :my/row* {:n ?n})) (?p :p/name ?n) (?p :p/phone _))",
             "`{_ _}` is any",
-            "(select {:n ?n} (?p :p/name ?n) (?p :p/phone {_ _}))",
+            "(query (deduce (my:row :my/row* {:n ?n})) (?p :p/name ?n) (?p :p/phone {_ _}))",
         ),
         (
-            "(select (?p :p/name ?n :in session))",
+            "(?p :p/name ?n :in session)",
             "write `:in :session`",
-            "(select (?p :p/name ?n :in :session))",
+            "(?p :p/name ?n :in :session)",
         ),
         (
             "(assert (ada: :p/name \"Ada\" :in session))",
@@ -126,9 +126,9 @@ fn it_says_what_to_write() -> Result<()> {
             "(rule (deduce (?p :o/one* [?n ?a])) (?p :p/name ?n) (?p :p/age ?a))",
         ),
         (
-            "(select (?f :syntax-form ?x))",
+            "(?f :syntax-form ?x)",
             "what a rule about syntax reads",
-            "(select (?f :p/note ?x))",
+            "(?f :p/note ?x)",
         ),
         (
             "(rule (deduce (?p :o/one ?f)) (?p :p/shop {:floor ?f}))",
