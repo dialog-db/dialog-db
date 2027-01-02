@@ -22,6 +22,10 @@ async fn answers(texts: &[String], selects: &[&str]) -> Result<Vec<Vec<String>>>
     let mut notebook = Notebook::open_with(dialog_html::policies()).await?;
     for text in texts {
         let (_, said) = notebook.submit(text).await?;
+        // A second rule for a name is told of: every one of these is meant.
+        let said: Vec<_> = (said.into_iter())
+            .filter(|said| !said.message.contains("and both answer"))
+            .collect();
         anyhow::ensure!(said.is_empty(), "{text}: {said:?}");
     }
     let mut answers = Vec::new();
