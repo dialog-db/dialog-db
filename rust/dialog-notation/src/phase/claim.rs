@@ -488,7 +488,7 @@ impl Type {
                         .and_then(|name| members.iter().find(|(known, _)| known == name))
                     else {
                         return Some(format!(
-                            "the member :{}, and the record has {}",
+                            "has the member `:{}`, which is none of the record's: {}",
                             member(key).map_or_else(|| key.to_string(), str::to_string),
                             members
                                 .iter()

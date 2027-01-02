@@ -933,7 +933,7 @@ fn declare_concept(
         false if !view => {
             let value = resolve::concept_value(&concluded, &when, &core.when, relations);
             Err(crate::Error::ClaimlessConcept(
-                tree.to_string(),
+                concluded.to_string(),
                 name.to_string(),
                 value.form().to_string(),
             ))

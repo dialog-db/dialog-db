@@ -2399,8 +2399,54 @@ pub(crate) fn entry(
 }
 
 fn refused(what: &str, error: impl std::fmt::Display) -> Error {
-    let error = respelled(&error.to_string());
+    let error = two_kinds(respelled(&error.to_string()));
     Error::Refused(format!("Dialog-DB refuses {what}: {error}"))
+}
+
+/// What the engine says of a variable that no value fits, `said`, in the
+/// words of the notation. Any other error, one of a variable nobody wrote,
+/// and one of two number types, which these words don't tell apart, is as
+/// the engine has it.
+pub(crate) fn two_kinds(said: String) -> String {
+    let word = |atom: &str| {
+        Some(match atom {
+            "String" => "a text",
+            "Boolean" => "a boolean",
+            "UnsignedInt" | "SignedInt" | "Float" | "Decimal" => "a number",
+            "Bytes" => "bytes",
+            "Entity" => "an entity",
+            "Symbol" => "a symbol",
+            "Record" => "a record",
+            "Map" => "a keyed collection",
+            "Tuple" => "a tuple",
+            "List" => "a list",
+            _ => return None,
+        })
+    };
+    let words = |kinds: &str| {
+        let mut words: Vec<&str> = Vec::new();
+        for atom in kinds.split('|').filter(|atom| *atom != "Nothing") {
+            let word = word(atom)?;
+            if !words.contains(&word) {
+                words.push(word);
+            }
+        }
+        (!words.is_empty()).then(|| words.join(" or "))
+    };
+    let told = || {
+        let (before, rest) = said.split_once("Type inference failed: variable ?")?;
+        let (name, rest) = rest
+            .split_once(" has conflicting kinds across premises: constraint conflict between ")?;
+        let (one, other) = rest.split_once(" and ")?;
+        let (one, other) = (words(one)?, words(other)?);
+        (one != other && !syntax::unwritten(name)).then(|| {
+            format!(
+                "{before}?{name} is {one} in one place and {other} in another, and no value is \
+                 both"
+            )
+        })
+    };
+    told().unwrap_or(said)
 }
 
 /// A number as Dialog-DB reads it, under the type it was written under.

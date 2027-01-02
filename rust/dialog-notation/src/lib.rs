@@ -605,7 +605,7 @@ impl Mistyped {
             ),
             false => format!(
                 "no {} is {}, so nothing is concluded from those definitions",
-                self.bound,
+                self.bound_bare(),
                 self.a_declared()
             ),
         };
@@ -697,6 +697,12 @@ impl Mistyped {
         }
     }
 
+    /// What the value is, as `no … is` says it: `list` of `a list`.
+    fn bound_bare(&self) -> &str {
+        let bare = |article| self.bound.strip_prefix(article);
+        bare("a ").or_else(|| bare("an ")).unwrap_or(&self.bound)
+    }
+
     /// Why a value of the type read need not be of the claim's, where some
     /// are: of a listing, a `keyword` and an `entity`, which share values.
     /// Of two listings, the cases the claim does not list. None where no
@@ -741,7 +747,7 @@ impl Mistyped {
             true => format!("a value bound so is not {}", self.a_declared()),
             false => format!(
                 "no {} is {}, so the select would answer nothing",
-                self.bound,
+                self.bound_bare(),
                 self.a_declared()
             ),
         }
@@ -760,7 +766,7 @@ impl Mistyped {
             true => format!("a value read so is not {}", self.a_declared()),
             false => format!(
                 "no {} is {}, so the rule would conclude nothing",
-                self.bound,
+                self.bound_bare(),
                 self.a_declared()
             ),
         }

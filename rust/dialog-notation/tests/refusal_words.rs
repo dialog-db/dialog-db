@@ -15,6 +15,7 @@ const CLAIMS: &str = r#"
     (concept :p/age :the app.p/age :as integer)
     (concept :p/team :the app.p/team :as entity)
     (concept :p/note :the app.p/note :as any)
+    (concept :p/shop :the app.p/shop :as {:name text})
     (concept :p/phone :the app.p.phone :as {text text})
     (concept :o/one :the app.o/one :as any)
     (concept :o/page :the app.o/page :as {:html any})"#;
@@ -128,6 +129,34 @@ fn it_says_what_to_write() -> Result<()> {
             "(select (?f :syntax-form ?x))",
             "what a rule about syntax reads",
             "(select (?f :p/note ?x))",
+        ),
+        (
+            "(rule (deduce (?p :o/one ?f)) (?p :p/shop {:floor ?f}))",
+            "has the member `:floor`, which is none of the record's: `:name`",
+            "(rule (deduce (?p :o/one ?f)) (?p :p/shop {:name ?f}))",
+        ),
+        (
+            "(rule (deduce (?p :o/one ?r)) (?p :p/name _) (?l = [1 2]) (?l math-sum ?r))",
+            "no list is a number",
+            "(rule (deduce (?p :o/one ?r)) (?p :p/name _) ([1 2] math-sum ?r))",
+        ),
+        (
+            "(rule (deduce (?p :o/one ?r)) (?p :p/name ?n) (?p :p/age ?a) \
+             ([?n ?a] text-concatenate ?r))",
+            "?a is a text in one place and a number in another, and no value is both",
+            "(rule (deduce (?p :o/one ?r)) (?p :p/name ?n) (?p :p/nick ?a) \
+             ([?n ?a] text-concatenate ?r))",
+        ),
+        (
+            "(rule (deduce (?t :my/size ?c)) (?p :p/team ?t) (?c = (count ?p)))",
+            "(?t :my/size ?c) concludes `:my/size`",
+            "(concept :my/size :the app.my/size :as natural) \
+             (rule (deduce (?t :my/size ?c)) (?p :p/team ?t) (?c = (count ?p)))",
+        ),
+        (
+            "(view/html (?p :o/page [:p {:z 1 ... ?r}]) (?p :p/note ?r))",
+            "name it among the conditions, `(?all = {:z 1 ... ?r})`",
+            "(view/html (?p :o/page [:p ?all]) (?p :p/note ?r) (?all = {:z 1 ... ?r}))",
         ),
     ];
     let mut wrong = Vec::new();

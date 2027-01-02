@@ -384,7 +384,17 @@ fn node(
             // A map right after the tag is the element's attributes, as in
             // Hiccup.
             let (map, children) = match rest.split_first() {
-                Some((Syntax::Map(entries), children)) => (entries.as_slice(), children),
+                Some((written @ Syntax::Map(entries), children)) => {
+                    let spreads = |(key, _): &(Syntax, Syntax)| matches!(key, Syntax::Reference(name) if name == crate::pattern::REST);
+                    if crate::select::is_set(written) || entries.iter().any(spreads) {
+                        return Err(refused(format!(
+                            "{written} in {tree}: right after the tag stand the element's \
+                             attributes, each written out, `{{:title ?t}}`. To show a value made \
+                             of others, name it among the conditions, `(?all = {written})`"
+                        )));
+                    }
+                    (entries.as_slice(), children)
+                }
                 _ => (&[][..], rest),
             };
             let namespace = namespaced(&tag, map, within, tree)?;
