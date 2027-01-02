@@ -301,6 +301,82 @@ async fn it_draws_a_view_another_program_stored() -> Result<()> {
 
 /// A page of many views reads each stored rule once where a program opens it
 /// first, and none where it is opened again: to read a rule takes as long as to
+
+/// A view that shows the greatest, the least or the number of what it is led
+/// to, or asks something of it, answers by a rule that gathers it. Every
+/// program draws it: the one that wrote it, and one that only holds the rule,
+/// which makes that gather again under the name the branch answers by. Both
+/// follow what changes.
+#[dialog_common::test]
+async fn it_draws_what_a_view_gathers_over_several_reads_in_every_program() -> Result<()> {
+    const CLAIMS: &str = r#"
+        (concept :person/team :the app.person/team :as entity)
+        (concept :person/age :the app.person/age :as integer)
+        (concept :team/view :the app.team/view :as {:html any})
+    "#;
+    const LED: &str = "(?p :person/team ?team) (?p :person/age ?a)";
+    const ASKED: &str = "(select (?team :team/view {:html ?html}))";
+    let team = |name: &str, shown: &str| format!("(team:{name} :team/view {{:html [:p {shown}]}})");
+    let cases = [
+        ("?m", "(?m = (max ?a))", ("20", "40"), "50"),
+        ("?m", "(?m = (min ?a))", ("20", "30"), "30"),
+        (
+            "?l \" to \" ?m",
+            "(?m = (max ?a)) (?l = (min ?a))",
+            ("20 \" to \" 20", "30 \" to \" 40"),
+            "30 \" to \" 50",
+        ),
+        (
+            "?m",
+            "(?team :list/name _) (?m = (count ?a)) (?m > 0)",
+            ("1", "2"),
+            "3",
+        ),
+        ("?m", "(?m = (max ?a)) (?m > 10)", ("20", "40"), "50"),
+    ];
+    for (shown, gathered, (blue, red), later) in cases {
+        let origin = Origin::new().await?;
+        let mut author = Program::open(&origin.branch, &origin.writer).await?;
+        author.write(CLAIMS).await?;
+        author
+            .write(
+                r#"(assert (team:red :list/name "Red")) (assert (team:blue :list/name "Blue"))
+                (assert (p:1 :person/team team:red :person/age 30))
+                (assert (p:2 :person/team team:red :person/age 40))
+                (assert (p:3 :person/team team:blue :person/age 20))"#,
+            )
+            .await?;
+        let view = format!("(view/html (?team :team/view [:p {shown}]) {LED} {gathered})");
+        author.write(&view).await?;
+
+        let first = vec![team("blue", blue), team("red", red)];
+        let (env, branch) = origin.replica().await?;
+        let mut reader = Program::open(&branch, &env).await?;
+        reader.write(CLAIMS).await?;
+        for (rows, drawn, said) in [author.ask(ASKED).await?, reader.ask(ASKED).await?] {
+            assert!(drawn && said.is_empty(), "{view}: {said:?}");
+            assert_eq!(rows, first, "{view}");
+        }
+
+        let mut leveled = Live::from(&branch).watch(&reader.subscribed(ASKED).await?)?;
+        let mut mount = Mount::new(leveled.chains().to_vec())?;
+        mount.apply(leveled.poll(&env).await?)?;
+        reader
+            .write("(assert (p:4 :person/team team:red :person/age 50))")
+            .await?;
+        let edits = mount.apply(leveled.poll(&env).await?)?;
+        assert_eq!(edits.is_empty(), later == red, "{view}: {edits:?}");
+        assert_eq!(
+            reader.ask(ASKED).await?.0,
+            [team("blue", blue), team("red", later)],
+            "{view}"
+        );
+    }
+    Ok(())
+}
+
+/// A page of many views reads each stored rule once where it is opened first,
+/// and none where it is opened again: to read a rule takes as long as to
 /// compile it, and a page is opened far more often than its views change.
 #[dialog_common::test]
 async fn it_reads_no_rule_of_a_page_that_is_opened_again() -> Result<()> {
