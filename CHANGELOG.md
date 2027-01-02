@@ -232,6 +232,33 @@ Nothing stored changes, and a stored rule runs as it did.
 
 Why: a fact says a value, and what is gathered is a value of no fact.
 
+### A refusal is said in the words of the text it refuses
+
+[#2894](https://github.com/dialog-db/dialog-db/pull/2894)
+
+Some refusals quoted a form of the engine nobody had written, named a step of
+our plan, or said that something was missing and not what.
+
+What this changes for you:
+
+- `(unless (?p :person/nick (option ?k)))`, an `unless` in an `unless`, a count
+  in a view's markup, a count of a constant, `(concept … :the :app.todo/x)`,
+  `:in session`, `(?p :person/phone _)` of a keyed collection, `:syntax-form`
+  read as a fact, a fact with `_` or a variable nothing gives a value, and a
+  `select` of a fact that names no subject are each told with what to write.
+- So are a member a record doesn't have, a relation no concept declares in a
+  rule that counts, two kinds of value read into one variable, and a record or a
+  set with `...` right after the tag in a view's markup.
+- `(unless (?p :person/address {:city "Oslo"}))` is refused as before, and no
+  longer told to name the record first, `(?address = {:city "Oslo"})`. That is
+  only the record with no other member, so a person in Oslo with a street was
+  let through. It says to ask for it in a rule of its own.
+- `starts-with` is no longer listed among the formulas, as no rule can say it.
+  The refusal shows `text-like`.
+- What is refused stays the same.
+
+Why: a message is read by who wrote the text, and has to help them.
+
 ### Breaking: a comparison that can never hold is refused
 
 [#2884](https://github.com/dialog-db/dialog-db/pull/2884).
