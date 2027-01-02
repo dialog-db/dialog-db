@@ -2838,17 +2838,19 @@ mod tests {
     #[dialog_common::test]
     async fn it_handles_larger_random_dataset() -> Result<()> {
         use rand::{Rng, thread_rng};
+        use std::collections::HashMap;
 
         let storage = Blocks::new();
         let mut tree = PersistentTree::<[u8; 4], Vec<u8>>::empty_in(crate::helpers::test_subject());
         let mut delta = Delta::zero();
-        let mut ledger = Vec::new();
+        // By key: two of the random keys can be equal, and the later value stands.
+        let mut ledger = HashMap::new();
 
         // Generate and insert random data
         for _ in 0..1024 {
             let key = thread_rng().r#gen::<u32>().to_le_bytes();
             let value = thread_rng().r#gen::<[u8; 16]>().to_vec();
-            ledger.push((key, value.clone()));
+            ledger.insert(key, value.clone());
             tree = tree
                 .edit()
                 .insert(key, value, &storage)
