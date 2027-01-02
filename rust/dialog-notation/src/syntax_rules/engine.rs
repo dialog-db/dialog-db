@@ -1473,6 +1473,16 @@ impl Rules {
         }
     }
 
+    /// The words the forms that `rules` take apply, each once.
+    pub(super) fn words_of(&self, rules: &[usize]) -> Vec<String> {
+        let words = rules.iter().flat_map(|rule| &self.lowered[*rule].words);
+        words
+            .cloned()
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect()
+    }
+
     /// What each of `rules` is called ([`said_as`](Self::said_as)): the
     /// names of [`Expanded::through`], in order.
     pub fn names(&self, rules: &[usize]) -> Vec<String> {
@@ -2951,7 +2961,7 @@ impl Rules {
                     .into(),
             );
         }
-        // The other expansions join the `unless` it is written in.
+        // Each of the other expansions stands in an `unless` beside it.
         let unless = path
             .split_last()
             .and_then(|(_, around)| phase::node_at(form, around));
@@ -3838,19 +3848,34 @@ impl Walk {
         }
     }
 
-    /// The form at `site`, which stands under `(unless …)`, once more beside
-    /// itself there: each part of an `unless` is denied by itself.
+    /// The form at `site`, which stands under `(unless …)`, once more in an
+    /// `unless` of its own after the premises around that one: an `unless`
+    /// takes one premise, and each of several is denied by itself.
     fn denied(&mut self, site: &Site, place: String) -> Result<Site, Error> {
         let form = &mut self.forms[site.within];
         let node = phase::node_at(form, &site.path).cloned();
-        let around = &site.path[..site.path.len().saturating_sub(1)];
-        let unless = part_mut(form, around).and_then(Syntax::operand_mut);
-        let (Some(node), Some(unless)) = (node, unless) else {
+        let around = &site.path[..site.path.len().saturating_sub(2)];
+        let premises = part_mut(form, around);
+        let (Some(node), Some(premises)) = (node, premises) else {
             return Err(Error::Read("a denied premise stands in no `unless`".into()));
         };
-        let mut path = around.to_vec();
-        path.push(Segment::Item(unless.items.len()));
-        unless.items.push(node);
+        let unless = phase::apply("unless", vec![node]);
+        let at = match premises {
+            Syntax::Map(entries) => {
+                entries.push((Syntax::Reference(String::new()), unless));
+                Segment::Value(entries.len() - 1)
+            }
+            Syntax::Application(_, operand) => {
+                operand.items.push(unless);
+                Segment::Item(operand.items.len() - 1)
+            }
+            _ => {
+                return Err(Error::Read(
+                    "a denied premise stands among no premises".into(),
+                ));
+            }
+        };
+        let path = phase::joined(&around.to_vec(), [at, Segment::Item(0)]);
         Ok(Site {
             path,
             place,

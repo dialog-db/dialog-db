@@ -501,10 +501,8 @@ fn joined(one: &Syntax, other: &Syntax) -> Option<Syntax> {
         return None;
     }
     let items = match (first.items.as_slice(), second.items.as_slice()) {
-        // `(unless FACT FACT)`, each of which must not hold.
-        (first, [second]) if matches!(&**of, Syntax::Reference(word) if word == UNLESS) => {
-            first.iter().chain([second]).cloned().collect()
-        }
+        // Each of two that must not hold stands in an `unless` of its own.
+        _ if matches!(&**of, Syntax::Reference(word) if word == UNLESS) => return None,
         // `(assert FACT)` of each.
         ([first], [second]) => vec![joined(first, second)?],
         (first, [_, _]) if first.len() % 2 == 0 && !says_layer(first) => {
