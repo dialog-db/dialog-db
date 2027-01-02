@@ -282,7 +282,7 @@ async fn rows_joined(names: &[&str; 4], firsts: usize, seconds: usize) -> Result
     }
     book.submit(&facts).await?;
     book.submit(&format!(
-        "(rule (deduce (?x :k/n* ?m)) (?x :k/n* ?n) (?n < 3) ({{:of ?n :with 1}} math-sum ?m)
+        "(rule (deduce (?x :k/n* ?m)) (?x :k/n* ?n) (?n < 3) ([?n 1] math-sum ?m)
            (?x :f/{first}* ?p) (?x :f/{second}* ?q) (?p :f/{third}* ?c) (?q :f/{fourth}* ?c))"
     ))
     .await?;

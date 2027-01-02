@@ -4050,8 +4050,8 @@ const ASKED: char = '~';
 /// What an attribute concept read asks of its candidates beyond the
 /// entity and the value.
 struct Reads {
-    /// The parameter the field's layer is bound under, where the caller
-    /// names it by a term.
+    /// The parameter the field's layer is bound under, where the concept
+    /// leaves it to a variable.
     slot: Option<String>,
     /// The caller's term for whether a fact was deduced.
     deduced: Option<Term<Any>>,
@@ -4061,11 +4061,12 @@ struct Reads {
 
 impl Reads {
     /// What `query` asks, or `None` when it asks for neither whether a fact
-    /// was deduced nor its cause, and names its layer by no term.
+    /// was deduced nor its cause, and the concept leaves no layer to a
+    /// variable.
     fn of(query: &ConceptQuery) -> Option<Box<Self>> {
-        let slot = layer_slot(&query.predicate)
-            .filter(|slot| query.terms.get(slot).is_some())
-            .map(str::to_string);
+        // A layer the concept leaves to a variable is each layer's, also where
+        // the caller gives that variable no term.
+        let slot = layer_slot(&query.predicate).map(str::to_string);
         // Only an attribute read binds a parameter no field can be named
         // (`~`): a concept read has none, and looks up neither.
         let asks = query.terms.keys().any(|name| name.starts_with(ASKED));

@@ -299,12 +299,6 @@ pub enum ShapeError {
          {0} has items and no keys: write it under a key, `{{:items {0}}}`"
     )]
     ListInRecord(String),
-    /// A set of rows beside other members of a set, `#{9 ... (distinct ?t)}`.
-    #[error(
-        "{0} beside other members: a set is either gathered or written out. Conclude {1} in a \
-         rule of its own, and add to what that holds, `#{{… ... ?held}}`"
-    )]
-    SetAmong(String, String),
     /// A fold where nothing works it out: as a row, `[... (distinct
     /// (count ?t))]`, or where a member holds a fold it does not gather
     /// ([`spread::Gather`]).
@@ -330,20 +324,20 @@ pub enum ShapeError {
     /// ?x)`, and outside markup their set, `(distinct ?x)` (the
     /// maintainer, 2026-12-13: "use either something like (max ?s) or
     /// (distinct ?s) … so you conform to singular relation"). A read `:in`
-    /// a free layer is many however it elects (R45): the layer is bound,
-    /// or read `:in _`.
+    /// a free layer, `_` or a variable nothing else binds, is many however it
+    /// elects (R45): the layer is named, or bound.
     #[error(
-        "the relation holds one value a subject, and ?{0} can take several for one subject: \
+        "?{0} can take several values for one subject, and the relation is written as one. To keep \
+         each of them, a rule writes the relation with a star, `:my/relation*`. To keep one, \
          name the greatest or the least of them, `(?one = (max ?{0}))` or `(?one = (min ?{0}))`, \
          and show that, or conclude it in a rule's head, `(max ?{0})` or `(min ?{0})`; \
          read ?{0} of the \
          relation named with no `*`, for its last value; show each as a row of a spread, in markup an \
          element a row, `[:ul ... (distinct [:li ?{0}])]`, and elsewhere `[... (distinct ?{0})]`; or \
          gather them into one value, how many there are, `(count ?{0})`, or outside markup \
-         their set, `(distinct ?{0})`. Where ?{0} is read `:in` a layer nothing else binds, \
-         it is read in every layer, one value a layer, elected or not: bind the layer by \
-         another premise to read that layer's, or read it `:in _` for one value elected \
-         across every layer"
+         their set, `(distinct ?{0})`. Where ?{0} is read `:in _`, or `:in` a \
+         variable nothing else binds, it is read in every layer, one value a layer: name the \
+         layer, `:in :session`, or bind it by another premise, to read that layer's"
     )]
     Undetermined(String),
     /// An entry of a keyed collection holding one value a key whose value,
@@ -352,13 +346,14 @@ pub enum ShapeError {
     /// `(distinct ?x)`, in the head or where it is read, so the message
     /// names them only where a plain relation does.
     #[error(
-        "the collection holds one value a key, and ?{0} can take several for one entry of one \
-         subject: read ?{0} of a relation named with no `*`, for its last value, or of a \
+        "?{0} can take several values for one key of one subject, and the collection is written as \
+         one value a key. To keep each of them, a rule writes the collection with a star, \
+         `:my/collection*`. To keep one, read ?{0} of a relation named with no `*`, for its last value, or of a \
          collection named with no `*`, at the key the head writes; or conclude one of them, \
          `(max ?{0})` or `(min ?{0})`, how many there are, `(count ?{0})`, or their set, \
-         `(distinct ?{0})`, in the head of a rule of their own, and read that. Where ?{0} is read `:in` a layer nothing else binds, it is read in every layer, \
-         one value a layer: bind the layer by another premise to read that layer's, or read it \
-         `:in _` for one value elected across every layer"
+         `(distinct ?{0})`, in the head of a rule of their own, and read that. Where ?{0} is read `:in _`, or `:in` a \
+         variable nothing else binds, it is read in every layer, one value a layer: name the \
+         layer, `:in :session`, or bind it by another premise, to read that layer's"
     )]
     UndeterminedEntry(String),
     /// A spread in a view's markup whose row is no element, the spread
@@ -656,7 +651,6 @@ impl ShapeError {
                 row: say(&row),
             },
             ShapeError::ListInRecord(list) => ShapeError::ListInRecord(say(&list)),
-            ShapeError::SetAmong(said, set) => ShapeError::SetAmong(say(&said), say(&set)),
             ShapeError::Ordered(repeat) => ShapeError::Ordered(say(&repeat)),
             ShapeError::Listed(why) => ShapeError::Listed(say(&why)),
             ShapeError::Folded {
@@ -2143,7 +2137,7 @@ pub(super) fn authored(event: &Syntax) -> Syntax {
 }
 
 /// The variables of `tree`, each once, in the order written.
-pub(super) fn names(tree: &Syntax) -> Vec<String> {
+pub(crate) fn names(tree: &Syntax) -> Vec<String> {
     let mut found = Vec::new();
     tree.variables(&mut found);
     let mut seen = BTreeSet::new();
@@ -2902,10 +2896,14 @@ pub(crate) fn says_html(value: &Syntax) -> bool {
     }
 }
 
-/// Whether a read `:in` `layer` finds what is concluded: one of every
-/// layer, or of the primary, which a read naming no layer is.
-fn everywhere(layer: &Syntax) -> bool {
-    *layer == Syntax::Blank || layer.as_label() == Some(crate::primitive::MEMORY)
+/// Whether a read `:in` `layer` finds what is concluded: one of any
+/// layer, `_` under whichever name it has, or of the primary, which a read
+/// naming no layer is.
+pub(crate) fn everywhere(layer: &Syntax) -> bool {
+    let unwritten = |name: &String| crate::syntax::unwritten(name);
+    *layer == Syntax::Blank
+        || matches!(layer, Syntax::Variable(name) if unwritten(name))
+        || layer.as_label() == Some(crate::primitive::MEMORY)
 }
 
 /// `premise` as an author writes it, `(?t :todo/card ?card)`, and not as
@@ -4167,77 +4165,28 @@ pub(super) fn determined(fixed: &BTreeSet<String>, premises: &[Syntax]) -> BTree
     }
 }
 
-/// The first variable of `value`, which a rule writes under a name with no
-/// star, that a star among `premises` gives several values of once what is
-/// `given` is known: the subject written, and what the command that fires the
-/// rule brings.
-///
-/// It asks less than [`undetermined`] does of a head. A read of one value is
-/// taken for one row, though nothing says so where its subject is `_` or is
-/// found by its value: who is asking, `(_ :grocery/user ?who :in :session)`,
-/// and the neighbour a thing is moved past are read so, and are one. What a
-/// starred read or a source of rows gives is several, and so is what is found
-/// or worked out of it.
-pub(crate) fn starred(given: &[&Syntax], value: &Syntax, premises: &[Syntax]) -> Option<String> {
-    if folded(value).is_some() {
-        return None;
-    }
-    let mut fixed: BTreeSet<String> = given.iter().flat_map(|tree| names(tree)).collect();
-    for premise in premises {
-        if let Some((_, Syntax::Blank, term)) = read_parts(premise)
-            && one(term, &fixed)
-        {
-            fixed.extend(names(term));
-        }
-    }
-    loop {
-        fixed = determined(&fixed, premises);
-        let mut several = BTreeSet::new();
-        loop {
-            let before = several.len();
-            for premise in premises {
-                let found = names(premise);
-                let rows = match read_parts(premise) {
-                    // What a read gathers of all its values is one.
-                    Some((_, _, term)) => {
-                        let gathers = |(fold, _)| names(fold) == names(term);
-                        !one(term, &fixed) && !folded(term).is_some_and(gathers)
-                    }
-                    None => source(premise),
-                };
-                if rows || !ranks(premise) && found.iter().any(|name| several.contains(name)) {
-                    several.extend(found.into_iter().filter(|name| !fixed.contains(name)));
-                }
-            }
-            if several.len() == before {
-                break;
-            }
-        }
-        let known: Vec<String> = (premises.iter())
-            .filter(|premise| read_parts(premise).is_some())
-            .flat_map(names)
-            .filter(|name| !fixed.contains(name) && !several.contains(name))
-            .collect();
-        if known.is_empty() {
-            return names(value).into_iter().find(|name| several.contains(name));
-        }
-        fixed.extend(known);
-    }
-}
-
-/// Whether `premise` ranks one value against another, `(?at < 10)`, which says
-/// nothing of how many there are of either.
-fn ranks(premise: &Syntax) -> bool {
-    matches!(premise.applies(), Some("<" | "<=" | ">" | ">="))
-}
-
-/// Whether `premise` reads a source of rows ([`crate::compile::cells`]).
-fn source(premise: &Syntax) -> bool {
-    let Syntax::Application(operator, _) = premise else {
-        return false;
+/// The values that `premises` read under a plain name of any entity, `_`, which
+/// a rule that writes takes for one: who is asking,
+/// `(_ :grocery/user ?who :in :session)`, is read so. Nothing in the text says
+/// that one entity has it, so a deduction is not given them. A variable that
+/// nothing else names, in `premises` or `beside` them, says what `_` does, and
+/// is stored as it.
+pub(crate) fn of_any<'a>(premises: &'a [Syntax], beside: &[String]) -> Vec<&'a Syntax> {
+    let mut named = beside.to_vec();
+    premises
+        .iter()
+        .for_each(|premise| premise.variables(&mut named));
+    let any = |subject: &Syntax| match subject {
+        Syntax::Blank => true,
+        Syntax::Variable(name) => named.iter().filter(|named| *named == name).count() == 1,
+        _ => false,
     };
-    let name = operator.as_label();
-    name.is_some_and(|name| crate::compile::cells(name).is_some())
+    let known = BTreeSet::new();
+    (premises.iter())
+        .filter_map(read_parts)
+        .filter(|(_, subject, term)| any(subject) && one(term, &known))
+        .map(|(_, _, term)| term)
+        .collect()
 }
 
 /// The first variable of `value`, the head value of a rule of a relation
@@ -4274,8 +4223,12 @@ fn bare(tree: &Syntax, into: &mut Vec<String>) {
         Syntax::Tuple(items) => items.iter().for_each(|item| bare(item, into)),
         form if crate::phase::is_data(form) => form.variables(into),
         list if spread::is_ordered(list) => {}
+        // What says a type, `(text ?title)`, or that there may be none,
+        // `(option ?title)`, says nothing of how many.
         form => {
-            if let Some(held) = crate::pattern::rest_of(form) {
+            let typed = crate::phase::written_type(form).map(|(_, held)| held);
+            let held = typed.or_else(|| crate::phase::option(form));
+            if let Some(held) = held.or_else(|| crate::pattern::rest_of(form)) {
                 bare(held, into);
             }
         }

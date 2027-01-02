@@ -212,24 +212,18 @@ async fn it_computes_with_a_long_fraction_as_a_float() -> Result<()> {
     let facts = "(assert (x:1 :w/f 0.5))\n(assert (x:2 :w/f 0.12345678901234567890))";
     for (body, found) in [
         (
-            "({:of ?x :with 0.12345678901234567890} math-sum 0.62345678901234568)",
+            "([?x 0.12345678901234567890] math-sum 0.62345678901234568)",
             "x:1",
         ),
-        ("({:of ?x :with 0} math-sum 0.12345678901234567890)", "x:2"),
+        ("([?x 0] math-sum 0.12345678901234567890)", "x:2"),
+        ("([?x 0] math-sum ?y) (?y = 0.12345678901234567890)", "x:2"),
+        ("(?y = 0.12345678901234567890) ([?x 0] math-sum ?y)", "x:2"),
         (
-            "({:of ?x :with 0} math-sum ?y) (?y = 0.12345678901234567890)",
+            "([?x 1] math-quotient ?y) (?y = 0.12345678901234567890)",
             "x:2",
         ),
         (
-            "(?y = 0.12345678901234567890) ({:of ?x :with 0} math-sum ?y)",
-            "x:2",
-        ),
-        (
-            "({:of ?x :by 1} math-quotient ?y) (?y = 0.12345678901234567890)",
-            "x:2",
-        ),
-        (
-            "(?y = 0.12345678901234567890) ({:of ?x :by 1} math-quotient ?y)",
+            "(?y = 0.12345678901234567890) ([?x 1] math-quotient ?y)",
             "x:2",
         ),
         ("(?x = 0.12345678901234567890)", "x:2"),
@@ -370,12 +364,12 @@ async fn it_parts_the_rows_under_unless() -> Result<()> {
                  (assert (x:1 :s/v 5)) (assert (x:2 :s/v {number}))"
             );
             for formula in [
-                "({:of ?x :with 0} math-sum N)",
-                "({:of ?x :subtract 0} math-difference N)",
-                "({:of ?x :times 1} math-product N)",
-                "({:of ?x :by 1} math-quotient N)",
-                "({:of ?x :with 0} math-sum ?y)",
-                "({:of ?x :by 1} math-quotient ?y)",
+                "([?x 0] math-sum N)",
+                "([?x 0] math-difference N)",
+                "([?x 1] math-product N)",
+                "([?x 1] math-quotient N)",
+                "([?x 0] math-sum ?y)",
+                "([?x 1] math-quotient ?y)",
             ] {
                 let formula = formula.replace('N', number);
                 let read = match formula.contains("?y") {
@@ -489,19 +483,19 @@ async fn it_takes_a_big_number_inside_a_value_in_a_rule() -> Result<()> {
 async fn it_computes_with_a_big_number_over_a_float() -> Result<()> {
     // Each with whether what it makes is made of written numbers alone.
     const PREMISES: [(&str, bool); 13] = [
-        ("({:of N :by 1} math-quotient ?x)", false),
-        ("({:of N :by ?x} math-quotient 1)", false),
-        ("({:of ?x :by 1} math-quotient N)", false),
-        ("({:of N :with 0} math-sum ?x)", true),
-        ("({:of 0 :with N} math-sum ?x)", true),
-        ("({:of ?x :with 0} math-sum N)", false),
-        ("({:of N :subtract 0} math-difference ?x)", true),
-        ("({:of ?x :subtract 0} math-difference N)", false),
-        ("({:of ?x :subtract N} math-difference 0)", false),
-        ("({:of N :times 1} math-product ?x)", true),
-        ("({:of ?x :times 1} math-product N)", false),
-        ("({:of N :by ?x} math-modulo 0)", false),
-        ("({:of ?x :by N} math-modulo 0)", false),
+        ("([N 1] math-quotient ?x)", false),
+        ("([N ?x] math-quotient 1)", false),
+        ("([?x 1] math-quotient N)", false),
+        ("([N 0] math-sum ?x)", true),
+        ("([0 N] math-sum ?x)", true),
+        ("([?x 0] math-sum N)", false),
+        ("([N 0] math-difference ?x)", true),
+        ("([?x 0] math-difference N)", false),
+        ("([?x N] math-difference 0)", false),
+        ("([N 1] math-product ?x)", true),
+        ("([?x 1] math-product N)", false),
+        ("([N ?x] math-modulo 0)", false),
+        ("([?x N] math-modulo 0)", false),
     ];
     let mut wrong = Vec::new();
     // Each with the float nearest it, and whether what is made of it alone is
@@ -619,36 +613,12 @@ async fn it_parts_the_rows_of_a_tied_operand_past_2_to_the_53() -> Result<()> {
     let mut wrong = Vec::new();
     // Each with the row it holds of.
     for (tie, formula, found) in [
-        (
-            "1.0",
-            "({:of ?n :with ?r} math-sum 9007199254740993)",
-            "x:2",
-        ),
-        (
-            "1.0",
-            "({:of ?n :subtract ?r} math-difference 9007199254740991)",
-            "x:2",
-        ),
-        (
-            "1.0",
-            "({:of ?n :times ?r} math-product 9007199254740993)",
-            "x:3",
-        ),
-        (
-            "9007199254740993.0",
-            "({:of ?r :with 1} math-sum ?n)",
-            "x:4",
-        ),
-        (
-            "9007199254740993.0",
-            "({:of ?r :subtract 1} math-difference ?n)",
-            "x:2",
-        ),
-        (
-            "9007199254740993.0",
-            "({:of ?r :times 1} math-product ?n)",
-            "x:3",
-        ),
+        ("1.0", "([?n ?r] math-sum 9007199254740993)", "x:2"),
+        ("1.0", "([?n ?r] math-difference 9007199254740991)", "x:2"),
+        ("1.0", "([?n ?r] math-product 9007199254740993)", "x:3"),
+        ("9007199254740993.0", "([?r 1] math-sum ?n)", "x:4"),
+        ("9007199254740993.0", "([?r 1] math-difference ?n)", "x:2"),
+        ("9007199254740993.0", "([?r 1] math-product ?n)", "x:3"),
     ] {
         for number in [tie, tie.trim_end_matches(".0")] {
             for premise in [formula.to_string(), format!("(unless {formula})")] {

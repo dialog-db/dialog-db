@@ -344,7 +344,7 @@ pub(crate) fn missing(premises: &[&Syntax]) -> BTreeSet<String> {
                 result.variables(&mut there);
                 let others = entries
                     .iter()
-                    .filter(|(key, _)| member(key) != Some("source"));
+                    .filter(|(key, _)| member(key) != Some("value"));
                 others.for_each(|(_, value)| value.variables(&mut there));
             }
             _ if builds(premises, &given, at) => {}

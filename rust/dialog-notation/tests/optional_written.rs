@@ -69,7 +69,7 @@ const TAKES: &[&str] = &[
        (assert (?i :item/any ?card)))",
     "(select {:i ?i :name ?name} READ (?in = {:note %}) (?card = {:name ?name :in ?in}))",
     "(rule (deduce (?i :item/any ?card)) READ (?i :item/label (option ?label))
-       (?in = {:note %}) ({:source ?label :fallback ?in} coalesce ?card))",
+       (?in = {:note %}) ({:value ?label :default ?in} coalesce ?card))",
 ];
 
 fn filled(text: &str, member: &str) -> String {
@@ -136,7 +136,7 @@ fn it_takes_a_plain_variable_that_is_there() -> Result<()> {
         // A plain condition that finds nothing does not match.
         "(?i :item/label ?note)",
         "(?i :item/note (option ?note)) (?i :item/label ?note)",
-        "(?i :item/note (option ?n)) ({:source ?n :fallback \"none\"} coalesce ?note)",
+        "(?i :item/note (option ?n)) ({:value ?n :default \"none\"} coalesce ?note)",
         "(?i :item/card ?card) (?card = {:note (option ?note) ... _}) (text ?note)",
         "(?i :item/any {:note ?note ... _})",
         // Nor does a record that is taken apart, however it is come by.
@@ -161,7 +161,7 @@ fn it_takes_a_plain_variable_that_is_there() -> Result<()> {
     // A `coalesce` leaves its source as it is, and one that is only equal to
     // what may be missing may be missing too.
     for read in [
-        "(?i :item/note (option ?note)) ({:source ?note :fallback \"none\"} coalesce ?shown) \
+        "(?i :item/note (option ?note)) ({:value ?note :default \"none\"} coalesce ?shown) \
          (?i :item/label ?shown)",
         "(?i :item/note (option ?n)) (?n = ?note)",
         "(?i :item/note (option ?n)) (?note = ?n)",

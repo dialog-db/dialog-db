@@ -126,9 +126,9 @@ async fn it_concludes_no_other_case_however_the_value_comes() -> Result<()> {
         "(?t :c/r ?r) ({:m ?w} = ?r) (?w = ?v)",
         "(?t :c/k* {\"a\" ?v})",
         "(?t :c/k* {?k ?v})",
-        "(?t :c/s ?u) ({:source ?u :fallback :done} coalesce ?v)",
-        "(?t :c/none (option ?u)) (?t :c/s ?f) ({:source ?u :fallback ?f} coalesce ?v)",
-        "(?t :c/none (option ?u)) (?t :c/s ?f) ({:source ?u :fallback ?f} coalesce ?w) (?w = ?v)",
+        "(?t :c/s ?u) ({:value ?u :default :done} coalesce ?v)",
+        "(?t :c/none (option ?u)) (?t :c/s ?f) ({:value ?u :default ?f} coalesce ?v)",
+        "(?t :c/none (option ?u)) (?t :c/s ?f) ({:value ?u :default ?f} coalesce ?w) (?w = ?v)",
         "(?t :c/any ?r) (?r = {:m ?v})",
         "(?t :c/list ?r) (?r = [\"x\" ?v])",
         "(?t :c/list [\"x\" ?v])",
@@ -221,7 +221,7 @@ async fn it_leaves_a_rule_stored_unguarded_until_it_is_retracted() -> Result<()>
 async fn it_gives_the_fallback_for_a_case_its_target_does_not_list() -> Result<()> {
     let premises = [
         "(?t :c/s (option ?u))",
-        "({:source ?u :fallback :todo} coalesce ?v)",
+        "({:value ?u :default :todo} coalesce ?v)",
     ];
     for order in orders(&premises) {
         for rule in [

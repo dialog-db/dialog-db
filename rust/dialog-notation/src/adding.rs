@@ -64,13 +64,13 @@ fn is_one(value: &Syntax) -> bool {
     value.to_string() == "1"
 }
 
-/// The number and the sum of `({:of ?n :with 1} math-sum ?more)`, a written 1
+/// The number and the sum of `([?n 1] math-sum ?more)`, a written 1
 /// added to a variable.
 fn one_more(part: &Syntax) -> Option<(&Syntax, &Syntax)> {
     let Syntax::Application(input, output) = part else {
         return None;
     };
-    let (Syntax::Map(entries), [Syntax::Reference(name), sum @ Syntax::Variable(_)]) =
+    let (Syntax::Tuple(parts), [Syntax::Reference(name), sum @ Syntax::Variable(_)]) =
         (&**input, output.items.as_slice())
     else {
         return None;
@@ -78,9 +78,8 @@ fn one_more(part: &Syntax) -> Option<(&Syntax, &Syntax)> {
     if name.trim_start_matches("dialog/") != "math-sum" || !output.terms.is_empty() {
         return None;
     }
-    match entries.as_slice() {
-        [(_, number @ Syntax::Variable(_)), (_, one)]
-        | [(_, one), (_, number @ Syntax::Variable(_))]
+    match parts.as_slice() {
+        [number @ Syntax::Variable(_), one] | [one, number @ Syntax::Variable(_)]
             if is_one(one) && number != sum =>
         {
             Some((number, sum))

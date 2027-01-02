@@ -328,7 +328,7 @@ async fn it_reads_formulas_and_constraints_in_the_agreed_spelling() -> Result<()
         rows(
             &mut notebook,
             "(select {:i ?i :c ?c} (?i :grocery/count ?c) (?i :grocery/count ?c)
-               ({:of ?c :with 1} math-sum ?more) (?more < 10))"
+               ([?c 1] math-sum ?more) (?more < 10))"
         )
         .await?,
         ["{:i item:1 :c 2}"]
@@ -429,7 +429,7 @@ fn it_refuses_the_formulas_it_does_not_know() -> Result<()> {
         "(select {:i ?i :c ?c} (?i :grocery/count ?c) (?i :grocery/count ?c) (?c boolean-and ?d))",
     )?;
     assert!(
-        matches!(refused.as_slice(), [Error::Refused(message)] if message.contains("give them as a record")),
+        matches!(refused.as_slice(), [Error::Refused(message)] if message.contains("takes two values, in a list")),
         "{refused:?}"
     );
     Ok(())

@@ -395,8 +395,12 @@ fn unbuilt<'a>(tree: &'a Syntax, words: &crate::phase::Words) -> Vec<(&'a Syntax
             continue;
         }
         // A list equated to a variable, `([:h1 ?t] = ?h)`, binds it as
-        // `(?h = [:h1 ?t])` does: it elects nothing.
-        let equated = matches!(operand.items.first(), Some(Syntax::Reference(word)) if word == "=");
+        // `(?h = [:h1 ?t])` does, and one before the name of a formula is what
+        // the formula takes, `([?a ?b] math-sum ?c)`: it elects nothing.
+        let equated = matches!(
+            operand.items.first(),
+            Some(Syntax::Reference(word)) if word == "=" || crate::phase::arguments::takes_list(dialog_query::formula::name::short(word))
+        );
         // A record types a read alone, so the head of a concept takes none
         // either; a list of values there is the ranked sentinel.
         let concluded = |part: &Syntax| {
@@ -918,6 +922,20 @@ impl Analyzer {
     /// ([`serving`](Self::serving)).
     pub(crate) fn serves(&self, attribute: &str) -> bool {
         self.served.contains(attribute)
+    }
+
+    /// This analyzer, for the texts a program makes of the rules an earlier
+    /// release ran. A rule that writes several values under a name with no star
+    /// ([`Error::SeveralWritten`](crate::Error::SeveralWritten)) goes on
+    /// writing them: the check says so as a warning, with the line that keeps
+    /// each of them, where it refuses a person's text. That one refusal is
+    /// relaxed and no other: two constants under one name
+    /// ([`Error::TwoWritten`](crate::Error::TwoWritten)) and all else the check
+    /// refuses are refused.
+    pub fn for_migration(mut self) -> Self {
+        self.state.relations.move_rules();
+        self.edition = Edition::next();
+        self
     }
 
     /// This analyzer, reading a view's template under `policies`: each

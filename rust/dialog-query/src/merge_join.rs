@@ -40,7 +40,7 @@ use dialog_common::{ConditionalSend, ConditionalSync};
 
 use crate::attribute::query::PROBE_LOOKAHEAD;
 use crate::error::EvaluationError;
-use crate::selection::{Match, Selection, one_each};
+use crate::selection::{Match, Selection, Unread, one_each};
 use crate::try_stream;
 
 /// Joins two selections sorted on a shared variable by merging their sorted
@@ -287,17 +287,18 @@ where
     K: Fn(&Match) -> Option<Key> + ConditionalSend + ConditionalSync + 'a,
     Key: Ord + Clone + ConditionalSend + ConditionalSync + 'a,
 {
-    multi_merge_join_repeating(inputs, key, false)
+    multi_merge_join_repeating(inputs, key, None)
 }
 
 /// [`multi_merge_join`], where `repeats` says that several inputs can
 /// answer one binding with several rows: the partial rows of a group are kept
 /// to one for each binding after every input ([`one_each`]), or they would
-/// multiply with each.
+/// multiply with each. It names the variables that nothing reads, which tell
+/// no two rows apart.
 pub(crate) fn multi_merge_join_repeating<'a, S, K, Key>(
     inputs: Vec<S>,
     key: K,
-    repeats: bool,
+    repeats: Option<Unread>,
 ) -> impl Selection + 'a
 where
     S: Selection + 'a,
@@ -353,7 +354,7 @@ where
             // All at max means the key is in every input. If any overshot,
             // restart the round with the new maximum.
             if cursors.iter().all(|c| c.key.as_ref() == Some(&max)) {
-                for combined in cross_combine(&cursors, repeats) {
+                for combined in cross_combine(&cursors, repeats.as_ref()) {
                     yield combined;
                 }
                 // Step every cursor to its next group so the next round makes
@@ -744,7 +745,7 @@ pub(crate) fn left_merge_join<'a, L, S, K, Key>(
     left: L,
     optional: Vec<(S, Missing)>,
     key: K,
-    repeats: bool,
+    repeats: Option<Unread>,
 ) -> impl Selection + 'a
 where
     L: Selection + 'a,
@@ -773,8 +774,8 @@ where
                     false => &[],
                 };
                 absent.extend(&mut rows, run)?;
-                if repeats && run.len() > 1 {
-                    rows = one_each(rows);
+                if let Some(unread) = repeats.as_ref().filter(|_| run.len() > 1) {
+                    rows = one_each(rows, unread);
                 }
                 if rows.is_empty() {
                     break;
@@ -790,7 +791,7 @@ where
 /// The cross product of every cursor's buffered group, folded left to right via
 /// [`Match::combine`]; combinations that disagree on a non-key variable are
 /// dropped. `repeats` is as [`multi_merge_join_repeating`] takes it.
-fn cross_combine<S, Key>(cursors: &[Cursor<S, Key>], repeats: bool) -> Vec<Match>
+fn cross_combine<S, Key>(cursors: &[Cursor<S, Key>], repeats: Option<&Unread>) -> Vec<Match>
 where
     S: Selection,
     Key: Ord + Clone,
@@ -823,8 +824,8 @@ where
             }
         }
         acc = match repeats {
-            true => one_each(next),
-            false => next,
+            Some(unread) => one_each(next, unread),
+            None => next,
         };
         if acc.is_empty() {
             break;
@@ -1325,7 +1326,7 @@ mod tests {
             .into_iter()
             .map(|(rows, name)| (seed(rows), missing(name, Term::blank())))
             .collect();
-        left_merge_join(seed(left), sides, key, false)
+        left_merge_join(seed(left), sides, key, None)
             .try_collect::<Vec<_>>()
             .await
             .unwrap()
@@ -1358,7 +1359,7 @@ mod tests {
         let mut turned = left.clone();
         turned.reverse();
         let sides = vec![(seed(side.clone()), absent)];
-        let got: Vec<Match> = left_merge_join(seed(left), sides, key, false)
+        let got: Vec<Match> = left_merge_join(seed(left), sides, key, None)
             .try_collect()
             .await
             .unwrap();

@@ -14,7 +14,9 @@ use dialog_corpus::Entity;
 use crate::analyze::deduced;
 use crate::phase::answer::gathers_by;
 use crate::phase::primitive::{Definition, Fact, Premise, The};
-use crate::view::shape::{ShapeError, Shaped, is_passed, is_view, reaches, says_html, selected};
+use crate::view::shape::{
+    ShapeError, Shaped, everywhere, is_passed, is_view, reaches, says_html, selected,
+};
 use crate::{Analyzer, Error, Step, Syntax};
 
 /// What a form compiled to, and how many shapes had changed by then.
@@ -36,12 +38,7 @@ impl Read {
     /// Of the first fact `tree` deduces in the layer every read finds.
     fn of(tree: &Syntax) -> Option<Self> {
         let the = |fact: &Fact| match &fact.the {
-            The::Attribute(the)
-                if matches!(fact.layer, Syntax::Blank)
-                    || fact.layer.as_label() == Some("memory") =>
-            {
-                Some(the.clone())
-            }
+            The::Attribute(the) if everywhere(&fact.layer) => Some(the.clone()),
             _ => None,
         };
         let definition = Definition::read(tree).ok()?;
