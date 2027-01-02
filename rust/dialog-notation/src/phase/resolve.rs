@@ -4425,6 +4425,10 @@ pub(crate) fn premise(
     if let Some(error) = unless_within(&member.form) {
         return Err((member.written(&[]), error));
     }
+    if (member.form.applies()).is_some_and(crate::meant::nearly_a_word) {
+        let error = Error::Unknown(member.form.to_string());
+        return Err((member.written(&[]), error));
+    }
     Err((
         member.written(&[]),
         Error::Refused(format!(

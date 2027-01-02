@@ -567,6 +567,51 @@ async fn it_shows_what_a_retraction_of_any_entity_takes() -> Result<()> {
     Ok(())
 }
 
+/// Markup a query concludes under `:html`, which a rule keeps as a view, is a
+/// value as any other: it is answered, and nothing of it is stored.
+#[dialog_common::test]
+async fn it_answers_markup_as_any_value() -> Result<()> {
+    let of = "(?i :g/name ?n) (?i :g/tag* ?t)";
+    for (html, first, last) in [
+        ("[:p ?n (count ?t)]", r#"[:p "Rye" 2]"#, r#"[:p "Oat" 0]"#),
+        (
+            "[:ul ... (list [:li ?t] :by ?t)]",
+            r#"[:ul [:li "a"] [:li "b"]]"#,
+            "[:ul]",
+        ),
+    ] {
+        let mut notebook = held().await?;
+        let query = format!("(query (deduce (?i :my/row {{:html {html}}})) {of})");
+        let (rows, _) = notebook.submit(&query).await.context(query.clone())?;
+        assert_eq!(rows.len(), 4, "{query}: {rows:?}");
+        assert!(
+            rows.contains(&format!("(item:2 :my/row {{:html {first}}})")),
+            "{rows:?}"
+        );
+        assert!(
+            rows.contains(&format!("(item:3 :my/row {{:html {last}}})")),
+            "{rows:?}"
+        );
+        let stored = notebook.submit("(?i :my/row ?r)").await;
+        assert!(
+            !matches!(&stored, Ok((rows, _)) if !rows.is_empty()),
+            "{query} stored {stored:?}"
+        );
+    }
+    let mut notebook = held().await?;
+    let named =
+        "(query (deduce (?i :my/row {:html [:p ?most]})) (?i :g/tag* ?t) (?most = (max ?t)))";
+    let (rows, _) = notebook.submit(named).await?;
+    assert_eq!(
+        rows,
+        [
+            r#"(item:1 :my/row {:html [:p "a"]})"#,
+            r#"(item:2 :my/row {:html [:p "b"]})"#
+        ]
+    );
+    Ok(())
+}
+
 /// The answers of a select kept standing follow what changes, its gathers
 /// too.
 #[dialog_common::test]
@@ -577,6 +622,7 @@ async fn it_follows_what_changes() -> Result<()> {
         "(query (deduce (my:row :my/row* {:item ?i :n (count ?t)})) (?i :g/name _) (?i :g/tag* (option ?t)))",
         "(query (deduce (my:row :my/row* {:most (max ?t)})) (?i :g/name _) (?i :g/tag* ?t))",
         "(query (deduce (my:row :my/row* (list ?i :by ?p))) (?i :g/name _) (?i :g/pos ?p))",
+        "(query (deduce (?i :my/row {:html [:p ?n (count ?t)]})) (?i :g/name ?n) (?i :g/tag* ?t))",
     ] {
         let mut notebook = held().await?;
         let live = Live::new(notebook.branch.clone());

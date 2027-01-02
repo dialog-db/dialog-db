@@ -55,6 +55,12 @@ const WORDS: [&str; 8] = [
 /// of their own.
 const GATHERS: [&str; 6] = ["count", "distinct", "last", "max", "min", "option"];
 
+/// Whether `word` is none of the words a form begins with, and may be a slip for
+/// one.
+pub(crate) fn nearly_a_word(word: &str) -> bool {
+    !WORDS.contains(&word) && WORDS.iter().any(|known| slipped(word, known).is_some())
+}
+
 /// Say of `said`, where it refuses a form for a word nothing defines, which of
 /// `words` may be meant.
 fn advise_word<'a>(said: &mut Diagnostic, words: impl Iterator<Item = &'a str>) {

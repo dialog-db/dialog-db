@@ -117,6 +117,18 @@ fn turned(premise: &Syntax) -> Option<(&Syntax, &str, &Syntax)> {
     }
 }
 
+/// What of a head a `max` or a `min` may stand for.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Takes {
+    /// Its whole value alone, `(max {:n ?t} :by ?t)`, and no field of it.
+    Whole,
+    /// Its value, which is markup: that shows values, and gathers none by
+    /// itself.
+    Markup,
+    /// A part of its value too.
+    Parts,
+}
+
 /// The premises of a form once what they name is lifted.
 pub(super) struct Told {
     /// The heads, each with a count in the place of the name of one that no
@@ -128,13 +140,12 @@ pub(super) struct Told {
 
 /// `premises`, of a form that concludes `heads`, without those that name what
 /// they gather. `writes` says that the form is no deduction, so its heads
-/// gather nothing, and `whole` that a head elects a record by its whole value,
-/// `(max {:n ?t} :by ?t)`, and by no field of it.
+/// gather nothing, and `takes` what a head elects by.
 pub(super) fn told(
     heads: &[Syntax],
     written: &[&Syntax],
     writes: bool,
-    whole: bool,
+    takes: Takes,
     relations: &Relations,
     lifted: &mut Lifted,
 ) -> Result<Option<Told>, (usize, Error)> {
@@ -184,14 +195,14 @@ pub(super) fn told(
     let (shown, asked): (Vec<_>, Vec<_>) = all.iter().partition(|(_, one)| {
         let shown = |head| shows(head, &one.name);
         // A part of a value gathers for itself, and is read beside the rest.
-        let part = || !whole && one.by.is_none() && is_part(heads, &one.name);
+        let part = || takes == Takes::Parts && one.by.is_none() && is_part(heads, &one.name);
         let alone = || !one.elects() || part() || elects_alone(heads, &one.name, written);
         !writes && !read(&one.name) && heads.iter().all(shown) && alone()
     });
     let over = hanging(heads, written, &all, &asked);
     if !over.is_empty() {
         return after(
-            heads, written, &over, &all, whole, writes, relations, lifted,
+            heads, written, &over, &all, takes, writes, relations, lifted,
         );
     }
     let mut heads = heads.to_vec();
@@ -199,7 +210,7 @@ pub(super) fn told(
         let gather = one.gather();
         for head in &mut heads {
             *head = match one.elects() {
-                true => elected_in(head, one, whole),
+                true => elected_in(head, one, takes == Takes::Whole),
                 false => placed_in(head, &one.name, &gather),
             };
         }
@@ -308,7 +319,7 @@ fn after(
     written: &[&Syntax],
     over: &Premises,
     all: &[(usize, Named)],
-    whole: bool,
+    takes: Takes,
     writes: bool,
     relations: &Relations,
     lifted: &mut Lifted,
@@ -327,7 +338,7 @@ fn after(
         ));
     }
     let premises: Vec<&Syntax> = first.iter().map(|at| written[*at]).collect();
-    let Some(mut told) = self::told(heads, &premises, writes, whole, relations, lifted)
+    let Some(mut told) = self::told(heads, &premises, writes, takes, relations, lifted)
         .map_err(|(at, error)| (first[at], error))?
     else {
         return Ok(None);
@@ -340,7 +351,7 @@ fn after(
     told.premises.sort_by_key(|(at, _)| *at);
     let places: Vec<usize> = told.premises.iter().map(|(at, _)| *at).collect();
     let premises: Vec<&Syntax> = told.premises.iter().map(|(_, premise)| premise).collect();
-    let mut rest = self::told(&told.heads, &premises, writes, whole, relations, lifted)
+    let mut rest = self::told(&told.heads, &premises, writes, takes, relations, lifted)
         .map_err(|(at, error)| (places[at], error))?;
     for (at, _) in rest.iter_mut().flat_map(|told| &mut told.premises) {
         *at = places[*at];
@@ -780,7 +791,7 @@ fn is_part(heads: &[Syntax], name: &str) -> bool {
                 0
             }
             Syntax::Map(entries) => {
-                // Markup shows values, and gathers none by itself.
+                // Nor does markup in a record.
                 let held = entries.iter().map(|(key, held)| match key {
                     Syntax::Reference(key) if key == "html" => 0,
                     _ => places(held, name, false),

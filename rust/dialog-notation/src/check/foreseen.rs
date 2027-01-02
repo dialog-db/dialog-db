@@ -267,12 +267,17 @@ impl Foreseen {
         }
     }
 
-    /// Whether the select `tree` is of a view and asks for no markup, where a
-    /// rule that is no view answers too: it is read, not drawn.
+    /// Whether the select `tree` is read, not drawn: what a query concludes,
+    /// and a view that it asks for no markup, where a rule that is no view
+    /// answers too.
     pub fn is_read(&self, tree: &Syntax, analyzer: &Analyzer) -> bool {
         let Some(read) = selected(tree) else {
             return false;
         };
+        // What a query concludes is laid over its read alone.
+        if crate::phase::fold::is_queried(&read.relation) {
+            return true;
+        }
         let view = analyzer.shapes().get(&read.relation);
         if !view.is_some_and(Shaped::is_view) || says_html(read.term) {
             return false;

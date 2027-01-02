@@ -55,6 +55,11 @@ pub(crate) fn is_folded(relation: &str) -> bool {
     dialog_query::notation::fold::is_fold(relation)
 }
 
+/// Whether `relation` is one that a query concludes.
+pub(crate) fn is_queried(relation: &str) -> bool {
+    (relation.strip_prefix(QUERIED)).is_some_and(|rest| rest.starts_with('.'))
+}
+
 /// The domain what the query at `at` of its document concludes is read under,
 /// until it is named by what concludes it ([`named`]).
 pub(crate) fn queried_domain(at: usize) -> Result<String, Error> {
@@ -777,8 +782,12 @@ pub(crate) fn lift(
     let writes = of_a_head
         || matches!(held, Premises::Items(0) | Premises::Before)
         || tree.applies() == Some("induce");
-    let whole = matches!(held, Premises::When);
-    let told = named::told(&heads, &written, writes, whole, relations, &mut lifted)
+    let takes = match held {
+        Premises::When => named::Takes::Whole,
+        _ if tree.applies().is_some_and(display) => named::Takes::Markup,
+        _ => named::Takes::Parts,
+    };
+    let told = named::told(&heads, &written, writes, takes, relations, &mut lifted)
         .map_err(|(index, error)| (place(index), error))?;
     let written: Vec<(usize, Syntax)> = match told {
         Some(told) => {

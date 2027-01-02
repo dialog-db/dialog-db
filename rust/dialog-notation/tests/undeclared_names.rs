@@ -237,12 +237,18 @@ fn it_says_which_word_nothing_defines() -> Result<()> {
             Some("assert"),
         ),
         (
-            "(selcet [?n] (?p :person/name ?n))",
-            "selcet",
-            Some("select"),
+            "(qeury (deduce (my:row :my/row* [?n])) (?p :person/name ?n))",
+            "qeury",
+            Some("query"),
         ),
         (
             "(query (deduce (my:row :my/row* [?n])) (?p :person/name ?n) (unles (?p :person/age _)))",
+            "unles",
+            Some("unless"),
+        ),
+        (
+            "(concept :my/name :the app.my/name :as text)
+             (rule (deduce (?p :my/name* ?n)) (?p :person/name ?n) (unles (?p :person/age _)))",
             "unles",
             Some("unless"),
         ),
