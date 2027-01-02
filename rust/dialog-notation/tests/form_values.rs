@@ -174,6 +174,30 @@ async fn it_tells_a_list_from_a_tuple() -> Result<()> {
     Ok(())
 }
 
+/// A record in a call is met by one with its keys and no other, and by one with
+/// more where the record says `...`.
+#[dialog_common::test]
+async fn it_reads_the_record_of_a_call_exactly_unless_dots_say_more() -> Result<()> {
+    let mut notebook = open(&["(assert (f:1 :t/form '(app/buy {:item 1})))
+         (assert (f:2 :t/form '(app/buy {:item 1 :note 2})))"])
+    .await?;
+    let (one, both) = (vec!["[f:1 1]"], vec!["[f:1 1]", "[f:2 1]"]);
+    for (record, expected) in [
+        ("{:item ?i}", &one),
+        ("{:item ?i ...}", &both),
+        ("{:item ?i ... _}", &both),
+        ("{:item ?i ... ?rest}", &both),
+    ] {
+        let select = format!("(select [?f ?i] (?f :t/form `(app/buy {record})))");
+        assert_eq!(
+            &answers(&mut notebook, &select).await?,
+            expected,
+            "{select}"
+        );
+    }
+    Ok(())
+}
+
 /// A pattern of a form gives the parts its variables stand for: a run of a
 /// list is a list, and one of a tuple a tuple.
 #[dialog_common::test]
