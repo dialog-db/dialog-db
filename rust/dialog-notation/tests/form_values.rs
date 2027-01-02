@@ -319,7 +319,7 @@ async fn it_matches_a_map_in_a_form_whole() -> Result<()> {
     notebook
         .submit("(assert (x:3 :t/word {:form `(f 7) :n 1}))")
         .await?;
-    let rows = answers(&mut notebook, "(?x :t/word {:form `(f ?n)})").await?;
+    let rows = answers(&mut notebook, "(?x :t/word {:form `(f ?n) ... ?rest})").await?;
     assert_eq!(rows, ["(x:3 :t/word {:form '(f 7) :n 1})"]);
     Ok(())
 }

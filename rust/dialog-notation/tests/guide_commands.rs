@@ -673,7 +673,11 @@ async fn it_retracts_a_record_known_in_part() -> Result<()> {
         run(&mut notebook, offer).await?;
     }
     assert_eq!(
-        run(&mut notebook, "(?item :grocery/offer {:price ?price})").await?,
+        run(
+            &mut notebook,
+            "(?item :grocery/offer {:price ?price ... ?rest})"
+        )
+        .await?,
         [r#"(item:3 :grocery/offer {:price "3" :shop shop:bakery})"#]
     );
     Ok(())

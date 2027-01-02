@@ -201,7 +201,11 @@ async fn it_answers_a_concept_asked_by_fewer_members_than_its_record_holds() -> 
         ]
     );
     assert_eq!(
-        rows(&mut notebook, "(?l :list/entry* {:todo ?t :title ?x})").await?,
+        rows(
+            &mut notebook,
+            "(?l :list/entry* {:todo ?t :title ?x ... ?rest})"
+        )
+        .await?,
         [
             format!(r#"(list:home :list/entry* {{:position "a" :title "Buy milk" :todo {MILK}}})"#),
             format!(

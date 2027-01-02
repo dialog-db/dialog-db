@@ -50,7 +50,10 @@ async fn it_answers_with_the_members_a_question_names() -> Result<()> {
     for (question, expected) in [
         ("(?p :g/person {:name ?name})", named),
         ("(g:1 :g/person {:name ?name})", named),
-        ("(?p :g/person* {:name ?name})", r#"(g:1 :g/person* {:name "Irakli"})"#),
+        (
+            "(?p :g/person* {:name ?name})",
+            r#"(g:1 :g/person* {:name "Irakli"})"#,
+        ),
         // A constant, a blank and a type name a member as a variable does.
         (r#"(?p :g/person {:name "Irakli"})"#, named),
         ("(?p :g/person {:name _})", named),
@@ -119,12 +122,21 @@ async fn it_answers_with_the_members_named_at_any_depth() -> Result<()> {
 async fn it_answers_with_the_members_named_of_an_entry() -> Result<()> {
     let mut notebook = notebook().await?;
     notebook
-        .submitted(r#"(assert (g:1 :g/book* {"N1" {:a 1 :b 2}}))"#)
+        .submitted(r#"(assert (g:1 :g/book* {"k" {:a 1 :b 2}}))"#)
         .await?;
     for (question, expected) in [
-        ("(?p :g/book* {?at ?x})", r#"(g:1 :g/book* {"N1" {:a 1 :b 2}})"#),
-        ("(?p :g/book* {?at {:a ?a}})", r#"(g:1 :g/book* {"N1" {:a 1}})"#),
-        (r#"(?p :g/book* {"N1" {:b ?b}})"#, r#"(g:1 :g/book* {"N1" {:b 2}})"#),
+        (
+            "(?p :g/book* {?at ?x})",
+            r#"(g:1 :g/book* {"k" {:a 1 :b 2}})"#,
+        ),
+        (
+            "(?p :g/book* {?at {:a ?a}})",
+            r#"(g:1 :g/book* {"k" {:a 1}})"#,
+        ),
+        (
+            r#"(?p :g/book* {"k" {:b ?b}})"#,
+            r#"(g:1 :g/book* {"k" {:b 2}})"#,
+        ),
     ] {
         answers(&mut notebook, question, &[expected]).await?;
     }
@@ -138,7 +150,10 @@ async fn it_gives_equal_answers_once() -> Result<()> {
     answers(
         &mut notebook,
         "(?p :g/log* {:what ?what})",
-        &[r#"(g:1 :g/log* {:what "a"})"#, r#"(g:1 :g/log* {:what "b"})"#],
+        &[
+            r#"(g:1 :g/log* {:what "a"})"#,
+            r#"(g:1 :g/log* {:what "b"})"#,
+        ],
     )
     .await?;
     answers(

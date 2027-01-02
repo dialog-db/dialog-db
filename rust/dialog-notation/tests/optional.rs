@@ -95,7 +95,7 @@ async fn it_reads_a_concept_leaving_its_optional_fields_out() -> Result<()> {
     let mut notebook = accounts().await?;
     assert_eq!(
         notebook
-            .submit("(?a :account/record {:name ?n :label ?l})")
+            .submit("(?a :account/record {:name ?n :label ?l ... ?rest})")
             .await?
             .0,
         vec![

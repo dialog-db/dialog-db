@@ -130,7 +130,7 @@ async fn it_answers_a_select_of_a_pattern_with_the_values_it_matches() -> Result
     let said = rows(
         &mut analyzer,
         &stack,
-        "(b:1 :board/view {:name ?name})",
+        "(b:1 :board/view {:name ?name ... ?rest})",
         &env,
     )
     .await?;

@@ -97,7 +97,7 @@ async fn it_writes_a_record_a_rule_builds() -> Result<()> {
         )
         .await?;
     assert_eq!(
-        rows(&mut notebook, "(?i :grocery/card {:title ?t})").await?,
+        rows(&mut notebook, "(?i :grocery/card {:title ?t ... ?rest})").await?,
         [r#"(item:1 :grocery/card {:done false :title "milk"})"#]
     );
     Ok(())
@@ -457,7 +457,11 @@ async fn it_reads_a_concept_named_in_the_spelling_of_a_fact() -> Result<()> {
         )
         .await?;
     assert_eq!(
-        rows(&mut notebook, "(?item :grocery/item {:done false})").await?,
+        rows(
+            &mut notebook,
+            "(?item :grocery/item {:done false ... ?rest})"
+        )
+        .await?,
         [r#"(item:1 :grocery/item {:done false :name "milk"})"#]
     );
     assert_eq!(
