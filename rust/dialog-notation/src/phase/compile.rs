@@ -648,8 +648,8 @@ fn dialog_owned(definition: &Definition) -> Result<(), Error> {
 /// an entry of a keyed collection has its key beside them, and is
 /// [`ShapeError::UndeterminedEntry`]. Its candidates would be several
 /// winners of one definition, where the author meant one: an election or
-/// an aggregate in the head says which. An `induce`'s head is asked less
-/// ([`several`]), and only where its text is checked: one that is stored
+/// an aggregate in the head says which. An `induce`'s head is asked the
+/// same of what its command brings ([`several`]), and only where its text is checked: one that is stored
 /// writes, once a match, and two writes of one cell in one commit are
 /// settled by that commit's election, the same on every replica.
 fn singular(definition: &Definition) -> Result<(), Error> {
@@ -696,19 +696,18 @@ fn read(definition: &Definition) -> Result<Vec<Syntax>, Error> {
 /// `:assert`.
 #[derive(Debug, Default)]
 pub(crate) struct Several {
-    /// A variable that a starred read gives several values of
-    /// ([`shape::starred`]).
-    pub(crate) starred: Vec<(usize, String)>,
+    /// A variable that what is given of the fact does not determine
+    /// ([`shape::undetermined`]).
+    pub(crate) undetermined: Vec<(usize, String)>,
     /// A fact that says another constant than one before it does.
     pub(crate) constants: Vec<(usize, usize)>,
 }
 
-/// What `definition` asserts several values of under a name for one. A
-/// deduction's variables are judged where it is compiled ([`singular`]), and
-/// more strictly.
+/// What `definition` asserts several values of under a name for one, judged as a
+/// deduction's head is ([`singular`]), with two things given beside the subject:
 ///
-/// What a command brings is given with the subject: each command is one, and
-/// the rule fires for each.
+/// - what a command brings: each command is one, and the rule fires for each;
+/// - what is read of any entity, with a plain name ([`shape::of_any`]).
 pub(crate) fn several(definition: &Definition) -> Result<Several, Error> {
     let mut several = Several::default();
     let mut asserted: Vec<(usize, &Fact)> = Vec::new();
@@ -729,6 +728,14 @@ pub(crate) fn several(definition: &Definition) -> Result<Several, Error> {
         return Ok(several);
     }
     let premises = read(definition)?;
+    let mut beside = Vec::new();
+    for fact in definition.assert.iter().chain(&definition.retract) {
+        fact.form().variables(&mut beside);
+    }
+    for premise in definition.unless.iter().flatten() {
+        premise.form().variables(&mut beside);
+    }
+    let anyone = shape::of_any(&premises, &beside);
     let commands: Vec<&Syntax> = (definition.when.iter())
         .filter_map(|premise| match premise {
             Premise::Fact(fact) if super::resolve::is_channel(&fact.layer) => Some(fact),
@@ -738,12 +745,19 @@ pub(crate) fn several(definition: &Definition) -> Result<Several, Error> {
         .collect();
     for (at, fact) in asserted {
         let mut given = commands.clone();
+        given.extend(anyone.iter().copied());
         given.extend([&fact.of, &fact.layer]);
         if let The::Entry { key, .. } = &fact.the {
             given.push(key);
         }
-        let hole = shape::starred(&given, &fact.is, &premises);
-        several.starred.extend(hole.map(|hole| (at, hole)));
+        let hole = shape::undetermined(&given, &fact.is, &premises);
+        // One that no condition names is refused as that, where it is compiled.
+        let hole = hole.filter(|hole| {
+            premises
+                .iter()
+                .any(|premise| shape::names(premise).contains(hole))
+        });
+        several.undetermined.extend(hole.map(|hole| (at, hole)));
     }
     Ok(several)
 }

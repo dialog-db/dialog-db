@@ -82,11 +82,12 @@
   (?other :layer/rank {:at ?at})
   (?at < ?mine))
 
-(concept :layer/covered :the app.layer/covered :as {:covered boolean})
-; Whether a layer has one above it.
-(rule (deduce (?layer :layer/covered {:covered ?covered}))
-  (_ :layer/below {:layer ?layer})
-  (?covered = true))
+(concept :layer/above :the app.layer/above :as {:at text :layer entity})
+; The layer just above another: of the higher ranks, the lowest.
+(rule (deduce (?layer :layer/above {:at (min ?at) :layer ?other}))
+  (?layer :layer/rank {:at ?mine})
+  (?other :layer/rank {:at ?at})
+  (?at > ?mine))
 
 ; A new layer is the memory layer of the name typed, `memory:<name>`,
 ; labelled with it, declared, so the engine builds it, and placed on top.
@@ -124,16 +125,13 @@
                    ({:member ?layer :after "" :before ?hi} position ?at)}
          :assert #{(?layer :layer/position ?at)}})
 (induce {:when   #{(_ :todo/raise-layer! {:layer ?layer})
-                   (?next :layer/below {:layer ?layer})
-                   (?next :layer/rank {:at ?lo})
-                   (?over :layer/below {:layer ?next})
-                   (?over :layer/rank {:at ?hi})
+                   (?layer :layer/above {:layer ?next :at ?lo})
+                   (?next :layer/above {:at ?hi})
                    ({:member ?layer :after ?lo :before ?hi} position ?at)}
          :assert #{(?layer :layer/position ?at)}})
 (induce {:when   #{(_ :todo/raise-layer! {:layer ?layer})
-                   (?next :layer/below {:layer ?layer})
-                   (?next :layer/rank {:at ?lo})
-                   (unless (?next :layer/covered _))
+                   (?layer :layer/above {:layer ?next :at ?lo})
+                   (unless (?next :layer/above _))
                    ({:member ?layer :after ?lo :before ""} position ?at)}
          :assert #{(?layer :layer/position ?at)}})
 
@@ -185,16 +183,15 @@
 (induce {:when   #{(_ :todo/drop-layer! {:onto ?onto})
                    (cfg:sidebar :sidebar/dragging ?layer :in :session)
                    (unless (?layer = ?onto))
-                   (?over :layer/below {:layer ?onto})
+                   (?onto :layer/above {:layer ?over :at ?hi})
                    (unless (?over = ?layer))
                    (?onto :layer/rank {:at ?lo})
-                   (?over :layer/rank {:at ?hi})
                    ({:member ?layer :after ?lo :before ?hi} position ?at)}
          :assert #{(?layer :layer/position ?at)}})
 (induce {:when   #{(_ :todo/drop-layer! {:onto ?onto})
                    (cfg:sidebar :sidebar/dragging ?layer :in :session)
                    (unless (?layer = ?onto))
-                   (unless (?onto :layer/covered _))
+                   (unless (?onto :layer/above _))
                    (?onto :layer/rank {:at ?lo})
                    ({:member ?layer :after ?lo :before ""} position ?at)}
          :assert #{(?layer :layer/position ?at)}})

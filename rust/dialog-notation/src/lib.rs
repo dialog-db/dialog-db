@@ -501,7 +501,7 @@ impl Error {
             Error::CollectionAttribute(a, b, c) => Error::CollectionAttribute(a, b, c),
             Error::AttributeDomain(a, b) => Error::AttributeDomain(a, b),
             Error::UnstarredPosition(a, b) => Error::UnstarredPosition(a, b),
-            Error::SeveralWritten(a, b) => Error::SeveralWritten(a, b),
+            Error::SeveralWritten(a, b, instead) => Error::SeveralWritten(a, b, instead),
             Error::TwoWritten(a, b, c) => Error::TwoWritten(a, say(&b), say(&c)),
             Error::ElectsOne(form, relation, word) => Error::ElectsOne(say(&form), relation, word),
             Error::Unranked(word, variable, listing) => Error::Unranked(word, variable, listing),
@@ -1035,6 +1035,16 @@ fn with_star(name: &str) -> String {
     }
 }
 
+/// What to write in place of a fact that gives one name several values
+/// ([`Error::SeveralWritten`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Instead {
+    /// The fact that keeps every value: `(?team :team/member* ?name)`.
+    pub every: String,
+    /// The head of a rule that picks one: `(?team :app/one (max ?name))`.
+    pub one: String,
+}
+
 /// Why a document was not read, expanded or compiled.
 #[derive(Clone, Debug, thiserror::Error, PartialEq, Eq)]
 pub enum Error {
@@ -1520,16 +1530,17 @@ pub enum Error {
          none of them is the last: say `*` where it is used, {1}"
     )]
     UnstarredPosition(String, String),
-    /// A rule that writes a variable a star gives it several values of under
-    /// a name with no star, which says one: the name and the variable.
+    /// A rule that writes a variable its conditions may give it several values
+    /// of under a name with no star, which says one: the name and the variable.
     #[error(
-        "?{1} can take several values each time this rule runs, and {0} is written as one: write \
-         {star} to keep each of them, or read the one ?{1} that is meant, by a name with no `*` \
-         for its last value, or, where ?{1} is a value that has an order, by \
-         `(?one = (max ?{1}))` or `(?one = (min ?{1}))`, and write `?one`",
-        star = with_star(.0)
+        "?{1} can take several values each time this rule runs, and {0} is written as one. To keep \
+         each of them, write {every}. To keep one, read ?{1} of one entity by a name with no `*`, \
+         or, where it has an order, have a rule of its own pick it, \
+         `(rule (deduce {one}) …)`, and write what that concludes",
+        every = .2.every,
+        one = .2.one
     )]
-    SeveralWritten(String, String),
+    SeveralWritten(String, String, Box<Instead>),
     /// A rule, or a document, that says two values of one entity under a name
     /// with no star, which says one: the name and the two. What a rule writes and what a document writes is written at
     /// once, so neither is the later.

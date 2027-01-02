@@ -916,6 +916,20 @@ impl Analyzer {
         self.served.contains(attribute)
     }
 
+    /// This analyzer, for the texts a program makes of the rules an earlier
+    /// release ran. A rule that writes several values under a name with no star
+    /// ([`Error::SeveralWritten`](crate::Error::SeveralWritten)) goes on
+    /// writing them: the check says so as a warning, with the line that keeps
+    /// each of them, where it refuses a person's text. That one refusal is
+    /// relaxed and no other: two constants under one name
+    /// ([`Error::TwoWritten`](crate::Error::TwoWritten)) and all else the check
+    /// refuses are refused.
+    pub fn for_migration(mut self) -> Self {
+        self.state.relations.move_rules();
+        self.edition = Edition::next();
+        self
+    }
+
     /// This analyzer, reading a view's template under `policies`: each
     /// display's renderer's. For HTML, `dialog_html::policies()`.
     pub fn with_policies(mut self, policies: crate::view::policy::Policies) -> Self {
