@@ -3511,24 +3511,19 @@ fn what_a_part_cannot_be_asked_is_refused() -> Result<()> {
     let passed = "(concept :my/part :the my.form/part :as any)
          (rule (deduce (?f :my/part* ?x)) (?f :syntax-form `(app/a ?x)))";
     for (before, pattern, test, why) in [
-        (
-            "",
-            "(app/a ?x)",
-            "({:of ?x :with 1} math-sum ?y)",
-            "?x holds a part",
-        ),
+        ("", "(app/a ?x)", "([?x 1] math-sum ?y)", "?x holds a part"),
         ("", "(app/a ?x ?y)", "(?x > ?y)", "?x holds a part"),
         ("", "(app/a ?x)", "(?x = [?y])", "after a backtick"),
         (
             "",
             "(app/a ?x)",
-            "({:of 1 :with 1} math-sum ?z) (unless (?x = ?z))",
+            "([1 1] math-sum ?z) (unless (?x = ?z))",
             "what a formula gives",
         ),
         (
             "",
             "(app/a ?x)",
-            "({:of 1 :with 1} math-sum ?w) (?z = ?w) (unless (?x = ?z))",
+            "([1 1] math-sum ?w) (?z = ?w) (unless (?x = ?z))",
             "what a formula gives",
         ),
         ("", "(app/a ?x)", "(?x collection-member 1)", "one part"),
@@ -3749,7 +3744,7 @@ async fn a_recursion_without_end_is_refused_and_not_left_out() -> Result<()> {
     let counts = "(concept :my/depth :the my.form/depth :as integer)
          (rule (deduce (?f :my/depth* 0)) (?f :syntax-form `(app/deep _)))
          (rule (deduce (?f :my/depth* ?n)) @name :counts-on
-           (?f :my/depth* ?m) ({:of ?m :with 1} math-sum ?n))
+           (?f :my/depth* ?m) ([?m 1] math-sum ?n))
          (rule (deduce (?f :syntax-expansion* `(app/any))) (?f :syntax-form `(app/deep _)))
          (rule (deduce (?f :syntax-expansion* `(app/three)))
            (?f :syntax-form `(app/deep _)) (?f :my/depth* 3))";

@@ -118,7 +118,7 @@
   @name :chat/entry
 
   (?c :channel/head ?head)
-  ({:of ?head :with 1} math-sum ?next)
+  ([?head 1] math-sum ?next)
   ({:channel ?c :page ?p :nonce ?n :text ?x} entity-from ?m)
   (assert (?c :channel/log {?k ?m}))
   (assert (?c :channel/last ?k))

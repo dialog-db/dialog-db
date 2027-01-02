@@ -54,7 +54,7 @@ const DEFINITIONS: [&str; 10] = [
     "(rule (deduce (?i :item/card {:name ?n :price (option ?p)})) (?i :item/name ?n) \
      (?i :item/price (option ?p)))",
     "(rule (deduce (?s :item/count (count ?i))) (?s :item/name _) (?i :item/label ?n) (?s :item/name ?n))",
-    "(rule (?i :item/price ?a) ({:of ?a :with 1} math-sum ?b) (?b < 9) \
+    "(rule (?i :item/price ?a) ([?a 1] math-sum ?b) (?b < 9) \
      (assert (?i :item/price ?b)))",
     "(deduce {:when #{(?i :item/name ?n :in _) (?i :item/tag* ?t)} \
      :assert #{(?i :item/label ?n)}})",

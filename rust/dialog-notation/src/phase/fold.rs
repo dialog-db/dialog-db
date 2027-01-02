@@ -998,7 +998,7 @@ impl Folding {
             self.folded
         ))?));
         premises.push(author(parsed(&format!(
-            "({{:source ?h :fallback {fallback}}} coalesce ?o)"
+            "({{:value ?h :default {fallback}}} coalesce ?o)"
         ))?));
         Ok(premises)
     }

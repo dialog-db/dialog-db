@@ -328,7 +328,7 @@ async fn it_reads_formulas_and_constraints_in_the_agreed_spelling() -> Result<()
         rows(
             &mut notebook,
             "(select {:i ?i :c ?c} (?i :grocery/count ?c) (?i :grocery/count ?c)
-               ({:of ?c :with 1} math-sum ?more) (?more < 10))"
+               ([?c 1] math-sum ?more) (?more < 10))"
         )
         .await?,
         ["{:i item:1 :c 2}"]

@@ -22,7 +22,7 @@ const START: &str = "(assert (shop:corner :shop/size 0))";
 const ADDS: &str = "(rule (?item :grocery/name _)
     (unless (?item :grocery/counted _))
     (shop:corner :shop/size ?n)
-    ({:of ?n :with 1} math-sum ?more)
+    ([?n 1] math-sum ?more)
     (assert (shop:corner :shop/size ?more))
     (assert (?item :grocery/counted true)))";
 
@@ -30,7 +30,7 @@ const ADDS: &str = "(rule (?item :grocery/name _)
 const ON_A_NAME: &str = "(induce {:on :d.grocery/name
     :when #{(:memory claim-one {:the :d.grocery/name :of ?i :is (text ?x)})
             (:memory claim-one {:the :d.shop/size :of shop:corner :is (integer ?n)})
-            ({:of ?n :with 1} math-sum ?m)}
+            ([?n 1] math-sum ?m)}
     :assert #{(:memory claim-one {:the :d.shop/size :of shop:corner :is (integer ?m)})}}
     @name :shop/adds)";
 
@@ -136,13 +136,13 @@ async fn it_refuses_no_rule_that_adds() -> Result<()> {
 /// or less than add 1 for each, none is shown.
 #[dialog_common::test]
 async fn it_shows_a_rule_only_where_it_counts_the_same() -> Result<()> {
-    let adds = "(?s :shop/size ?n) ({:of ?n :with 1} math-sum ?m) (assert (?s :shop/size ?m))";
+    let adds = "(?s :shop/size ?n) ([?n 1] math-sum ?m) (assert (?s :shop/size ?m))";
     let guard = "(unless (?i :grocery/counted _)) (assert (?i :grocery/counted true))";
     let shops = "(concept :grocery/shop :the d.grocery/shop :as entity)
         (concept :grocery/done :the d.grocery/done :as boolean)
         (concept :grocery/counted-in :the d.grocery/counted-in :as entity)
         (concept :shop/name :the d.shop/name :as text)";
-    let one = "(shop:corner :shop/size ?n) ({:of ?n :with 1} math-sum ?m)
+    let one = "(shop:corner :shop/size ?n) ([?n 1] math-sum ?m)
         (assert (shop:corner :shop/size ?m))";
     for (rule, shown) in [
         (
@@ -193,7 +193,7 @@ async fn it_shows_a_rule_only_where_it_counts_the_same() -> Result<()> {
         (
             format!(
                 "(rule (?i :grocery/price ?p) {guard} (shop:corner :shop/size ?n)
-                   ({{:of ?p :with 1}} math-sum ?q) ({{:of ?n :with ?p}} math-sum ?m)
+                   ([?p 1] math-sum ?q) ([?n ?p] math-sum ?m)
                    (assert (shop:corner :shop/size ?m)))"
             ),
             None,
@@ -201,7 +201,7 @@ async fn it_shows_a_rule_only_where_it_counts_the_same() -> Result<()> {
         (
             format!(
                 "(rule (?i :grocery/price ?p) {guard} (shop:corner :shop/size ?n)
-                   ({{:of ?p :with 1}} math-sum ?q) ({{:of ?n :with ?q}} math-sum ?m)
+                   ([?p 1] math-sum ?q) ([?n ?q] math-sum ?m)
                    (assert (shop:corner :shop/size ?m)))"
             ),
             None,
@@ -209,7 +209,7 @@ async fn it_shows_a_rule_only_where_it_counts_the_same() -> Result<()> {
         (
             format!(
                 "(rule (?i :grocery/name _) {guard} (shop:corner :shop/size ?n)
-                   ({{:of ?n :with 1}} math-sum ?q) ({{:of ?q :with 1}} math-sum ?m)
+                   ([?n 1] math-sum ?q) ([?q 1] math-sum ?m)
                    (assert (shop:corner :shop/size ?m)))"
             ),
             None,
@@ -217,7 +217,7 @@ async fn it_shows_a_rule_only_where_it_counts_the_same() -> Result<()> {
         (
             format!(
                 "(rule (?i :grocery/name _) {guard} (shop:corner :shop/size ?n)
-                   ({{:of ?n :times 2}} math-product ?q) ({{:of ?q :with 1}} math-sum ?m)
+                   ([?n 2] math-product ?q) ([?q 1] math-sum ?m)
                    (assert (shop:corner :shop/size ?m)))"
             ),
             None,
@@ -239,7 +239,7 @@ async fn it_shows_a_rule_only_where_it_counts_the_same() -> Result<()> {
         (
             format!(
                 "(rule (?i :grocery/name _) {guard} (shop:corner :shop/size ?n :in memory:notes)
-                   ({{:of ?n :with 1}} math-sum ?m)
+                   ([?n 1] math-sum ?m)
                    (assert (shop:corner :shop/size ?m :in memory:notes)))"
             ),
             None,
@@ -274,7 +274,7 @@ async fn it_shows_a_rule_only_where_it_counts_the_same() -> Result<()> {
 async fn it_tells_only_of_what_adds_on_several_devices() -> Result<()> {
     let guard = "(?i :grocery/name _) (unless (?i :grocery/counted _))
         (assert (?i :grocery/counted true))";
-    let sum = "({:of ?n :with 1} math-sum ?m)";
+    let sum = "([?n 1] math-sum ?m)";
     let read = "(shop:corner :shop/size ?n)";
     let write = "(assert (shop:corner :shop/size ?m))";
     for (rule, warnings, shown) in [
@@ -282,14 +282,12 @@ async fn it_tells_only_of_what_adds_on_several_devices() -> Result<()> {
         (format!("(rule {write} {sum} {read} {guard})"), 1, true),
         // What is added is a price, and no rule deduces a sum.
         (
-            format!(
-                "(rule {guard} (?i :grocery/price ?p) {read} ({{:of ?n :with ?p}} math-sum ?m) {write})"
-            ),
+            format!("(rule {guard} (?i :grocery/price ?p) {read} ([?n ?p] math-sum ?m) {write})"),
             1,
             false,
         ),
         (
-            format!("(rule {guard} {read} ({{:of ?n :subtract 1}} math-difference ?m) {write})"),
+            format!("(rule {guard} {read} ([?n 1] math-difference ?m) {write})"),
             1,
             false,
         ),

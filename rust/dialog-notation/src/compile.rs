@@ -3639,7 +3639,7 @@ impl Scope {
     }
 
     /// The one place arithmetic is compiled, written infix, `(+ ?x : 1)`,
-    /// or by the engine's name, `({:of ?x :with 1} math-sum ?r)`, where it
+    /// or by the engine's name, `([?x 1] math-sum ?r)`, where it
     /// must hold and where it must not: the engine's formula `selector` of
     /// `cells`, its operands by cell, that is `is`. Each operand of a
     /// quotient is read as a float ([`Self::operand`]), and what it makes
@@ -3672,7 +3672,7 @@ impl Scope {
     /// arithmetic must hold and `is` is a variable an author wrote, a
     /// variable of its own that an `==` sets equal to it. Written infix,
     /// `(?r = (+ ?x : 1))`, arithmetic makes a variable of its own that an
-    /// `==` sets equal to `?r`; by name, `({:of ?x :with 1} math-sum ?r)`,
+    /// `==` sets equal to `?r`; by name, `([?x 1] math-sum ?r)`,
     /// it is given the same shape, so a stored rule of either, which
     /// reads back by name, compiles to the rule it was. A number written
     /// out, a blank, a variable of the compile's own and what must not

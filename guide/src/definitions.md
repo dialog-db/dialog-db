@@ -388,7 +388,7 @@ type       ::= bytes | entity | boolean | text | symbol
             |  #[ keyword … ]              ; one of these, #[:done :todo]
 
 formula    ::= (input name output)         ; (?done dialog/boolean-not ?flipped)
-            |  ({:of ?a :with ?b} dialog/math-sum ?c)
+            |  ([?a ?b] dialog/math-sum ?c)
 constraint ::= (term name term)            ; dialog/=, dialog/<, dialog/<=,
                                            ; dialog/>, dialog/>=,
                                            ; dialog/starts-with

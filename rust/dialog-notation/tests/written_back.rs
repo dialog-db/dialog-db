@@ -62,7 +62,7 @@ const WRITTEN: [&str; 25] = [
     "(rule (deduce (?task :task/tag* ?tag)) (?task :task/name ?tag :in :session))",
     "(rule (?task :task/points 3) (deduce (?task :task/title \"three\")))",
     "(rule (deduce (?one :task/title ?name)) (?one :task/name ?name) (?one :task/blocks ?two) (?two :task/name ?name))",
-    "(rule (?task :task/points ?count) ({:of ?count :with 1} math-sum ?next) (deduce (?task :task/points* ?next)))",
+    "(rule (?task :task/points ?count) ([?count 1] math-sum ?next) (deduce (?task :task/points* ?next)))",
 ];
 
 struct Space<'a, E> {

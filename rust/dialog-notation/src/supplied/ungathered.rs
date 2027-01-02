@@ -467,23 +467,22 @@ fn tied(form: &Syntax) -> Option<(String, Syntax)> {
     }
 }
 
-/// `({:first A :second B} collection-concatenate ?v)`.
+/// `([A B] collection-concatenate ?v)`.
 fn joined(form: &Syntax) -> Option<(String, Syntax, Syntax)> {
     let Syntax::Application(input, operand) = form else {
         return None;
     };
-    let (Syntax::Map(cells), [Syntax::Reference(word), Syntax::Variable(output)]) =
+    let (Syntax::Tuple(parts), [Syntax::Reference(word), Syntax::Variable(output)]) =
         (&**input, operand.items.as_slice())
     else {
         return None;
     };
-    let cell = |name: &str| {
-        let mut cells = cells.iter();
-        cells.find_map(|(key, held)| (member(key) == Some(name)).then(|| held.clone()))
-    };
-    let whole = word == "collection-concatenate" && cells.len() == 2;
-    whole.then_some(())?;
-    Some((output.clone(), cell("first")?, cell("second")?))
+    match parts.as_slice() {
+        [first, second] if word == "collection-concatenate" => {
+            Some((output.clone(), first.clone(), second.clone()))
+        }
+        _ => None,
+    }
 }
 
 /// Adds `gathers`, and those each holds, to `into`.
@@ -967,7 +966,7 @@ fn equal(form: &Syntax) -> Option<(String, String)> {
     }
 }
 
-/// `({:of ?a :with […]} collection-whole ?b)`.
+/// `({:record ?a :keys […]} collection-whole ?b)`.
 fn whole_of(form: &Syntax) -> Option<(String, String)> {
     let Syntax::Application(input, operand) = form else {
         return None;
@@ -977,7 +976,7 @@ fn whole_of(form: &Syntax) -> Option<(String, String)> {
     else {
         return None;
     };
-    let of = cells.iter().find(|(key, _)| member(key) == Some("of"));
+    let of = cells.iter().find(|(key, _)| member(key) == Some("record"));
     match of {
         Some((_, Syntax::Variable(of))) if word == "collection-whole" => {
             Some((of.clone(), whole.clone()))
@@ -1187,8 +1186,8 @@ fn fold_of(gather: &Gather, all: &[Syntax]) -> Option<(Syntax, Vec<Syntax>)> {
             }
         };
         let cells = Syntax::Map(vec![
-            (keyword("source"), made("held")),
-            (keyword("fallback"), none),
+            (keyword("value"), made("held")),
+            (keyword("default"), none),
         ]);
         read.push(infix(cells, "coalesce", gives));
     } else {

@@ -122,8 +122,8 @@ fn it_writes_each_production_as_it_read_it() {
         "(_ dialog/claim-one {:the {:domain :a.list :name _ :by :position} :of ?0 :is ?2})",
         "(unless (_ dialog/claim-one {:the :a/b :of ?0 :is (text _)}))",
         "(unless (?0 dialog/= 3))",
-        "({:of ?0 :with 1} dialog/math-sum ?1)",
-        "({:source ?0 :fallback :none} dialog/coalesce ?1)",
+        "([?0 1] dialog/math-sum ?1)",
+        "({:value ?0 :default :none} dialog/coalesce ?1)",
         "(?0 dialog/text-upper-case \"A\")",
         "(?0 dialog/= [:li ?1])",
         "(?0 dialog/< 10)",
@@ -1252,11 +1252,11 @@ fn it_numbers_variables_alike_whatever_they_are_called() {
             5,
         ),
         (
-            fact("_", ":a/b", "{0}", "{1}") + "({1} dialog/< {2}) ({:of {1}} dialog/math-sum {2})",
+            fact("_", ":a/b", "{0}", "{1}") + "({1} dialog/< {2}) ([{1} 1] dialog/math-sum {2})",
             3,
         ),
         (
-            fact("_", ":a/b", "{0}", "{1}") + "({1} dialog/< {2}) ({:of {2}} dialog/math-sum {1})",
+            fact("_", ":a/b", "{0}", "{1}") + "({1} dialog/< {2}) ([{2} 1] dialog/math-sum {1})",
             3,
         ),
         // Layers of a checked target: one, two, and which reads share them.
@@ -1747,9 +1747,9 @@ fn it_puts_a_tied_number_in_its_place() {
         ),
         // In a formula, a comparison, a part of a value and an `unless`.
         (
-            "({:of ?n :with 1} dialog/math-sum ?s) (?s dialog/> ?n) (?n dialog/= 4)".to_string(),
+            "([?n 1] dialog/math-sum ?s) (?s dialog/> ?n) (?n dialog/= 4)".to_string(),
             "{:a [?n ?s]}",
-            "({:of 4 :with 1} dialog/math-sum ?s) (?s dialog/> 4)".to_string(),
+            "([4 1] dialog/math-sum ?s) (?s dialog/> 4)".to_string(),
             "{:a [4 ?s]}",
         ),
         (
@@ -2009,7 +2009,7 @@ fn random_rule(seed: &mut u64, held: &[&str]) -> String {
                 "(unless (? dialog/= ?))",
                 "(unless (? dialog/> SHAPE))",
                 "(text ?)",
-                "({:of ? :with ?} dialog/math-sum ?)",
+                "([? ?] dialog/math-sum ?)",
                 "(? dialog/text-length ?)",
                 "([? ?] dialog/= [? ?])",
             ],
@@ -2117,15 +2117,15 @@ fn it_gives_random_rules_the_names_it_gave() {
         [
             (
                 1_666,
-                "5673d56d4e6a95fb11266515b8fd8ba90e65cfe1f54eaac6c0df2bcf63e70792".into()
+                "0b1424f1ae25011e4795f70d82e4df3e8b48db8751681bbaa8373a629daa959e".into()
             ),
             (
                 872,
-                "eb4679026a8fccdccef89f725fcf5ce769ccca8f78e30ef585ac5248dbed5241".into()
+                "bf1efdf9d25015dab5850306e006abea75d57c543f472ae886c3eccb143e84b0".into()
             ),
             (
                 842,
-                "2760d79b200aef4f122a132e44d4b71cd004ec647b44de60bb5df1dbc902a8a4".into()
+                "7167a948ae9146d08f5844214ae04a0e57bb3644699a6b9afd60634d9e7f4f7b".into()
             )
         ]
     );

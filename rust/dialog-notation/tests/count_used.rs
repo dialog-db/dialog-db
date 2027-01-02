@@ -115,7 +115,7 @@ async fn it_takes_a_count_for_a_variable_like_any_other() -> Result<()> {
         ),
         // One a formula takes.
         (
-            counted("(?l :out/one ?s)", "({:of ?c :with 1} math-sum ?s)"),
+            counted("(?l :out/one ?s)", "([?c 1] math-sum ?s)"),
             one,
             &["(l:1 :out/one 3)", "(l:2 :out/one 1)"],
             &["(l:1 :out/one 4)", "(l:2 :out/one 1)"],
@@ -185,7 +185,7 @@ async fn it_takes_a_count_for_a_variable_like_any_other() -> Result<()> {
         (
             String::new(),
             "(select {:l ?l :x ?x} (?l :list/name ?x) (?l :list/item* ?i) (?c = (count ?i)) \
-             ({:of ?c :with 1} math-sum ?s) (_ :badge/at ?s))",
+             ([?c 1] math-sum ?s) (_ :badge/at ?s))",
             &["{:l l:1 :x \"a\"}"],
             &[],
         ),

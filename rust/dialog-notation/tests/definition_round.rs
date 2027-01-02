@@ -164,18 +164,18 @@ const PREMISES: &[&str] = &[
     "(?n <= 3)",
     "(?s = {:n ?n})",
     "(?s = [?n 1])",
-    "({:of ?n :with 1} math-sum ?m)",
-    "({:of ?n :subtract 1} math-difference ?m)",
-    "({:of ?n :by 2} math-quotient ?m)",
-    "({:of 6 :by ?n} math-quotient ?m)",
-    "({:source ?n :fallback 4} coalesce ?m)",
+    "([?n 1] math-sum ?m)",
+    "([?n 1] math-difference ?m)",
+    "([?n 2] math-quotient ?m)",
+    "([6 ?n] math-quotient ?m)",
+    "({:value ?n :default 4} coalesce ?m)",
     "(unless (?p :c/i 3))",
     "(unless (?p :c/t _))",
     "(unless (?n = 4))",
     "(unless (?p :c/a (text _)))",
     "(unless (?p :c/e* {:d 3}))",
     "(unless (?p :c/e* {_ 3}))",
-    "(unless ({:source ?n :fallback 3} coalesce 4))",
+    "(unless ({:value ?n :default 3} coalesce 4))",
 ];
 
 /// Rules with each kind of head, `%` standing for their premises.
@@ -376,7 +376,7 @@ fn it_tells_apart_two_rules_by_the_type_a_coalesce_gives() {
             "(concept :c/a :the xyz.c/a :as any) (concept :c/b :the xyz.c/b :as any)
              (concept :out/v :the xyz.out/v :as {kind})
              (rule (deduce (?t :out/v ?v))
-               (?t :c/a (option ?u)) (?t :c/b ?x) ({{:source ?u :fallback ?x}} coalesce ?v))"
+               (?t :c/a (option ?u)) (?t :c/b ?x) ({{:value ?u :default ?x}} coalesce ?v))"
         );
         let checked = check(&Analyzer::new().expect("an analyzer"), &text);
         assert_eq!(checked.refusals().count(), 0, "{:?}", checked.diagnostics());

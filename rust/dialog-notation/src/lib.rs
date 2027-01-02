@@ -1817,8 +1817,8 @@ pub enum Error {
     /// fallback has a value where the source has one and none where it has
     /// none, so it never stands in for it.
     #[error(
-        "{0} has its own source as its fallback, by the same variable or one an `=` makes equal \
-         to it: `?{1}` can never stand in for `?{1}`; write a value as the `:fallback`, or a \
+        "{0} has its own value as its default, by the same variable or one an `=` makes equal \
+         to it: `?{1}` can never stand in for `?{1}`; write a value as the `:default`, or a \
          variable that another premise binds, or leave the `coalesce` out and use `?{1}`"
     )]
     OwnFallback(String, String),
@@ -1827,7 +1827,7 @@ pub enum Error {
     /// the variable. Where it has none the list is not there to be given.
     #[error(
         "{0} builds its `:{1}` of `?{2}`, which may have no value, and there is no such value \
-         then: give it one first, by a `coalesce` whose `:source` is `?{2}` alone, and build of \
+         then: give it one first, by a `coalesce` whose `:value` is `?{2}` alone, and build of \
          what that gives; or keep only the rows that have one, by a premise of its type, as in \
          `(text ?{2})`; under a key of a map, `(option ?{2})` leaves the entry out"
     )]

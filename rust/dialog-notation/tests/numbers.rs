@@ -110,13 +110,13 @@ fn it_refuses_a_send_of_a_number_of_another_kind_or_size() {
         (natural8, "(?n = 300)", "natural8", "natural"),
         (
             natural,
-            "(?p :board/num* ?x-each) (?x = (max ?x-each)) ({:of ?x :subtract 5} math-difference ?n)",
+            "(?p :board/num* ?x-each) (?x = (max ?x-each)) ([?x 5] math-difference ?n)",
             "natural",
             "integer",
         ),
         (
             natural,
-            "(?p :board/flt ?x) ({:of ?x :with 1.0} math-sum ?n)",
+            "(?p :board/flt ?x) ([?x 1.0] math-sum ?n)",
             "natural",
             "float",
         ),
@@ -152,10 +152,7 @@ fn it_refuses_a_send_of_a_number_of_another_kind_or_size() {
     }
     // A `natural8` product is a `natural8`, which a `natural8` field holds
     // (the maintainer, 2026-12-17).
-    let product = sending(
-        natural8,
-        "(?p :board/n8 ?x) ({:of ?x :times 1} math-product ?n)",
-    );
+    let product = sending(natural8, "(?p :board/n8 ?x) ([?x 1] math-product ?n)");
     let refused = refusals(&product);
     assert!(refused.is_empty(), "{product}: {refused:?}");
 }
@@ -189,13 +186,13 @@ fn it_accepts_a_send_of_a_number_its_field_holds() {
         (float, "(?n = 2.5)"),
         (
             natural,
-            "(?p :board/num* ?x-each) (?x = (max ?x-each)) ({:of ?x :with 1} math-sum ?n)",
+            "(?p :board/num* ?x-each) (?x = (max ?x-each)) ([?x 1] math-sum ?n)",
         ),
         (
             integer,
-            "(?p :board/num* ?x-each) (?x = (max ?x-each)) ({:of ?x :subtract 5} math-difference ?n)",
+            "(?p :board/num* ?x-each) (?x = (max ?x-each)) ([?x 5] math-difference ?n)",
         ),
-        (float, "(?p :board/flt ?x) ({:of ?x :with 1} math-sum ?n)"),
+        (float, "(?p :board/flt ?x) ([?x 1] math-sum ?n)"),
         (integer, "(?p :board/flt ?x) (?x math-floor ?n)"),
         (float, "(\"2.5\" float-parse ?n)"),
     ] {
@@ -332,12 +329,12 @@ async fn it_reads_a_number_written_out_through_its_relations_lens() -> Result<()
 fn it_types_a_rules_head_by_its_numbers_kind() {
     for (rule, declared, bound) in [
         (
-            "(rule (deduce (?p :board/num* ?r)) (?p :board/int ?x) ({:of ?x :subtract 1} math-difference ?r))",
+            "(rule (deduce (?p :board/num* ?r)) (?p :board/int ?x) ([?x 1] math-difference ?r))",
             "natural",
             "integer",
         ),
         (
-            "(rule (deduce (?p :board/num* ?r)) (?p :board/n8 ?x) ({:of ?x :subtract 1} math-difference ?r))",
+            "(rule (deduce (?p :board/num* ?r)) (?p :board/n8 ?x) ([?x 1] math-difference ?r))",
             "natural",
             "integer",
         ),
@@ -373,7 +370,7 @@ fn it_types_a_rules_head_by_its_numbers_kind() {
     }
     for rule in [
         "(rule (deduce (?p :board/int ?x)) (?p :board/n8 ?x))",
-        "(rule (deduce (?p :board/int ?r)) (?p :board/n8 ?x) ({:of ?x :subtract 1} math-difference ?r))",
+        "(rule (deduce (?p :board/int ?r)) (?p :board/n8 ?x) ([?x 1] math-difference ?r))",
         "(rule (deduce (?p :board/num* ?x)) (?p :board/n8 ?x))",
     ] {
         let refused = refusals(rule);
@@ -400,21 +397,21 @@ async fn it_types_a_number_written_in_a_formula_by_where_it_flows() -> Result<()
     for (send, binds) in [
         (
             "(:app/n! {:n ?n})",
-            "(?p :board/num* ?x-each) (?x = (max ?x-each)) ({:of ?x :times 2.0} math-product ?n)",
+            "(?p :board/num* ?x-each) (?x = (max ?x-each)) ([?x 2.0] math-product ?n)",
         ),
         (
             "(:app/i! {:n ?n})",
-            "(?p :board/int ?x) ({:of ?x :with -2.0} math-sum ?n)",
+            "(?p :board/int ?x) ([?x -2.0] math-sum ?n)",
         ),
-        ("(:app/n! {:n ?n})", "({:of 2.0 :with 1.0} math-sum ?n)"),
-        ("(:app/f! {:n ?n})", "({:of 2 :with 1} math-sum ?n)"),
-        ("(:app/n8! {:n ?n})", "({:of 2 :times 3} math-product ?n)"),
-        ("(:app/f! {:n ?n})", "({:of 1.0 :by 2.0} math-quotient ?n)"),
+        ("(:app/n! {:n ?n})", "([2.0 1.0] math-sum ?n)"),
+        ("(:app/f! {:n ?n})", "([2 1] math-sum ?n)"),
+        ("(:app/n8! {:n ?n})", "([2 3] math-product ?n)"),
+        ("(:app/f! {:n ?n})", "([1.0 2.0] math-quotient ?n)"),
         // Into a float a literal takes the float nearest it (the
         // maintainer, 2026-12-15), past 2^53 too.
         (
             "(:app/f! {:n ?n})",
-            "(?p :board/flt ?x) ({:of ?x :with 9007199254740993} math-sum ?n)",
+            "(?p :board/flt ?x) ([?x 9007199254740993] math-sum ?n)",
         ),
     ] {
         let refused = refusals(&sending(send, binds));
@@ -423,19 +420,19 @@ async fn it_types_a_number_written_in_a_formula_by_where_it_flows() -> Result<()
     for (send, binds, declared, bound) in [
         (
             "(:app/n! {:n ?n})",
-            "({:of 1.0 :by 2.0} math-quotient ?n)",
+            "([1.0 2.0] math-quotient ?n)",
             "natural",
             "float",
         ),
         (
             "(:app/n! {:n ?n})",
-            "({:of 1 :subtract 3} math-difference ?n)",
+            "([1 3] math-difference ?n)",
             "natural",
             "integer",
         ),
         (
             "(:app/n8! {:n ?n})",
-            "({:of 200 :times 2} math-product ?n)",
+            "([200 2] math-product ?n)",
             "natural8",
             "natural",
         ),
@@ -451,7 +448,7 @@ async fn it_types_a_number_written_in_a_formula_by_where_it_flows() -> Result<()
     }
     // A `natural8` product concluded into a natural relation is a mix of
     // number types, refused at the check (the maintainer, 2026-12-17).
-    let mixed = "(rule (deduce (?p :board/num* ?r)) (?p :board/n8 ?x) ({:of ?x :times 2.0} math-product ?r))";
+    let mixed = "(rule (deduce (?p :board/num* ?r)) (?p :board/n8 ?x) ([?x 2.0] math-product ?r))";
     let refused = refusals(mixed);
     assert!(
         matches!(refused.as_slice(), [Error::Unsupported(_)]),
@@ -460,20 +457,20 @@ async fn it_types_a_number_written_in_a_formula_by_where_it_flows() -> Result<()
     for (rule, data, read, expected) in [
         (
             "(concept :board/less :the demo.board/less :as integer)
-(rule (deduce (?p :board/less ?r)) (?p :board/int ?x) ({:of ?x :with -2.0} math-sum ?r))",
+(rule (deduce (?p :board/less ?r)) (?p :board/int ?x) ([?x -2.0] math-sum ?r))",
             "(assert (x:1 :board/int 3))",
             "(select (?p :board/less ?v))",
             "(x:1 :board/less 1)",
         ),
         (
-            "(rule (deduce (?p :board/flt ?r)) (?p :board/n8 ?x) ({:of 2 :with 1} math-sum ?r))",
+            "(rule (deduce (?p :board/flt ?r)) (?p :board/n8 ?x) ([2 1] math-sum ?r))",
             "(assert (x:1 :board/n8 3))",
             "(select (?p :board/flt ?v))",
             "(x:1 :board/flt 3.0)",
         ),
         (
             "(concept :board/more :the demo.board/more :as float)
-(rule (deduce (?p :board/more ?r)) (?p :board/flt ?x) ({:of ?x :with 9007199254740993} math-sum ?r))",
+(rule (deduce (?p :board/more ?r)) (?p :board/flt ?x) ([?x 9007199254740993] math-sum ?r))",
             "(assert (x:1 :board/flt 0.0))",
             "(select (?p :board/more ?v))",
             "(x:1 :board/more 9007199254740992.0)",
@@ -507,25 +504,25 @@ fn it_refuses_arithmetic_of_two_kinds_naming_them() {
         // maintainer, 2026-12-15), so `?x / 0.5` is no misfit: what is
         // refused is its float concluded into a natural field.
         (
-            "(rule (deduce (?p :board/num* ?r)) (?p :board/num* ?x) ({:of ?x :by 0.5} math-quotient ?r))",
+            "(rule (deduce (?p :board/num* ?r)) (?p :board/num* ?x) ([?x 0.5] math-quotient ?r))",
             "?r",
             "natural",
             "float",
         ),
         (
-            "(rule (deduce (?p :board/int ?r)) (?p :board/num* ?x) ({:of ?x :subtract 1.5} math-difference ?r))",
+            "(rule (deduce (?p :board/int ?r)) (?p :board/num* ?x) ([?x 1.5] math-difference ?r))",
             "1.5",
             "natural",
             "float",
         ),
         (
-            "(rule (deduce (?p :board/int ?r)) (?p :board/n8 ?x) ({:of ?x :with -1} math-sum ?r))",
+            "(rule (deduce (?p :board/int ?r)) (?p :board/n8 ?x) ([?x -1] math-sum ?r))",
             "-1",
             "natural",
             "integer",
         ),
         (
-            "(rule (deduce (?p :board/flt ?r)) (?p :board/flt ?x) (?p :board/int ?y) ({:of ?x :by ?y} math-modulo ?r))",
+            "(rule (deduce (?p :board/flt ?r)) (?p :board/flt ?x) (?p :board/int ?y) ([?x ?y] math-modulo ?r))",
             "?y",
             "float",
             "integer",
@@ -533,14 +530,14 @@ fn it_refuses_arithmetic_of_two_kinds_naming_them() {
         (
             "(induce {:when   #{(?p :board/int ?y)
                                 (?p :board/flt ?x)
-                                ({:of ?y :times ?x} math-product ?r)}
+                                ([?y ?x] math-product ?r)}
                       :assert #{(?p :board/flt ?r)}})",
             "?x",
             "integer",
             "float",
         ),
         (
-            "(select {:p ?p :x ?x} (?p :board/n8 ?x) (?p :board/int ?y) ({:of ?x :with ?y} math-sum ?r))",
+            "(select {:p ?p :x ?x} (?p :board/n8 ?x) (?p :board/int ?y) ([?x ?y] math-sum ?r))",
             "?y",
             "natural8",
             "integer",
@@ -548,7 +545,7 @@ fn it_refuses_arithmetic_of_two_kinds_naming_them() {
         (
             sending(
                 "(:app/f! {:n ?n})",
-                "(?p :board/int ?x) ({:of ?x :times 0.5} math-product ?n)",
+                "(?p :board/int ?x) ([?x 0.5] math-product ?n)",
             )
             .as_str(),
             "0.5",
@@ -566,7 +563,7 @@ fn it_refuses_arithmetic_of_two_kinds_naming_them() {
     }
     // Two sizes of a kind are two number types, a mix refused at the
     // check (the maintainer, 2026-12-16, "Approve narrowing").
-    let mixed = "(rule (deduce (?p :board/num* ?r)) (?p :board/n8 ?x) (?p :board/num* ?y) ({:of ?x :with ?y} math-sum ?r))";
+    let mixed = "(rule (deduce (?p :board/num* ?r)) (?p :board/n8 ?x) (?p :board/num* ?y) ([?x ?y] math-sum ?r))";
     let refused = refusals(mixed);
     assert!(
         matches!(refused.as_slice(), [Error::Unsupported(_)]),
@@ -575,9 +572,9 @@ fn it_refuses_arithmetic_of_two_kinds_naming_them() {
     // One type, and a number written out the type holds exactly, are
     // accepted.
     for rule in [
-        "(rule (deduce (?p :board/num* ?r)) (?p :board/num* ?x) (?p :board/num* ?y) ({:of ?x :with ?y} math-sum ?r))",
-        "(rule (deduce (?p :board/flt ?r)) (?p :board/flt ?x) ({:of ?x :with 1} math-sum ?r))",
-        "(rule (deduce (?p :board/int ?r)) (?p :board/int ?x) ({:of ?x :times -1} math-product ?r))",
+        "(rule (deduce (?p :board/num* ?r)) (?p :board/num* ?x) (?p :board/num* ?y) ([?x ?y] math-sum ?r))",
+        "(rule (deduce (?p :board/flt ?r)) (?p :board/flt ?x) ([?x 1] math-sum ?r))",
+        "(rule (deduce (?p :board/int ?r)) (?p :board/int ?x) ([?x -1] math-product ?r))",
     ] {
         let refused = refusals(rule);
         assert!(refused.is_empty(), "{rule}: {refused:?}");
@@ -603,13 +600,13 @@ fn it_types_what_a_formula_makes_whatever_its_operands_are() {
 (concept :app/b :the demo.app/b :as {:b boolean})"#;
     for (formula, send, declared, bound) in [
         (
-            "({:of ?x :subtract 1} math-difference ?r)",
+            "([?x 1] math-difference ?r)",
             "(:app/t! {:t ?r})",
             "text",
             "a number",
         ),
         (
-            "({:of ?x :times 2} math-product ?r)",
+            "([?x 2] math-product ?r)",
             "(:app/b! {:b ?r})",
             "boolean",
             "a number",
@@ -617,20 +614,20 @@ fn it_types_what_a_formula_makes_whatever_its_operands_are() {
         // A quotient is a float whatever it divides (the maintainer,
         // 2026-12-15).
         (
-            "({:of ?x :by 2} math-quotient ?r)",
+            "([?x 2] math-quotient ?r)",
             "(:app/t! {:t ?r})",
             "text",
             "float",
         ),
         (
-            "({:of ?x :by 2} math-modulo ?r)",
+            "([?x 2] math-modulo ?r)",
             "(:app/t! {:t ?r})",
             "text",
             "a number",
         ),
         ("(?x math-floor ?r)", "(:app/t! {:t ?r})", "text", "integer"),
         (
-            "({:first ?x :second \"!\"} text-concatenate ?r)",
+            "([?x \"!\"] text-concatenate ?r)",
             "(:app/n! {:n ?r})",
             "natural",
             "text",
@@ -653,10 +650,7 @@ fn it_types_what_a_formula_makes_whatever_its_operands_are() {
         );
     }
     for (head, declared) in [("(?p :dst/t ?r)", "text"), ("(?p :dst/e ?r)", "entity")] {
-        for formula in [
-            "({:of ?x :with 1} math-sum ?r)",
-            "({:of 1 :subtract ?x} math-difference ?r)",
-        ] {
+        for formula in ["([?x 1] math-sum ?r)", "([1 ?x] math-difference ?r)"] {
             let rule = format!("{MORE}\n(rule (deduce {head}) (?p :any/v ?x) {formula})");
             let refused = refusals(&rule);
             assert!(
@@ -667,9 +661,8 @@ fn it_types_what_a_formula_makes_whatever_its_operands_are() {
             );
         }
     }
-    let rule = format!(
-        "{MORE}\n(rule (deduce (?p :any/out ?r)) (?p :any/v ?x) ({{:of ?x :with 1}} math-sum ?r))"
-    );
+    let rule =
+        format!("{MORE}\n(rule (deduce (?p :any/out ?r)) (?p :any/v ?x) ([?x 1] math-sum ?r))");
     let refused = refusals(&rule);
     assert!(
         matches!(refused.as_slice(), [Error::Unsupported(_)]),
