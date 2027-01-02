@@ -875,15 +875,15 @@ async fn it_ranks_a_whole_number_beside_a_fraction_on_a_cycle_too() -> Result<()
                             Some(format!("(p:1 :o/min* {low})")),
                         ),
                         (
-                            "(select (?x :k/r* (max ?v)))",
-                            Some(format!("(p:1 :k/r* {high})")),
+                            "(select {:x ?x :v (max ?v)} (?x :k/r* ?v))",
+                            Some(format!("{{:x p:1 :v {high}}}")),
                         ),
                         (
-                            "(select (?x :k/r* (min ?v)))",
-                            Some(format!("(p:1 :k/r* {low})")),
+                            "(select {:x ?x :v (min ?v)} (?x :k/r* ?v))",
+                            Some(format!("{{:x p:1 :v {low}}}")),
                         ),
                     ] {
-                        if cycle && select.contains(":k/r* (m") {
+                        if cycle && select.contains(":k/r* ?v") {
                             continue;
                         }
                         let found = notebook.submitted(select).await.map(|(rows, _)| rows);
