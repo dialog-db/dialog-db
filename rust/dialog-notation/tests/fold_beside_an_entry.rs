@@ -96,9 +96,9 @@ async fn read(notebook: &mut Notebook, select: &str) -> Result<(Vec<String>, usi
 
 const ARRIVALS: [Arrival; 3] = [Arrival::Each, Arrival::Together, Arrival::Pulled];
 
-const TOP: &str = "(select (?p :app/top ?t))";
-const ENTRIES: &str = "(select (?p :app/best* {?k ?t}))";
-const ASIDE: &str = "(select (?r :rule/quarantined* ?c))";
+const TOP: &str = "(?p :app/top ?t)";
+const ENTRIES: &str = "(?p :app/best* {?k ?t})";
+const ASIDE: &str = "(?r :rule/quarantined* ?c)";
 
 /// A rule that reads one entry picks among all its body finds, though another
 /// entry of the collection is derived.
@@ -148,7 +148,7 @@ async fn it_sets_aside_a_pick_on_a_loop() -> Result<()> {
                 assert_eq!(read(&mut notebook, TOP).await?, (vec![], 1), "{why}");
                 assert_eq!(notebook.submit(ASIDE).await?.0.len(), 1, "{why}");
                 for (key, value) in [("v", 7), ("w", 4)] {
-                    let select = format!(r#"(select (?p :app/best* {{"{key}" ?t}}))"#);
+                    let select = format!(r#"(?p :app/best* {{"{key}" ?t}})"#);
                     let (rows, _) = read(&mut notebook, &select).await?;
                     let row = format!(r#"(p:1 :app/best* {{"{key}" {value}}})"#);
                     assert_eq!(rows, [row], "{why}");

@@ -84,7 +84,7 @@ fn it_keeps_no_shape_of_a_form_refused_after_it_was_foreseen() -> Result<()> {
         ),
         "{refusals:?}"
     );
-    let select = check(&analyzer, "(select (l:1 :list/view ?v))");
+    let select = check(&analyzer, "(l:1 :list/view ?v)");
     assert!(
         Subscription::edits(&analyzer, &select)?.is_empty(),
         "no shape of the refused rule is kept: {:?}",
@@ -114,13 +114,13 @@ async fn it_gives_a_rule_it_did_not_know_reads_it_the_value_of_a_shape() -> Resu
     )
     .await?;
     theirs.branch.refresh(&theirs.operator).await?;
-    let (view, diagnostics) = ours.submit("(select (b:1 :board/view ?v))").await?;
+    let (view, diagnostics) = ours.submit("(b:1 :board/view ?v)").await?;
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
     assert_eq!(
         view,
         [r#"(b:1 :board/view {:lists [{:name "To do"}] :name "Home"})"#]
     );
-    let (busy, diagnostics) = theirs.submit("(select (?b :board/busy ?x))").await?;
+    let (busy, diagnostics) = theirs.submit("(?b :board/busy ?x)").await?;
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
     assert_eq!(busy, ["(b:1 :board/busy true)"]);
     Ok(())
@@ -165,9 +165,9 @@ fn it_keeps_a_check_current_while_only_facts_land() -> Result<()> {
     for facts in [
         r#"(assert (b:1 :board/name "Home"))"#,
         r#"(retract (b:1 :board/name "Home"))"#,
-        "(select (?b :board/name ?n))",
-        "(select {:b ?b :n (count ?t)} (?b :board/tag* _) (?b :board/tag* ?t))",
-        "(select {:b ?b} (?b :board/name _) (?b :board/tag* ?each) (?t = (count ?each)))",
+        "(?b :board/name ?n)",
+        "(query (deduce (my:row :my/row* {:b ?b :n (count ?t)})) (?b :board/tag* _) (?b :board/tag* ?t))",
+        "(query (deduce (my:row :my/row* {:b ?b})) (?b :board/name _) (?b :board/tag* ?each) (?t = (count ?each)))",
     ] {
         checked(&mut analyzer, facts)?;
         assert!(analyzer.is_current(&waiting), "{facts}");
@@ -195,11 +195,11 @@ fn it_tells_the_copies_of_an_analyzer_apart() -> Result<()> {
     let mut one = Analyzer::new()?;
     checked(&mut one, CLAIMS)?;
     let mut other = one.clone();
-    let shared = check(&one, "(select (?b :board/name ?n))");
+    let shared = check(&one, "(?b :board/name ?n)");
     assert!(other.is_current(&shared), "a copy holds the same");
     checked(&mut one, VIEW)?;
     checked(&mut other, BUSY)?;
-    let by_one = check(&one, "(select (?b :board/name ?n))");
+    let by_one = check(&one, "(?b :board/name ?n)");
     assert!(one.is_current(&by_one));
     assert!(!other.is_current(&by_one));
     Ok(())
@@ -214,8 +214,7 @@ async fn it_answers_a_rule_folding_what_a_select_folded() -> Result<()> {
         (concept :board/tags :the app.board/tags :as {:n any})
         (assert (b:1 :board/tag* "a"))
         (assert (b:1 :board/tag* "b"))"#;
-    let select =
-        "(select {:b ?b :n ?n} (?b :board/tag* _) (?b :board/tag* ?each) (?n = (count ?each)))";
+    let select = "(query (deduce (my:row :my/row* {:b ?b :n ?n})) (?b :board/tag* _) (?b :board/tag* ?each) (?n = (count ?each)))";
     let rule = "(rule (deduce (?b :board/tags {:n ?n})) (?b :board/tag* _) (?b :board/tag* ?each) (?n = (count ?each)))";
     let mut answered = Vec::new();
     for first in ["", select] {
@@ -225,7 +224,7 @@ async fn it_answers_a_rule_folding_what_a_select_folded() -> Result<()> {
             notebook.submit(first).await?;
         }
         notebook.submit(rule).await?;
-        answered.push(notebook.submit("(select (?b :board/tags ?v))").await?.0);
+        answered.push(notebook.submit("(?b :board/tags ?v)").await?.0);
     }
     assert_eq!(answered[0], ["(b:1 :board/tags {:n 2})"]);
     assert_eq!(answered[1], answered[0]);
@@ -252,7 +251,7 @@ impl Macro for Same {
 #[dialog_common::test]
 fn it_puts_a_check_out_of_date_by_what_a_host_gives() -> Result<()> {
     let analyzer = Analyzer::new()?;
-    let waiting = check(&analyzer, "(select (?b :board/name ?n))");
+    let waiting = check(&analyzer, "(?b :board/name ?n)");
     assert!(analyzer.is_current(&waiting));
     assert!(!analyzer.clone().with_macro(Same)?.is_current(&waiting));
     assert!(

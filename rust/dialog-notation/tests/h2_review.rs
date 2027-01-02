@@ -105,27 +105,27 @@ async fn it_joins_through_a_rule_whose_variable_is_not_named_as_its_field() -> R
     for (index, (definition, read, expected)) in [
         (
             "(concept :c/u :the demo.c/u :as {:v any}) (rule (deduce (?p :c/u {:v ?r})) (?p :a/any ?r))",
-            "(select [?q ?v] (?q :r/f2 ?v) (?p :c/u {:v ?v}))",
+            "(query (deduce (my:row :my/row* [?q ?v])) (?q :r/f2 ?v) (?p :c/u {:v ?v}))",
             vec!["y:1", "y:2"],
         ),
         (
             "(concept :c/u :the demo.c/u :as {:v any}) (rule (deduce (?p :c/u {:v ?r})) (?p :a/any ?r))",
-            "(select [?q ?w] (?q :r/f2 ?w) (?p :c/u {:v ?v}) (?v = ?w))",
+            "(query (deduce (my:row :my/row* [?q ?w])) (?q :r/f2 ?w) (?p :c/u {:v ?v}) (?v = ?w))",
             vec!["y:1", "y:2"],
         ),
         (
             "(concept :hit/v :the xyz.hit/v :as any) (rule (deduce (?p :hit/v ?r)) (?p :a/any ?r))",
-            "(select [?q ?v] (?q :r/f2 ?v) (?p :hit/v ?v))",
+            "(query (deduce (my:row :my/row* [?q ?v])) (?q :r/f2 ?v) (?p :hit/v ?v))",
             vec!["y:1", "y:2"],
         ),
         (
             "(concept :hit/v :the xyz.hit/v :as any) (rule (deduce (?p :hit/v ?r)) (?p :a/any ?r))",
-            "(select [?p ?v] (?p :hit/v ?v) (?q :r/f2 ?v))",
+            "(query (deduce (my:row :my/row* [?p ?v])) (?p :hit/v ?v) (?q :r/f2 ?v))",
             vec!["x:2", "x:4"],
         ),
         (
             "(concept :c/u :the demo.c/u :as {:v any}) (rule (deduce (?p :c/u {:v ?r})) (?p :a/any ?s) (?r = ?s))",
-            "(select [?q ?v] (?q :r/f2 ?v) (?p :c/u {:v ?v}))",
+            "(query (deduce (my:row :my/row* [?q ?v])) (?q :r/f2 ?v) (?p :c/u {:v ?v}))",
             vec!["y:1", "y:2"],
         ),
     ]
@@ -166,33 +166,39 @@ async fn it_narrows_only_undeclared_fields_and_keeps_text_and_bounds_apart() -> 
     let mut wrong = Vec::new();
     for (read, expected) in [
         (
-            "(select [?p ?v] (?p :a/any ?v) (?q :r/f2 ?v))",
+            "(query (deduce (my:row :my/row* [?p ?v])) (?p :a/any ?v) (?q :r/f2 ?v))",
             vec!["x:2", "x:4"],
         ),
         (
-            "(select [?q ?v] (?q :r/f2 ?v) (?p :a/any ?v))",
+            "(query (deduce (my:row :my/row* [?q ?v])) (?q :r/f2 ?v) (?p :a/any ?v))",
             vec!["y:1", "y:2"],
         ),
         (
-            "(select [?p ?v] (?p :a/any ?v) (?q :r/f2 ?w) (?w = ?v))",
+            "(query (deduce (my:row :my/row* [?p ?v])) (?p :a/any ?v) (?q :r/f2 ?w) (?w = ?v))",
             vec!["x:2", "x:4"],
         ),
         (
-            "(select [?q ?v] (?q :r/f2 ?v) (?p :a/any ?v) (?v > 0.2))",
+            "(query (deduce (my:row :my/row* [?q ?v])) (?q :r/f2 ?v) (?p :a/any ?v) (?v > 0.2))",
             vec!["y:2"],
         ),
         (
-            "(select [?p ?v] (?p :a/any ?v) (?q :r/f2 ?v) (?v > 0.2))",
+            "(query (deduce (my:row :my/row* [?p ?v])) (?p :a/any ?v) (?q :r/f2 ?v) (?v > 0.2))",
             vec!["x:4"],
         ),
         (
-            "(select [?p ?v] (?p :a/any ?v) (?v > 0.2) (?q :r/f2 ?v))",
+            "(query (deduce (my:row :my/row* [?p ?v])) (?p :a/any ?v) (?v > 0.2) (?q :r/f2 ?v))",
             vec!["x:4"],
         ),
-        ("(select [?q ?v] (?q :r/f2 ?v) (?p :a/n ?v))", vec!["y:3"]),
-        ("(select [?p ?v] (?p :a/n ?v) (?q :r/f2 ?v))", vec!["n:1"]),
         (
-            r#"(select [?p ?v] (?p :a/any ?v) (?v = "0.1"))"#,
+            "(query (deduce (my:row :my/row* [?q ?v])) (?q :r/f2 ?v) (?p :a/n ?v))",
+            vec!["y:3"],
+        ),
+        (
+            "(query (deduce (my:row :my/row* [?p ?v])) (?p :a/n ?v) (?q :r/f2 ?v))",
+            vec!["n:1"],
+        ),
+        (
+            r#"(query (deduce (my:row :my/row* [?p ?v])) (?p :a/any ?v) (?v = "0.1"))"#,
             vec!["x:3"],
         ),
     ] {
@@ -233,19 +239,19 @@ async fn it_keeps_a_whole_number_float_cannot_hold_out_of_the_join() -> Result<(
     let mut wrong = Vec::new();
     for (read, expected) in [
         (
-            "(select [?q ?v] (?q :r/f2 ?v) (?p :a/n ?v))",
+            "(query (deduce (my:row :my/row* [?q ?v])) (?q :r/f2 ?v) (?p :a/n ?v))",
             vec!["y:1", "y:2"],
         ),
         (
-            "(select [?p ?v] (?p :a/n ?v) (?q :r/f2 ?v))",
+            "(query (deduce (my:row :my/row* [?p ?v])) (?p :a/n ?v) (?q :r/f2 ?v))",
             vec!["n:1", "n:2"],
         ),
         (
-            "(select [?q ?v] (?q :r/f2 ?v) (?p :a/i ?v))",
+            "(query (deduce (my:row :my/row* [?q ?v])) (?q :r/f2 ?v) (?p :a/i ?v))",
             vec!["y:1", "y:2"],
         ),
         (
-            "(select [?p ?v] (?p :a/i ?v) (?q :r/f2 ?v))",
+            "(query (deduce (my:row :my/row* [?p ?v])) (?p :a/i ?v) (?q :r/f2 ?v))",
             vec!["i:1", "i:2"],
         ),
     ] {
@@ -274,11 +280,11 @@ async fn it_ties_types_only_through_positive_equalities() -> Result<()> {
         // The text rows are no float: an `(unless (?v = ?w))` against a float row
         // keeps them, as before any tie.
         (
-            "(select [?p ?v] (?p :a/any ?v) (y:2 :r/f2 ?w) (unless (?v = ?w)))",
+            "(query (deduce (my:row :my/row* [?p ?v])) (?p :a/any ?v) (y:2 :r/f2 ?w) (unless (?v = ?w)))",
             vec!["x:1", "x:2", "x:3"],
         ),
         (
-            "(select [?p ?v] (?p :a/any ?v) (unless (y:2 :r/f2 ?v)))",
+            "(query (deduce (my:row :my/row* [?p ?v])) (?p :a/any ?v) (unless (y:2 :r/f2 ?v)))",
             vec!["x:1", "x:2", "x:3"],
         ),
     ] {
@@ -310,14 +316,14 @@ async fn it_answers_what_was_wrong_before_h2() -> Result<()> {
         )
         .await?;
     let mut wrong = Vec::new();
-    let read = "(select [?p ?v] (?p :c/u {:v ?v}) (?q :r/f2 ?v))";
+    let read = "(query (deduce (my:row :my/row* [?p ?v])) (?p :c/u {:v ?v}) (?q :r/f2 ?v))";
     match answer(&mut notebook, read).await {
         Ok(found) if found == set(&["x:2", "x:4"]) => {}
         other => wrong.push(format!("{read}: expected x:2 and x:4, {other:?}")),
     }
     for read in [
-        "(select [?p ?x] (?p :a/n ?x) (?q :a/i ?y) (?x = ?y))",
-        "(select [?q ?y] (?q :a/i ?y) (?p :a/n ?x) (?y = ?x))",
+        "(query (deduce (my:row :my/row* [?p ?x])) (?p :a/n ?x) (?q :a/i ?y) (?x = ?y))",
+        "(query (deduce (my:row :my/row* [?q ?y])) (?q :a/i ?y) (?p :a/n ?x) (?y = ?x))",
     ] {
         match answer(&mut notebook, read).await {
             Ok(found) if found == set(&["n:1"]) => {}

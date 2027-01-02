@@ -178,7 +178,7 @@ async fn frame(notebook: &mut Notebook, live: &mut Drawing) -> Result<Vec<Edit>>
     Ok(edits)
 }
 
-const SELECT: &str = "(select (?p :z/view {:html ?view}))";
+const SELECT: &str = "(?p :z/view {:html ?view})";
 
 /// A page with three relations to items, and an item's text, notes and
 /// the items under it.

@@ -1499,6 +1499,19 @@ where
             }),
         }
     }
+    // It may have been written to store the fact.
+    for form in &answers.forms {
+        if let (Ok([]), Some(fact)) = (form.answered.as_deref(), checked.whether.get(&form.form)) {
+            answers.diagnostics.push(Diagnostic::warned(
+                Some(fact.clone()),
+                vec![Segment::Item(form.form)],
+                format!(
+                    "no such fact: {fact} by itself asks whether it holds, and stored nothing. \
+                     To store it, write `(assert {fact})`"
+                ),
+            ));
+        }
+    }
     answers
 }
 
@@ -1522,11 +1535,7 @@ async fn rows<S: Read<E>, E: Reader>(
         .read(query.select.clone(), &query.rules(), env)
         .await?;
     Ok(Rows {
-        rows: found
-            .rows
-            .iter()
-            .map(|row| query.row(row))
-            .collect::<Result<_, Error>>()?,
+        rows: query.rows(&found.rows)?,
         left_out: found.left_out,
     })
 }

@@ -47,27 +47,27 @@ const UNBOUND: &str = r#"(assert (t:9 :task/name "z" :in memory:nowhere))"#;
 /// is on the branch.
 const USES: [(&str, &str, &str, &[&str]); 4] = [
     (
-        "(select (?t :task/open ?n))",
+        "(?t :task/open ?n)",
         "",
-        "(select (?t :task/open ?n))",
+        "(?t :task/open ?n)",
         &[r#"(t:1 :task/open "a")"#],
     ),
     (
         "(rule (deduce (?t :task/flag true)) (?t :task/open _))",
         "",
-        "(select (?t :task/flag ?n))",
+        "(?t :task/flag ?n)",
         &["(t:1 :task/flag true)"],
     ),
     (
         "(rule (deduce (?t :task/flag true)) (?t :task/name _) (unless (?t :task/open _)))",
         "",
-        "(select (?t :task/flag ?n))",
+        "(?t :task/flag ?n)",
         &[],
     ),
     (
         "(rule (?t :task/open _) @name :app.task/mark (unless (?t :task/flag true)) (assert (?t :task/flag true)))",
         r#"(assert (t:2 :task/name "b" :task/done false))"#,
-        "(select (?t :task/flag ?n))",
+        "(?t :task/flag ?n)",
         &["(t:1 :task/flag true)", "(t:2 :task/flag true)"],
     ),
 ];
@@ -295,17 +295,17 @@ async fn it_puts_documents_checked_apart_in_force_in_either_order() -> Result<()
             kept.analyzer.applied(&apart[at]);
         }
         assert_eq!(
-            kept.rows("(select (?t :task/open ?n))").await?,
+            kept.rows("(?t :task/open ?n)").await?,
             [r#"(t:1 :task/open "a")"#, r#"(t:2 :task/open "b")"#],
             "{order:?}: both definitions stand"
         );
         assert_eq!(
-            kept.rows("(select (?t :task/closed ?n))").await?,
+            kept.rows("(?t :task/closed ?n)").await?,
             [r#"(t:2 :task/closed "b")"#],
             "{order:?}"
         );
-        assert_eq!(kept.rows("(select (?t :task/pair ?n))").await?.len(), 2);
-        let both = refusals(&check(&kept.analyzer, "(select (?t :task/both ?n))"));
+        assert_eq!(kept.rows("(?t :task/pair ?n)").await?.len(), 2);
+        let both = refusals(&check(&kept.analyzer, "(?t :task/both ?n)"));
         assert!(
             matches!(both.as_slice(), [Error::Several(_, claims, _)]
                 if claims.iter().any(|claim| claim.contains(":the app.first/both "))
@@ -314,8 +314,8 @@ async fn it_puts_documents_checked_apart_in_force_in_either_order() -> Result<()
         );
         let mut said = Vec::new();
         for document in [
-            "(select (?t :task/own ?n))",
-            "(select (?t :task/other ?n))",
+            "(?t :task/own ?n)",
+            "(?t :task/other ?n)",
             "(rule (deduce (?t :task/busy true)) (?t :task/open _) (?t :task/closed _))",
             r#"(assert (t:1 :task/open "x"))"#,
             r#"(assert (t:1 :task/pair "x"))"#,
@@ -340,7 +340,7 @@ async fn it_puts_documents_checked_apart_in_force_in_either_order() -> Result<()
         // nothing; a name of its own reaches the attribute meant.
         for (again, read) in [(first.as_str(), "?n"), (second, "(text ?n)")] {
             kept.write(again).await?;
-            let select = format!("(select (?t :task/both {read}))");
+            let select = format!("(?t :task/both {read})");
             let both = refusals(&check(&kept.analyzer, &select));
             assert!(
                 matches!(both.as_slice(), [Error::Several(_, claims, _)] if claims.len() == 2),
@@ -351,7 +351,7 @@ async fn it_puts_documents_checked_apart_in_force_in_either_order() -> Result<()
             .await?;
         kept.write(r#"(assert (t:1 :task/mine "chosen"))"#).await?;
         assert_eq!(
-            kept.rows("(select (?t :task/mine ?n))").await?,
+            kept.rows("(?t :task/mine ?n)").await?,
             [r#"(t:1 :task/mine "chosen")"#],
             "{order:?}"
         );
@@ -381,7 +381,7 @@ async fn it_knows_a_reopened_branch_once_told_what_it_holds() -> Result<()> {
         kept.analyzer.applied(&held);
     }
     assert_eq!(
-        kept.rows("(select (?t :task/page {:html ?n}))").await?,
+        kept.rows("(?t :task/page {:html ?n})").await?,
         [r#"(t:1 :task/page {:html [:p "a"]})"#]
     );
     let page = taken(check(&kept.analyzer, PAGE))?;
@@ -395,7 +395,7 @@ async fn it_knows_a_reopened_branch_once_told_what_it_holds() -> Result<()> {
         .context("the rule")?;
     let retraction = taken(check(&kept.analyzer, &format!("(uninstall {rule})")))?;
     kept.land(&retraction).await?;
-    let read = check(&kept.analyzer, "(select (?t :task/page {:html ?n}))");
+    let read = check(&kept.analyzer, "(?t :task/page {:html ?n})");
     assert!(
         matches!(refusals(&read).as_slice(), [Error::Undeclared(name)] if name == ":task/page"),
         "forgotten once retracted"
@@ -415,9 +415,9 @@ async fn it_defines_nothing_in_the_example_host_until_a_send_lands() -> Result<(
 (concept :task/page :the app.task/page :as {{:html any}})
 {TASK}
 (view/html (?t :task/page ?h) (?t :task/name ?n) (?h = [:p ?n]))
-(select (t:1 :task/page ?v))"
+(t:1 :task/page ?v)"
     );
-    let select = "(select (?t :task/open ?n))";
+    let select = "(?t :task/open ?n)";
     let mut host = Host::open(branch.clone(), &document, true, &env).await?;
     host.rows(OPEN, &env).await?;
     assert!(host.rows(select, &env).await.is_err(), "only read");
@@ -489,7 +489,7 @@ async fn refuses_what_was_checked_before_another_landed<E: Writer>(
     let current = taken(check(&kept.analyzer, OPEN))?;
     kept.land(&current).await?;
     assert_eq!(
-        kept.rows("(select (?t :task/open ?n))").await?,
+        kept.rows("(?t :task/open ?n)").await?,
         [r#"(t:1 :task/open "a")"#]
     );
     Ok(())

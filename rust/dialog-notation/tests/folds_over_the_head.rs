@@ -138,7 +138,7 @@ async fn it_counts_what_the_head_names_whatever_else_is_read() -> Result<()> {
                         "(concept :z/{name} :the app.z/{name} :as natural) {rule}"
                     ))
                     .await?;
-                let select = format!("(select (page:1 :z/{name} ?n))");
+                let select = format!("(page:1 :z/{name} ?n)");
                 asked.push((Asked::new(&mut notebook, &rule, select)?, *counts));
             }
         }
@@ -199,7 +199,7 @@ async fn it_counts_each_of_two_in_the_heads_of_one_rule() -> Result<()> {
                 .submit(&format!("{} {rule}", claims.join(" ")))
                 .await?;
             for (name, fold) in names.into_iter().zip(folds) {
-                let select = format!("(select (page:1 :z/{name} ?n))");
+                let select = format!("(page:1 :z/{name} ?n)");
                 let count = if *fold == "(count ?m)" { 2 } else { 4 };
                 asked.push((Asked::new(&mut notebook, &rule, select)?, count));
             }
@@ -234,7 +234,7 @@ async fn it_counts_each_of_two_in_the_heads_of_one_rule() -> Result<()> {
 /// [`Fold`]: dialog_query::Fold
 #[dialog_common::test]
 async fn it_counts_a_claim_two_replicas_wrote_once() -> Result<()> {
-    const SELECT: &str = "(select (firm:1 :s/{} ?n))";
+    const SELECT: &str = "(firm:1 :s/{} ?n)";
     let claims = r#"
         (concept :s/works :the app.s/works :as entity) (concept :s/pay :the app.s/pay :as natural)
         (concept :s/count :the app.s/count :as natural) (concept :s/pays :the app.s/pays :as natural)

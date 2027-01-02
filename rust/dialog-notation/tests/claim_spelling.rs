@@ -144,7 +144,7 @@ async fn it_claims_what_a_macro_writes() -> Result<()> {
                 (app/greet person:ada \"Hello\")";
     let (_, said) = notebook.submit(text).await?;
     assert!(said.is_empty(), "{said:?}");
-    let text = "(select (person:ada :app/greeting ?text))";
+    let text = "(person:ada :app/greeting ?text)";
     let (rows, _) = notebook.submit(text).await?;
     assert_eq!(rows.len(), 1, "{rows:?}");
     Ok(())
@@ -161,7 +161,7 @@ async fn it_reads_a_claim_a_macro_writes() -> Result<()> {
     assert!(said.is_empty(), "{said:?}");
     let text = "(app/texts :g/name demo.g/name)\n\
                 (assert (item:1 :g/name \"Oat milk\"))\n\
-                (select (item:1 :g/name ?n))";
+                (item:1 :g/name ?n)";
     let (rows, said) = notebook.submit(text).await?;
     assert!(said.is_empty(), "{said:?}");
     assert_eq!(rows.len(), 1, "{rows:?}");
@@ -274,7 +274,7 @@ async fn it_refuses_the_use_of_a_macro_that_writes_an_older_word() -> Result<()>
         let used = notebook.submit("(app/texts :g/name demo.g/name)").await;
         assert!(used.is_err(), "{template}: {:?}", used?);
         let (rows, _) = notebook
-            .submit("(select (?name :syntax-form _))")
+            .submit("(?name :syntax-form _)")
             .await
             .unwrap_or_default();
         assert!(rows.is_empty(), "{template}: {rows:?}");

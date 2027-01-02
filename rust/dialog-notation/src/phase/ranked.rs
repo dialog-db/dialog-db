@@ -34,6 +34,7 @@ use crate::Error;
 use crate::pattern::rest_of;
 use crate::primitive::listed;
 use crate::syntax::{Parameters, Syntax};
+use crate::view::shape::ShapeError;
 use crate::written::{Path, Segment};
 
 /// The formula a rank is read by.
@@ -118,10 +119,9 @@ pub(crate) fn ranked(
         return Ok(None);
     };
     let mut ranking = Ranking {
-        selects: tree.applies() == Some("select"),
         premises,
         facts: apart(premises),
-        body: apart(premises.get(1..).unwrap_or_default()),
+        part: false,
         relations,
         types: None,
         ranks: Vec::new(),
@@ -193,12 +193,12 @@ fn number(at: usize) -> Syntax {
 }
 
 struct Ranking<'a> {
-    selects: bool,
     premises: &'a [Syntax],
     /// The premises, each relation of a fact that says several by itself.
     facts: Vec<Syntax>,
-    /// Those after the first, which is a select's head.
-    body: Vec<Syntax>,
+    /// Whether what is read is a part of a value, a field of a record or an
+    /// item of a list, which gathers for itself.
+    part: bool,
     relations: &'a Relations,
     types: Option<BTreeMap<String, Bound>>,
     ranks: Vec<Rank>,
@@ -211,9 +211,9 @@ struct Ranking<'a> {
 }
 
 impl<'a> Ranking<'a> {
-    /// A select that asks for the greatest in the fact it reports, `(select (?t
-    /// :todo/state* (max ?s)))`, as one that names it in a premise. `None` of
-    /// any other, and where no choice is ranked so.
+    /// A fact asked by itself for the greatest, `(?t :todo/state* (max ?s))`, as
+    /// one that names it in a premise. `None` of any other, and where no choice
+    /// is ranked so.
     fn reported(&mut self, tree: &Syntax, held: Premises) -> Result<Option<Syntax>, Refusal> {
         let (Premises::Items(0), Syntax::Application(operator, operand)) = (held, tree) else {
             return Ok(None);
@@ -297,12 +297,6 @@ impl<'a> Ranking<'a> {
                 let within = [facts.as_slice(), &apart(&absent.items)].concat();
                 Some(types_written(&within, relations))
             }
-            // A select's head reads too, and where another premise says what it
-            // ranks, only that says what it is.
-            None if self.selects => {
-                let types = types_written(&self.body, relations);
-                Some(types).filter(|types| types.contains_key(name))
-            }
             None => None,
         };
         let read = own.as_ref().unwrap_or(all).get(name).and_then(choice_of);
@@ -366,12 +360,7 @@ impl<'a> Ranking<'a> {
         let Syntax::Variable(name) = side else {
             return false;
         };
-        // A select's head asks nothing of a variable its premises read.
-        let premises = match self.selects && !self.body.is_empty() {
-            true => &self.body,
-            false => &self.facts,
-        };
-        missing(&premises.iter().collect::<Vec<_>>()).contains(name)
+        missing(&self.facts.iter().collect::<Vec<_>>()).contains(name)
     }
 
     /// Refuses `tree`, which takes or orders by `name`, where that may have no
@@ -439,7 +428,14 @@ impl<'a> Ranking<'a> {
                 .map_err(|error| (at.clone(), error))?;
             let of = of.cloned().unwrap_or(Syntax::Variable(name.to_string()));
             let rank = self.rank(name, &cases);
-            return Ok(apply(word, vec![of, keyword("by"), rank]));
+            let taken = apply(word, vec![of, keyword("by"), rank]);
+            if !self.part {
+                return Ok(taken);
+            }
+            // A part gathers for itself: it is named, and a premise says it.
+            let named = Syntax::Variable(format!("{name}[{word}{}]", self.more.len()));
+            self.more.push(apply_parts(named.clone(), "=", taken));
+            return Ok(named);
         }
         if let Some((name, row)) = keyed(tree) {
             let key = match self.choice(name, None, None) {
@@ -488,6 +484,14 @@ impl<'a> Ranking<'a> {
                 let operator = self.of(operator, &under(Segment::Operator), absent, fact)?;
                 Syntax::Application(Box::new(operator), made)
             }
+            Syntax::Tuple(_) | Syntax::Map(_)
+                if fact.is_some_and(|fact| !reads(fact)) && !self.part =>
+            {
+                self.part = true;
+                let made = self.of(tree, at, absent, fact);
+                self.part = false;
+                made?
+            }
             Syntax::Tuple(items) => {
                 let each = items.iter().enumerate();
                 let each = each
@@ -506,14 +510,15 @@ impl<'a> Ranking<'a> {
         })
     }
 
-    /// `fact`, where a rule concludes a record by one field of it, `{:state (max
-    /// ?s) :title ?t}`, as the one that takes the whole record by the rank of
-    /// that field. `None` of any other.
+    /// `fact`, where a rule concludes a record with the greatest in one field of
+    /// it, `{:state (max ?s) :title ?t}`, as the one that takes the whole record
+    /// by the rank of that field, which is the same where every other field holds
+    /// one value. `None` of any other, and refused where one holds several.
     fn record(&mut self, fact: &Syntax, at: &Path) -> Result<Option<Syntax>, Refusal> {
-        if self.selects || !is_fact(fact) || self.premises.contains(fact) {
+        if !is_fact(fact) || self.premises.contains(fact) {
             return Ok(None);
         }
-        let Some((_, _, value)) = fact_parts(fact) else {
+        let Some((_, relation, value)) = fact_parts(fact) else {
             return Ok(None);
         };
         let Syntax::Map(fields) = &value else {
@@ -537,6 +542,39 @@ impl<'a> Ranking<'a> {
         }
         let mut whole = fields.clone();
         whole[field].1 = Syntax::Variable(name.to_string());
+        // That is the record taken whole only where the other fields hold one
+        // value each, and where none of them gathers.
+        let beside = (whole.iter().enumerate()).filter(|(at, _)| *at != field);
+        let beside: Vec<&(Syntax, Syntax)> = beside.map(|(_, entry)| entry).collect();
+        if beside.iter().any(|(_, held)| gathers(held)) {
+            return Ok(None);
+        }
+        if !fold::picks_whole(
+            &put(fact, &value, &Syntax::Map(whole.clone())),
+            name,
+            self.premises,
+        ) {
+            if relation.as_label().is_some_and(|name| name.contains('*')) {
+                return Ok(None);
+            }
+            let several = beside
+                .iter()
+                .flat_map(|(_, held)| fold::names(held))
+                .find(|held| {
+                    let two =
+                        [name, held].map(|name| (keyword(name), Syntax::Variable(name.into())));
+                    let two = put(fact, &value, &Syntax::Map(two.into()));
+                    !fold::picks_whole(&two, name, self.premises)
+                });
+            let Some(several) = several else {
+                return Ok(None);
+            };
+            let by = Syntax::Variable(name.to_string());
+            let pick = apply(word, vec![Syntax::Map(whole), keyword("by"), by]);
+            let gather = fields[field].1.to_string();
+            let refused = ShapeError::Unpicked(several, gather, pick.to_string());
+            return Err((at.clone(), refused.into()));
+        }
         let rank = self.rank(name, &cases);
         let takes = apply(word, vec![Syntax::Map(whole), keyword("by"), rank]);
         Ok(Some(put(fact, &value, &takes)))
@@ -717,6 +755,24 @@ fn within(one: &Syntax, word: &str, other: &Syntax, cases: &Cases) -> Option<Syn
     };
     let list = Syntax::Map(vec![(keyword("of"), Syntax::Tuple(kept))]);
     Some(apply_parts(list, MEMBER, of.clone()))
+}
+
+/// Whether `tree` gathers anywhere in it.
+fn gathers(tree: &Syntax) -> bool {
+    let words = ["count", "distinct", "max", "min", "list"];
+    if is_data(tree) {
+        return false;
+    }
+    match tree {
+        Syntax::Application(_, operand) => {
+            tree.applies().is_some_and(|word| words.contains(&word))
+                || rest_of(tree).is_some()
+                || operand.items.iter().any(gathers)
+        }
+        Syntax::Tuple(items) => items.iter().any(gathers),
+        Syntax::Map(entries) => entries.iter().any(|(_, held)| gathers(held)),
+        _ => false,
+    }
 }
 
 /// `fact` with `by` in the place of its value.

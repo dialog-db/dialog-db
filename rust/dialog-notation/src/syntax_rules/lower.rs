@@ -1204,11 +1204,13 @@ pub(super) fn template_retired(form: &Syntax) -> Option<Error> {
     in_templates(form, &phase::expand::word::deduce::in_template)
 }
 
-/// The refusal of a select of a fact with conditions after it that `form`, a
-/// rule about syntax, writes ([`phase::answer::headless`]): every use of the
-/// rule would be refused.
-pub(super) fn template_headless(form: &Syntax) -> Option<Error> {
-    in_templates(form, &phase::answer::headless)
+/// The refusal of a `(select …)` that `form`, a rule about syntax, writes for
+/// the form it is given: every use of the rule would be refused.
+pub(super) fn template_selects(form: &Syntax) -> Option<Error> {
+    in_templates(form, &|made: &Syntax| {
+        let operand = made.operand()?;
+        (made.applies() == Some(crate::rule::SELECT)).then(|| crate::rule::selected(operand))
+    })
 }
 
 /// The refusal of an `unless` of several facts that `form`, a rule about

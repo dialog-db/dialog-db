@@ -10,6 +10,9 @@ use anyhow::Result;
 use dialog_notation::live::Live;
 use std::collections::BTreeSet;
 
+#[path = "support/asking.rs"]
+mod asking;
+
 #[path = "support/session.rs"]
 #[allow(dead_code)]
 mod session;
@@ -103,7 +106,7 @@ async fn it_parts_the_rows_with_and_without_the_read() -> Result<()> {
             }
             notebook.submit(&writes).await?;
             // The rows of the premises beside the read, with no read.
-            let all = notebook.submit("(select (?x :o/all* ?v))").await?.0;
+            let all = notebook.submit("(?x :o/all* ?v)").await?.0;
             let all = rows(all.iter().map(|row| row.replace(".0)", ")")).collect());
             for (what, holds, fails, read_as) in [
                 ("derived", ":o/with*", ":o/without*", ":r/p"),
@@ -111,7 +114,7 @@ async fn it_parts_the_rows_with_and_without_the_read() -> Result<()> {
             ] {
                 let mut said = Vec::new();
                 for relation in [holds, fails] {
-                    let ask = format!("(select (?x {relation} ?v))");
+                    let ask = format!("(?x {relation} ?v)");
                     let answer = notebook.submit(&ask).await?.0.into_iter();
                     said.push(rows(
                         answer
@@ -130,7 +133,9 @@ async fn it_parts_the_rows_with_and_without_the_read() -> Result<()> {
                 }
                 // The same read in a select, of one value of `?v` at a time.
                 for (at, value) in VALUES.iter().enumerate() {
-                    let ask = format!("(select [?x] (c:1 :c/x* ?x) (c:{at} :c/v* ?v)");
+                    let ask = format!(
+                        "(query (deduce (my:row :my/row* [?x])) (c:1 :c/x* ?x) (c:{at} :c/v* ?v)"
+                    );
                     let mut counts = Vec::new();
                     for more in [
                         String::new(),
@@ -212,8 +217,9 @@ async fn it_parts_them_in_every_form_over_few_rows_and_many() -> Result<()> {
                     ] {
                         let mut notebook = Notebook::open().await?;
                         notebook.submit(&format!("{KEPT} {rule}")).await?;
-                        let live =
-                            format!("(select [?x] (c:1 :c/x* ?x) (c:1 :c/label* ?v) {form})");
+                        let live = format!(
+                            "(query (deduce (my:row :my/row* [?x])) (c:1 :c/x* ?x) (c:1 :c/label* ?v) {form})"
+                        );
                         let query = notebook.select(&live)?;
                         let mut standing = Live::new(notebook.branch.clone()).standing(&query)?;
                         standing.poll(&notebook.operator).await?;
@@ -241,7 +247,7 @@ async fn it_parts_them_in_every_form_over_few_rows_and_many() -> Result<()> {
                             continue;
                         }
                         notebook.submit("(:g/poke! {:node x:0})").await?;
-                        let held = notebook.submit("(select (?x :o/v* ?v))").await?.0;
+                        let held = notebook.submit("(?x :o/v* ?v)").await?.0;
                         said.push((what.into(), held.len()));
                     }
                     // `x` and `y` hold the text of the label, and `z` does not.
@@ -269,8 +275,8 @@ async fn it_parts_them_in_every_form_over_few_rows_and_many() -> Result<()> {
 /// So does a read that takes a list or a record apart, over fifteen rows, each
 /// asked by itself, and over sixteen and more, asked at once, on a replica that
 /// holds every block and on one that holds none, also where the newer value is
-/// a list or a record of the same shape. A rule holds no such premise
-/// under `unless`, so it is asked in a select, and live.
+/// a list or a record of the same shape. A query takes none apart under
+/// `unless`, as a rule does not, so a rule does and the `unless` reads that.
 #[dialog_common::test]
 async fn it_parts_the_rows_of_a_list_and_a_record_over_few_rows_and_many() -> Result<()> {
     let mut wrong = Vec::new();
@@ -288,6 +294,7 @@ async fn it_parts_the_rows_of_a_list_and_a_record_over_few_rows_and_many() -> Re
             let mut author = Notebook::on(origin.writer.clone(), origin.branch.clone())?;
             author.submit(KEPT).await?;
             let mut asked = Vec::new();
+            let mut defined = KEPT.to_string();
             for relation in [":k/p", ":k/d"] {
                 let form = format!("(?x {relation} {pattern})");
                 // A list or a record written over another replaces it, so the
@@ -296,11 +303,16 @@ async fn it_parts_the_rows_of_a_list_and_a_record_over_few_rows_and_many() -> Re
                     true => 0,
                     false => count,
                 };
-                for (form, whole) in [
-                    (form.clone(), holds),
-                    (format!("(unless {form})"), count - holds),
-                ] {
-                    let ask = format!("(select [?x] (c:1 :c/x* ?x) (c:1 :c/label* ?v) {form})");
+                // A rule reads a value of any type where it says none, and the
+                // label beside the read in the query is a text.
+                let typed = form.replace("?v", "(text ?v)");
+                let (rule, unless) = asking::unless(&typed, &["?x", "?v"]);
+                author.submit(&rule).await?;
+                defined += &rule;
+                for (form, whole) in [(form, holds), (unless, count - holds)] {
+                    let ask = format!(
+                        "(query (deduce (my:row :my/row* [?x])) (c:1 :c/x* ?x) (c:1 :c/label* ?v) {form})"
+                    );
                     let query = author.select(&ask)?;
                     let standing = Live::new(author.branch.clone()).standing(&query)?;
                     asked.push((ask, whole, standing));
@@ -323,7 +335,7 @@ async fn it_parts_the_rows_of_a_list_and_a_record_over_few_rows_and_many() -> Re
                 let all = author.submit(&ask).await?.0.len();
                 let (reader, branch) = origin.replica().await?;
                 let mut reader = Notebook::on(reader, branch)?;
-                reader.reopen(&[KEPT])?;
+                reader.reopen(&[&defined])?;
                 let none = reader.submit(&ask).await?.0.len();
                 let read = reader.submit(&ask).await?.0.len();
                 if [live, all, none, read] != [whole; 4] {

@@ -102,14 +102,14 @@ async fn it_divides_as_floats_whatever_the_operands() -> Result<()> {
         for (rule, read) in [
             (
                 format!("(rule (deduce (?p :dst/f ?r)) {premises})"),
-                "(select (?p :dst/f ?v))",
+                "(?p :dst/f ?v)",
             ),
             (
                 format!(
                     "(induce {{:when   #{{{premises}}}
                                   :assert #{{(?p :dst/any ?r)}}}})"
                 ),
-                "(select (?p :dst/any ?v))",
+                "(?p :dst/any ?v)",
             ),
         ] {
             let mut notebook = notebook(&[&rule, data]).await?;
@@ -132,14 +132,14 @@ async fn it_refuses_a_quotient_into_a_natural_or_an_integer_field() -> Result<()
         (
             "(rule (deduce (?p :dst/n ?r)) (?p :src/n ?x) ([?x 2] math-quotient ?r))",
             "natural",
-            "(select (?p :dst/n ?v))",
+            "(?p :dst/n ?v)",
         ),
         (
             "(induce {:when   #{(?p :src/i ?x)
                                 ([?x 2] math-quotient ?r)}
                       :assert #{(?p :dst/i ?r)}})",
             "integer",
-            "(select (?p :dst/i ?v))",
+            "(?p :dst/i ?v)",
         ),
     ] {
         let refused = refusals(rule);
@@ -176,7 +176,7 @@ async fn it_divides_whole_numbers_by_the_floor_of_the_quotient() -> Result<()> {
     assert!(refusals(rule).is_empty(), "{:?}", refusals(rule));
     for (value, floor) in [(7, 3), (-7, -4)] {
         let mut notebook = notebook(&[rule, &format!("(assert (e:1 :src/i {value}))")]).await?;
-        let (rows, _) = notebook.submit("(select (?p :dst/i ?v))").await?;
+        let (rows, _) = notebook.submit("(?p :dst/i ?v)").await?;
         assert_eq!(rows, [format!("(e:1 :dst/i {floor})")], "{value}");
     }
     Ok(())
@@ -193,7 +193,7 @@ async fn it_keeps_a_quotient_concluded_into_a_float_field() -> Result<()> {
         "(assert (e:1 :src/n 1))",
     ])
     .await?;
-    for read in ["(select (?p :dst/f2 ?v))", "(select (?p :wide/f ?v))"] {
+    for read in ["(?p :dst/f2 ?v)", "(?p :wide/f ?v)"] {
         let (rows, _) = notebook.submit(read).await?;
         assert!(
             matches!(rows.as_slice(), [row] if row.ends_with(" 0.3333333333333333)")),
@@ -201,9 +201,7 @@ async fn it_keeps_a_quotient_concluded_into_a_float_field() -> Result<()> {
         );
     }
     for (number, found) in [("0.3333333333333333", 1), ("0.33333333333333337", 0)] {
-        let (rows, _) = notebook
-            .submit(&format!("(select (?p :dst/f2 {number}))"))
-            .await?;
+        let (rows, _) = notebook.submit(&format!("(?p :dst/f2 {number})")).await?;
         assert_eq!(rows.len(), found, "{number}: {rows:?}");
     }
     Ok(())
@@ -225,7 +223,7 @@ async fn it_answers_nothing_of_a_division_by_an_integer_zero() -> Result<()> {
         let two =
             format!("(assert (e:2 :src/n 3)) (assert (e:2 :src/e d:2)) (assert (d:2 :src/{by} 2))");
         let mut notebook = notebook(&[&rule, &zero, &two]).await?;
-        let (rows, _) = notebook.submit("(select (?p :dst/any ?v))").await?;
+        let (rows, _) = notebook.submit("(?p :dst/any ?v)").await?;
         assert_eq!(rows, ["(e:2 :dst/any 1.5)"], "{by}");
     }
     Ok(())
@@ -284,7 +282,7 @@ async fn it_refuses_a_quotient_of_a_layer_or_of_what_is_no_number() -> Result<()
             ),
             "{rule}: {submitted:?}"
         );
-        for read in ["(select (?p :dst/fs* ?v))", "(select (?p :dst/f ?v))"] {
+        for read in ["(?p :dst/fs* ?v)", "(?p :dst/f ?v)"] {
             let (rows, _) = notebook.submit(read).await?;
             assert!(rows.is_empty(), "{rule} wrote {rows:?}");
         }
@@ -332,7 +330,7 @@ async fn it_divides_a_whole_number_no_float_holds_as_the_nearest() -> Result<()>
             ] {
                 let fact = format!("(assert (e:1 {field} {number}))");
                 let mut notebook = notebook(&[&rule, &fact]).await?;
-                let (rows, _) = notebook.submit("(select (?p :dst/f ?v))").await?;
+                let (rows, _) = notebook.submit("(?p :dst/f ?v)").await?;
                 let answered: Vec<f64> = rows
                     .iter()
                     .filter_map(|row| {
@@ -387,12 +385,12 @@ async fn it_keeps_under_unless_what_a_quotient_does_not_hold_of() -> Result<()> 
             let mut rows = Vec::new();
             for rule in [&found, &kept] {
                 let mut notebook = notebook(&[rule, &facts]).await?;
-                rows.extend(notebook.submit("(select (?p :dst/any ?v))").await?.0);
+                rows.extend(notebook.submit("(?p :dst/any ?v)").await?.0);
             }
             rows.sort();
             let every = {
                 let mut notebook = notebook(&[&facts]).await?;
-                let read = format!("(select (?p {field} ?v))");
+                let read = format!("(?p {field} ?v)");
                 let mut every = notebook.submit(&read).await?.0;
                 for row in &mut every {
                     *row = row.replace(field, ":dst/any");
@@ -441,7 +439,7 @@ async fn it_joins_the_operand_of_a_quotient_as_the_number_it_is() -> Result<()> 
             let premises = premises.join(" ");
             let rule = format!("(deduce {{:when #{{{premises}}} :assert #{{(?p :dst/f ?r)}}}})");
             let mut notebook = notebook(&[&rule, facts]).await?;
-            let (mut rows, _) = notebook.submit("(select (?p :dst/f ?v))").await?;
+            let (mut rows, _) = notebook.submit("(?p :dst/f ?v)").await?;
             rows.sort();
             let found: Vec<&str> = rows
                 .iter()

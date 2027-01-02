@@ -140,7 +140,7 @@ async fn it_narrows_a_read_of_any_to_the_field_it_is_sent_into() -> Result<()> {
             said.iter().all(|said| said.refusal.is_none()),
             "{received}: {said:?}"
         );
-        let (rows, _) = notebook.submit("(select (?p :app/page ?h))").await?;
+        let (rows, _) = notebook.submit("(?p :app/page ?h)").await?;
         let subjects: Vec<&str> = ["x:1", "x:2", "x:3", "x:4", "x:5", "x:6"]
             .into_iter()
             .filter(|subject| {
@@ -152,7 +152,7 @@ async fn it_narrows_a_read_of_any_to_the_field_it_is_sent_into() -> Result<()> {
         for (subject, expected) in drawn.iter().zip(&posted) {
             let mut page = notebook
                 .page(
-                    &format!("(select ({subject} :app/page {{:html ?h}}))"),
+                    &format!("({subject} :app/page {{:html ?h}})"),
                     dialog_html::StringHost::default(),
                 )
                 .await?;
@@ -169,7 +169,7 @@ async fn it_narrows_a_read_of_any_to_the_field_it_is_sent_into() -> Result<()> {
             let (_, said) = notebook.submit(&sent).await?;
             assert!(said.is_empty(), "{sent}: {said:?}");
         }
-        let (mut stored, _) = notebook.submit("(select (?i :seen/v ?v))").await?;
+        let (mut stored, _) = notebook.submit("(?i :seen/v ?v)").await?;
         stored.sort();
         let mut values: Vec<String> = posted
             .iter()
@@ -203,23 +203,23 @@ async fn it_narrows_a_read_of_any_to_the_head_it_concludes() -> Result<()> {
         (
             "(induce {:when   #{(?p :got/v ?v) (unless (?p :board/txt _))}
                       :assert #{(?p :board/txt ?v)}})",
-            "(select (?p :board/txt ?v))",
+            "(?p :board/txt ?v)",
             vec![r#"(x:1 :board/txt "hello")"#],
         ),
         (
             "(rule (deduce (?p :board/ded ?v)) (?p :got/v ?v))",
-            "(select (?p :board/ded ?v))",
+            "(?p :board/ded ?v)",
             vec![r#"(x:1 :board/ded "hello")"#],
         ),
         (
             "(rule (deduce (?p :board/num ?v)) (?p :got/v ?v))",
-            "(select (?p :board/num ?v))",
+            "(?p :board/num ?v)",
             vec!["(x:2 :board/num 5)", "(x:4 :board/num 2)"],
         ),
         (
             "(induce {:when   #{(?p :got/v ?v) (unless (?p :board/flt _))}
                       :assert #{(?p :board/flt ?v)}})",
-            "(select (?p :board/flt ?v))",
+            "(?p :board/flt ?v)",
             vec![
                 "(x:2 :board/flt 5.0)",
                 "(x:3 :board/flt -3.0)",
@@ -305,7 +305,7 @@ async fn it_narrows_a_read_of_any_through_every_renaming() -> Result<()> {
     for (rule, read, expected) in [
         (
             "(rule (deduce (?p :board/num ?w)) (?p :got/v ?v) (?w = ?v))",
-            "(select (?p :board/num ?v))",
+            "(?p :board/num ?v)",
             vec!["(x:2 :board/num 5)", "(x:4 :board/num 2)"],
         ),
         (
@@ -314,7 +314,7 @@ async fn it_narrows_a_read_of_any_through_every_renaming() -> Result<()> {
                                 (?w = ?u)
                                 (unless (?p :board/txt _))}
                       :assert #{(?p :board/txt ?w)}})",
-            "(select (?p :board/txt ?v))",
+            "(?p :board/txt ?v)",
             vec![r#"(x:1 :board/txt "hello")"#],
         ),
     ] {
@@ -337,7 +337,7 @@ async fn it_narrows_a_read_of_any_through_every_renaming() -> Result<()> {
     let mut notebook = held().await?;
     let (_, said) = notebook.submit(view).await?;
     assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
-    let (rows, _) = notebook.submit("(select (?p :app/page ?h))").await?;
+    let (rows, _) = notebook.submit("(?p :app/page ?h)").await?;
     assert!(
         matches!(rows.as_slice(), [row] if row.starts_with("(x:1 ")),
         "only the text is drawn: {rows:?}"
@@ -490,7 +490,7 @@ async fn it_narrows_what_a_pattern_takes_out_of_any() -> Result<()> {
             notebook
                 .submit("(assert (d:1 :do/copy! {:on x:1}))")
                 .await?;
-            let (mut rows, _) = notebook.submit(&format!("(select (x:1 {out} ?v))")).await?;
+            let (mut rows, _) = notebook.submit(&format!("(x:1 {out} ?v)")).await?;
             rows.sort();
             let expected: Vec<String> = expected
                 .iter()
@@ -565,7 +565,7 @@ async fn it_judges_a_fallback_only_where_the_source_is_missing() -> Result<()> {
                          (assert (d:3 :do/copy! {:on x:3})) (assert (d:4 :do/copy! {:on x:4}))",
                     )
                     .await?;
-                let (rows, _) = notebook.submit("(select (?x :out/t* ?v))").await?;
+                let (rows, _) = notebook.submit("(?x :out/t* ?v)").await?;
                 assert_eq!(
                     rows,
                     [
@@ -594,7 +594,7 @@ async fn it_judges_a_fallback_in_a_standing_read() -> Result<()> {
                  ({{:value ?u :default ?f}} coalesce ?a))"
             ))
             .await?;
-        let query = notebook.select("(select (?x :out/t* ?v))")?;
+        let query = notebook.select("(?x :out/t* ?v)")?;
         let _standing =
             dialog_notation::live::Live::new(notebook.branch.clone()).standing(&query)?;
         let mut live = notebook.branch.subscribe(query.select.clone());
@@ -636,8 +636,8 @@ async fn it_reads_a_number_a_fallback_gives_as_one_read_alone() -> Result<()> {
                             :assert #{{(?x :out/b* ?a)}}}})"#
             ))
             .await?;
-        let (alone, _) = notebook.submit("(select (?x :out/a* ?v))").await?;
-        let (given, _) = notebook.submit("(select (?x :out/b* ?v))").await?;
+        let (alone, _) = notebook.submit("(?x :out/a* ?v)").await?;
+        let (given, _) = notebook.submit("(?x :out/b* ?v)").await?;
         let given: Vec<String> = given
             .iter()
             .map(|row| row.replace("out/b", "out/a"))
@@ -710,7 +710,7 @@ async fn it_narrows_the_members_of_a_record_tied_by_an_equality() -> Result<()> 
                 wrong.push(format!("{rule}: {error:#}"));
                 continue;
             }
-            let (rows, _) = notebook.submit("(select (?x :out/t* ?v))").await?;
+            let (rows, _) = notebook.submit("(?x :out/t* ?v)").await?;
             let texts = !rows.is_empty() && rows.iter().all(|row| row.contains("{:v \""));
             if !texts || *first.get_or_insert_with(|| rows.clone()) != rows {
                 wrong.push(format!("{rule}: {rows:?}"));
@@ -929,7 +929,7 @@ async fn it_leaves_a_rule_stored_before_beside_the_one_written_again() -> Result
             notebook
                 .submit("(concept :out/every :the demo.out/t :as any)")
                 .await?;
-            let (mut rows, _) = notebook.submit("(select (x:1 :out/every* ?v))").await?;
+            let (mut rows, _) = notebook.submit("(x:1 :out/every* ?v)").await?;
             rows.sort();
             assert_eq!(rows, *expected, "{rule} {upgrade} {retract}");
         }

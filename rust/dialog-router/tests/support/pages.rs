@@ -46,7 +46,7 @@ pub async fn drawn(notebook: &mut Notebook, address: &str, tab: &str) -> Result<
 /// What the view `page` draws for `tab`.
 pub async fn draw(notebook: &Notebook, page: &str, tab: &str) -> Result<String> {
     let analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
-    let select = format!("(select ({tab} :{page} {{:html ?view}}))");
+    let select = format!("({tab} :{page} {{:html ?view}})");
     let checked = check_on(&analyzer, &notebook.branch, &select, &notebook.operator).await?;
     let refused = checked.refusals().next().map(|why| why.message.clone());
     assert_eq!(refused, None, "{select}");

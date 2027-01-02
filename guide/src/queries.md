@@ -11,7 +11,7 @@ The list is as the last chapter left it: oat milk and eggs from the market, both
 The smallest question is one fact with blanks:
 
 ```clj
-(select (?item :grocery/name ?name))
+(?item :grocery/name ?name)
 ```
 
 It matches every fact of the relation `demo.grocery/name` and fills `?item` and `?name` from each one, so it answers with four names.
@@ -19,24 +19,25 @@ It matches every fact of the relation `demo.grocery/name` and fills `?item` and 
 `_` is a blank with no name. In the place of the entity it means any, and the answer still shows which:
 
 ```clj
-(select (_ :grocery/tag* "baking"))
+(_ :grocery/tag* "baking")
 ```
 
 ```clj
 (item:2 :grocery/tag* "baking")
 ```
 
-A question of several patterns says first what one answer is, as a record or a list with the blanks in it. The patterns follow. This asks for what is bought at the bakery:
+A question of several patterns is a `query`. It says first the fact that an answer is, in `(deduce …)`, and the patterns follow. This asks for what is bought at the bakery:
 
 ```clj
-(select {:item ?item :name ?name}
+(query
+  (deduce (?item :my/at-bakery ?name))
   (?item :grocery/name ?name)
   (?item :grocery/shop shop:bakery))
 ```
 
 ```clj
-{:item item:3 :name "Bread"}
-{:item item:4 :name "Flour"}
+(item:3 :my/at-bakery "Bread")
+(item:4 :my/at-bakery "Flour")
 ```
 
 Both patterns say `?item`, so a name counts only where the same entity has the bakery as its shop. That is all a join is. Nothing declares that items belong to shops, and no key ties two tables together. Two patterns share a blank, and any two relations can be asked about together this way, whoever wrote them.
@@ -44,54 +45,62 @@ Both patterns say `?item`, so a name counts only where the same entity has the b
 A pattern can also follow a value. Where the value of one fact is an entity, the same blank can stand as the value in one pattern and as the entity in the next:
 
 ```clj
-(select [?name ?where]
+(query
+  (deduce (?item :my/bought {:name ?name :shop ?where}))
   (?item :grocery/name ?name :grocery/shop ?shop)
   (?shop :shop/name ?where))
 ```
 
 ```clj
-["Bread" "Bakery"]
-["Eggs" "Market"]
-["Flour" "Bakery"]
-["Oat milk, 1 L" "Market"]
+(item:1 :my/bought {:name "Oat milk, 1 L" :shop "Market"})
+(item:2 :my/bought {:name "Eggs" :shop "Market"})
+(item:3 :my/bought {:name "Bread" :shop "Bakery"})
+(item:4 :my/bought {:name "Flour" :shop "Bakery"})
 ```
 
 The first pattern names two relations of one entity, which is short for two patterns that share `?item`.
 
 ## What an answer is
 
-What stands first in a `select` is what stands in the `(deduce …)` of a [rule](./model.md#a-rule): it is filled in from the patterns, once for each way they hold. A `select` is a rule asked once and not kept, so it needs no concept and no name.
+A query is a [rule](./model.md#a-rule) that is asked once and not kept. Its `(deduce …)` means what it means in a rule: the fact is filled in from the patterns, once for each way they hold. A query worth keeping becomes a rule by writing `rule` in place of `query`, and giving what it deduces a concept.
 
-It may hold values written out, which is a way to tell the answers of several questions apart:
+Nothing of a query is stored. The relation it answers with, `:my/at-bakery`, is its own. It needs no concept, and no other question sees it. Where a query uses the name of a relation there is, its answer holds what the query deduces and none of the facts stored under that name.
+
+Every answer is a fact, so it is about an entity, and a plain name says one value of it, as everywhere. A star says every one. A shop sells several things:
 
 ```clj
-(select {:list :bakery :name ?name}
-  (?item :grocery/name ?name :grocery/shop shop:bakery))
+(query
+  (deduce (?shop :my/sells* ?name))
+  (?item :grocery/shop ?shop)
+  (?item :grocery/name ?name))
 ```
 
 ```clj
-{:list :bakery :name "Bread"}
-{:list :bakery :name "Flour"}
+(shop:bakery :my/sells* "Bread")
+(shop:bakery :my/sells* "Flour")
+(shop:market :my/sells* "Eggs")
+(shop:market :my/sells* "Oat milk, 1 L")
 ```
 
-Equal answers are one answer. `(select [?shop] (_ :grocery/shop ?shop))` gives each shop once, however many items it has.
+Without the star this query is refused, and the message says to write it. Equal answers are one answer: `(query (deduce (?shop :my/used true)) (_ :grocery/shop ?shop))` gives each shop once, however many items it has.
 
-And it may gather, as a rule does. `(count ?item)` is how many there are for each combination of the other blanks in the answer, here for each shop:
+A query gathers as a rule does. `(count ?item)` is how many there are for the entity in front, here for each shop:
 
 ```clj
-(select {:shop ?shop :name ?where :items (count ?item)}
-  (?shop :shop/name ?where)
+(query
+  (deduce (?shop :my/items (count ?item)))
+  (?shop :shop/name _)
   (?item :grocery/shop ?shop))
 ```
 
 ```clj
-{:shop shop:bakery :name "Bakery" :items 2}
-{:shop shop:market :name "Market" :items 2}
+(shop:bakery :my/items 2)
+(shop:market :my/items 2)
 ```
 
-The pattern `(?shop :shop/name ?where)` says which shops there are, whether or not they have items, so a shop with none would be there with `0`. Without such a pattern the question is refused, and the message shows one to add. [Definitions](./definitions.md#the-rule-and-the-view) has the whole rule, which is the same for a `deduce`.
+The pattern `(?shop :shop/name _)` says which shops there are, whether or not they have items, so a shop with none would be there with `0`. Without such a pattern the query is refused, and the message shows one to add. [Definitions](./definitions.md#the-rule-and-the-view) has the whole rule.
 
-`(distinct ?x)` gathers the set, and `(max ?x)` and `(min ?x)` give the greatest and the least. With no other blank in it, `(select {:items (count ?item)} (?item :grocery/name _))` counts them all.
+`(distinct ?x)` gathers the set, and `(max ?x)` and `(min ?x)` give the greatest and the least. A count of everything is about no item, so it names an entity of its own: `(query (deduce (list:all :my/items (count ?item))) (?item :grocery/name _))` counts them all.
 
 ## One value, or every one
 
@@ -102,7 +111,7 @@ A plain name asks for one value. If two are stored, because Alice and Bob each w
 A star asks for every value:
 
 ```clj
-(select (item:2 :grocery/tag* ?tag))
+(item:2 :grocery/tag* ?tag)
 ```
 
 ```clj
@@ -110,12 +119,13 @@ A star asks for every value:
 (item:2 :grocery/tag* "breakfast")
 ```
 
-`(select (item:2 :grocery/tag ?tag))`, without the star, gives one of the two, the last written.
+`(item:2 :grocery/tag ?tag)`, without the star, gives one of the two, the last written.
 
-Between one and all, a `select` can pick by rank. `(max ?x)` in what it answers takes the greatest of the values its conditions find and `(min ?x)` the least:
+Between one and all, a question can pick by rank. `(max ?x)` in what it concludes takes the greatest of the values its conditions find and `(min ?x)` the least:
 
 ```clj
-(select {:tag (max ?tag)}
+(query
+  (deduce (my:row :my/row* {:tag (max ?tag)}))
   (item:2 :grocery/tag* ?tag))
 ```
 
@@ -134,12 +144,14 @@ A value can be a set itself, and a pattern takes it apart by its members. `#{?a 
 ```clj
 (concept :grocery/pair :the demo.grocery/pair :as any)
 (assert (item:2 :grocery/pair #{"flour" "yeast"}))
-(select [?a ?b] (item:2 :grocery/pair #{?a ?b}))
+(query
+  (deduce (item:2 :grocery/either* [?a ?b]))
+  (item:2 :grocery/pair #{?a ?b}))
 ```
 
 ```clj
-["flour" "yeast"]
-["yeast" "flour"]
+(item:2 :grocery/either* ["flour" "yeast"])
+(item:2 :grocery/either* ["yeast" "flour"])
 ```
 
 A set has no order, so each of the two is `?a` once. With one written out, `#{"flour" ?b}`, there is one answer. `#{"flour" ... ?rest}` is met by a set of any size that has `"flour"` in it, and `?rest` is the set of the others.
@@ -151,7 +163,7 @@ A set has no order, so each of the two is `?a` once. With one written out, `#{"f
 A pattern asks for a fact, so an item without that fact is not in the answer. Bread and flour have no `:grocery/done`:
 
 ```clj
-(select (?item :grocery/name ?name :grocery/done ?done))
+(?item :grocery/name ?name :grocery/done ?done)
 ```
 
 ```clj
@@ -162,7 +174,7 @@ A pattern asks for a fact, so an item without that fact is not in the answer. Br
 Storage never records that a relation has no value (see [Facts](./facts.md#nothing-is-ever-null)). So a question says what it means about a value that may not be there. `(option ?done)` keeps the item either way, and the answer leaves the value out where there is none:
 
 ```clj
-(select (?item :grocery/name ?name :grocery/done (option ?done)))
+(?item :grocery/name ?name :grocery/done (option ?done))
 ```
 
 ```clj
@@ -175,14 +187,15 @@ Storage never records that a relation has no value (see [Facts](./facts.md#nothi
 `(unless …)` asks for the opposite, that nothing matches:
 
 ```clj
-(select {:item ?item :name ?name}
+(query
+  (deduce (?item :my/missing ?name))
   (?item :grocery/name ?name)
   (unless (?item :grocery/done true)))
 ```
 
 ```clj
-{:item item:3 :name "Bread"}
-{:item item:4 :name "Flour"}
+(item:3 :my/missing "Bread")
+(item:4 :my/missing "Flour")
 ```
 
 [Definitions](./definitions.md#what-may-be-missing) has the whole of it, with a concept that says a relation may be missing.
@@ -191,7 +204,7 @@ Storage never records that a relation has no value (see [Facts](./facts.md#nothi
 
 Before running a question, Dialog decides how to match its patterns. Each pattern has a cost, and the cost depends on which of its parts are already known. A pattern with only its relation known has to scan a whole run of AEV. A pattern whose entity is known is a short lookup in EAV. At each step, the planner picks the cheapest pattern it can run given the blanks filled so far. The order the patterns were written in plays no part.
 
-Which index a pattern reads follows directly from the [Keys](./keys.md) chapter: if the entity is known, EAV; if not, but the value is, VAE; otherwise AEV. For `(select (?item :grocery/name ?name :grocery/done ?done))`, both patterns know only their relation, so both are AEV scans. AEV sorts each relation's run by entity, so Dialog walks the two runs side by side and joins them on the entity, like a zipper. In the figure the oat milk holds two names, as it did after the merge in [Sync](./sync.md#when-both-change-the-same-thing):
+Which index a pattern reads follows directly from the [Keys](./keys.md) chapter: if the entity is known, EAV; if not, but the value is, VAE; otherwise AEV. For `(?item :grocery/name ?name :grocery/done ?done)`, both patterns know only their relation, so both are AEV scans. AEV sorts each relation's run by entity, so Dialog walks the two runs side by side and joins them on the entity, like a zipper. In the figure the oat milk holds two names, as it did after the merge in [Sync](./sync.md#when-both-change-the-same-thing):
 
 <figure class="dg">
 <svg class="dg" viewBox="0 0 640 244" width="640" height="244" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Two AEV scans sorted by entity, walked in step and joined on the entity">
@@ -249,7 +262,7 @@ When one pattern is much narrower than the other, as `(?item :grocery/shop shop:
 A rule derives facts from other facts. The data model has three, and a question reads what they deduce as if it were stored:
 
 ```clj
-(select (?item :grocery/left true))
+(?item :grocery/left true)
 ```
 
 ```clj
@@ -277,6 +290,8 @@ An `unless` takes one fact, and that fact may say several things of its entity. 
 - `(unless (?t :item/tag "breakfast")) (unless (?t :item/done true))` are two. An item that is *either* is left out.
 
 Two facts in one `unless` are refused, and the error shows both spellings to choose from.
+
+A query is the rule it would be, so an `unless` takes no record or list apart in either: `(unless (?x :shop/place {:city "Oslo"}))` is refused, and the error shows what to write, `(?place = {:city "Oslo"}) (unless (?x :shop/place ?place))`, or a rule to ask for it in.
 
 Absence is only well defined once everything that could be there has been derived. Usually that is easy: Dialog derives what a rule tests in full before running the rule. It stops being possible when rules form a loop through such a test, where a rule tests for the absence of something that depends on what the rule itself deduces. No single author has to write that loop. Alice and Bob can each write rules that are fine alone and close a loop when their replicas merge.
 

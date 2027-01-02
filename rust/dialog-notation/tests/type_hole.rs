@@ -177,7 +177,7 @@ async fn it_answers_every_spelling_of_a_hole_joined_with_float_alike() -> Result
                 continue;
             }
             answered(&mut notebook, &deduce).await?;
-            let mut concluded = answered(&mut notebook, "(select (?p :dst/any ?v))").await?;
+            let mut concluded = answered(&mut notebook, "(?p :dst/any ?v)").await?;
             concluded.sort();
             // Each value read through `float`, the same rows in every
             // spelling and order.
@@ -227,7 +227,7 @@ async fn it_subscribes_to_a_hole_joined_with_float() -> Result<()> {
             &format!("(rule (deduce (?p :app/page {{:html [:p ?v]}})) {body})"),
         )
         .await?;
-        let html = drawn(&mut notebook, "(select (?p :app/page {:html ?h}))").await?;
+        let html = drawn(&mut notebook, "(?p :app/page {:html ?h})").await?;
         assert!(
             html.matches("<p>").count() == 2 && html.contains("0.5") && html.contains("0.1"),
             "{body}: {html}"
@@ -244,9 +244,9 @@ async fn it_subscribes_to_a_hole_joined_with_float() -> Result<()> {
 async fn it_meets_a_number_written_out_as_a_stored_one() -> Result<()> {
     let mut notebook = floats().await?;
     for select in [
-        "(select {:p ?p :v ?v} (?p :a/f2 ?v) (?v = 0.1))",
-        "(select {:p ?p :v ?v} (?p :a/any ?v) (?p :a/f2 ?v) (?v = 0.1))",
-        "(select {:p ?p :v ?v} (?p :a/f2 ?v) (?p :a/any ?v) (?v = 0.1))",
+        "(query (deduce (my:row :my/row* {:p ?p :v ?v})) (?p :a/f2 ?v) (?v = 0.1))",
+        "(query (deduce (my:row :my/row* {:p ?p :v ?v})) (?p :a/any ?v) (?p :a/f2 ?v) (?v = 0.1))",
+        "(query (deduce (my:row :my/row* {:p ?p :v ?v})) (?p :a/f2 ?v) (?p :a/any ?v) (?v = 0.1))",
     ] {
         assert!(
             refusals(select).is_empty(),
@@ -269,7 +269,7 @@ async fn it_meets_a_number_written_out_as_a_stored_one() -> Result<()> {
             &format!("(rule (deduce (?p :dst/any ?v)) {body})"),
         )
         .await?;
-        let found = named(&answered(&mut notebook, "(select (?p :dst/any ?v))").await?);
+        let found = named(&answered(&mut notebook, "(?p :dst/any ?v)").await?);
         assert_eq!(found, set(&["x:2"]), "{body}");
     }
     for (name, concept) in [
@@ -286,8 +286,10 @@ async fn it_meets_a_number_written_out_as_a_stored_one() -> Result<()> {
     ] {
         answered(&mut notebook, concept).await?;
         for read in [
-            format!("(select [?p ?x] (?p {name} {{:x (float ?x)}}) (?x = 0.1))"),
-            format!("(select (?p {name} {{:x 0.1}}))"),
+            format!(
+                "(query (deduce (my:row :my/row* [?p ?x])) (?p {name} {{:x (float ?x)}}) (?x = 0.1))"
+            ),
+            format!("(?p {name} {{:x 0.1}})"),
         ] {
             let document = format!("{concept} {read}");
             assert!(
@@ -336,14 +338,14 @@ async fn it_computes_arithmetic_of_a_hole_beside_a_float() -> Result<()> {
     ] {
         let mut notebook =
             notebook_with(&format!("(rule (deduce (?p :dst/any ?r)) {order})")).await?;
-        let rows = answered(&mut notebook, "(select (?p :dst/any ?v))").await?;
+        let rows = answered(&mut notebook, "(?p :dst/any ?v)").await?;
         assert_eq!(rows, ["(x:1 :dst/any 1.5)"], "{order}: {rows:?}");
     }
     let mut notebook = notebook_with(
         "(rule (deduce (?p :dst/any ?r)) (?p :a/any ?x) (?p :a/f2 ?x) ([?x 1] math-sum ?r))",
     )
     .await?;
-    let rows = answered(&mut notebook, "(select (?p :dst/any ?v))").await?;
+    let rows = answered(&mut notebook, "(?p :dst/any ?v)").await?;
     assert_eq!(rows, ["(x:1 :dst/any 1.5)"], "{rows:?}");
     Ok(())
 }
@@ -431,7 +433,7 @@ async fn it_refuses_what_still_contradicts_at_the_check() -> Result<()> {
         submitted.map(|(rows, _)| rows)
     );
     assert!(
-        answered(&mut notebook, "(select (?p :dst/any ?v))")
+        answered(&mut notebook, "(?p :dst/any ?v)")
             .await?
             .is_empty()
     );
@@ -449,7 +451,7 @@ async fn it_reads_an_unnarrowed_hole_as_stored() -> Result<()> {
         ("xyz.a/any", "x:3", Value::Float(0.1)),
     ])
     .await?;
-    let mut rows = answered(&mut notebook, "(select (?p :a/any ?v))").await?;
+    let mut rows = answered(&mut notebook, "(?p :a/any ?v)").await?;
     rows.sort();
     assert_eq!(
         rows,
@@ -485,7 +487,7 @@ async fn it_reads_a_hole_beside_an_integer_as_the_number_stored() -> Result<()> 
             .submit(&format!("(rule (deduce ({head})) {body})"))
             .await?;
         assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
-        let rows = answered(&mut notebook, "(select (?p :h/v* ?q))").await?;
+        let rows = answered(&mut notebook, "(?p :h/v* ?q)").await?;
         assert_eq!(rows, ["(x:2 :h/v* y:1)"], "{body}");
     }
     Ok(())
@@ -574,10 +576,10 @@ async fn it_answers_a_peers_rule_of_a_narrowed_hole() -> Result<()> {
     }
     dialog_repository::arrive(&notebook.branch, &notebook.operator, changes).await?;
     notebook.branch.refresh(&notebook.operator).await?;
-    let rows = answered(&mut notebook, "(select (?p :dst/any ?v))").await?;
+    let rows = answered(&mut notebook, "(?p :dst/any ?v)").await?;
     assert_eq!(rows, ["(x:1 :dst/any 1.5)"], "{rows:?}");
     assert_eq!(
-        named(&answered(&mut notebook, "(select (?p :a/i ?x))").await?),
+        named(&answered(&mut notebook, "(?p :a/i ?x)").await?),
         set(&["x:9"])
     );
     let set_aside = quarantined(&notebook).await?;
@@ -628,7 +630,7 @@ async fn it_types_a_hole_tied_to_two_typed_reads_alike_in_every_order() -> Resul
             ])
             .await?;
             answered(&mut notebook, &rule).await?;
-            let rows = answered(&mut notebook, &format!("(select (?p {head} ?v))")).await?;
+            let rows = answered(&mut notebook, &format!("(?p {head} ?v)")).await?;
             if rows != [row] {
                 wrong.push(format!("{rule}: {rows:?}"));
             }
@@ -651,18 +653,18 @@ async fn it_refuses_a_number_tied_to_a_hole_it_cannot_read_through() -> Result<(
     let concept = "(concept :c/u :the demo.c/u :as {:x any}) (rule (deduce (?p :c/u {:x ?x})) (?p :a/any ?x))";
     let mut wrong = Vec::new();
     for document in [
-        format!("{concept} (select [?p ?v] (?p :c/u {{:x ?v}}) (?p :a/f2 ?v) (?v = 0.1))"),
-        format!("{concept} (select [?p ?v] (?p :a/f2 ?v) (?p :c/u {{:x ?v}}) (?v = 0.1))"),
+        format!("{concept} (query (deduce (my:row :my/row* [?p ?v])) (?p :c/u {{:x ?v}}) (?p :a/f2 ?v) (?v = 0.1))"),
+        format!("{concept} (query (deduce (my:row :my/row* [?p ?v])) (?p :a/f2 ?v) (?p :c/u {{:x ?v}}) (?v = 0.1))"),
         format!(
-            "{concept} (select [?p ?v] (?p :c/u {{:x ?v}}) (?p :a/f2 ?v) (?p :a/any ?v) (?v = 0.1))"
+            "{concept} (query (deduce (my:row :my/row* [?p ?v])) (?p :c/u {{:x ?v}}) (?p :a/f2 ?v) (?p :a/any ?v) (?v = 0.1))"
         ),
         format!(
-            "{concept} (select [?p ?v] (?p :c/u {{:x ?v}}) (?p :a/f2 ?w) (?p :a/any ?v) (?v = ?w) \
+            "{concept} (query (deduce (my:row :my/row* [?p ?v])) (?p :c/u {{:x ?v}}) (?p :a/f2 ?w) (?p :a/any ?v) (?v = ?w) \
              (?w = 0.1))"
         ),
-        "(select {:p ?p :v ?v} (?p :a/any ?v) (?p :a/f2 ?v) (?v = 0.1) (unless (?p :a/any ?v)))"
+        "(query (deduce (my:row :my/row* {:p ?p :v ?v})) (?p :a/any ?v) (?p :a/f2 ?v) (?v = 0.1) (unless (?p :a/any ?v)))"
             .to_string(),
-        "(select {:p ?p :v ?v} (?p :a/f2 ?v) (?p :a/any ?v) (?v = 0.1) (unless (?p :a/any ?v)))"
+        "(query (deduce (my:row :my/row* {:p ?p :v ?v})) (?p :a/f2 ?v) (?p :a/any ?v) (?v = 0.1) (unless (?p :a/any ?v)))"
             .to_string(),
         "(deduce {:when #{(?p :a/any ?v) (?p :a/f2 ?v) (?v = 0.1) \
          (unless (?p :a/any ?v))}
@@ -676,7 +678,7 @@ async fn it_refuses_a_number_tied_to_a_hole_it_cannot_read_through() -> Result<(
     }
     assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
     let mut notebook = floats().await?;
-    let select = "(select {:p ?p :v ?v} (?p :a/f2 ?v) (?v = 0.1) (unless (?p :a/any ?v)))";
+    let select = "(query (deduce (my:row :my/row* {:p ?p :v ?v})) (?p :a/f2 ?v) (?v = 0.1) (unless (?p :a/any ?v)))";
     assert!(refusals(select).is_empty(), "{:?}", refusals(select));
     answered(&mut notebook, select).await?;
     Ok(())
@@ -691,8 +693,8 @@ async fn it_refuses_a_number_tied_to_a_hole_it_cannot_read_through() -> Result<(
 #[dialog_common::test]
 fn it_refuses_a_hole_only_arithmetic_narrows() {
     for select in [
-        "(select {:p ?p :a ?a} (?p :a/f2 ?a) ([?a 1] math-sum ?w) (?q :a/any ?w))",
-        "(select {:p ?p :a ?a} (?p :a/f2 ?a) ([?a 1] math-sum ?w) (?q :a/any ?v) (?v = ?w))",
+        "(query (deduce (my:row :my/row* {:p ?p :a ?a})) (?p :a/f2 ?a) ([?a 1] math-sum ?w) (?q :a/any ?w))",
+        "(query (deduce (my:row :my/row* {:p ?p :a ?a})) (?p :a/f2 ?a) ([?a 1] math-sum ?w) (?q :a/any ?v) (?v = ?w))",
     ] {
         let refused = refusals(select);
         assert!(
@@ -708,7 +710,7 @@ fn it_refuses_a_hole_only_arithmetic_narrows() {
 #[dialog_common::test]
 async fn it_refuses_a_number_the_narrowed_type_does_not_hold() -> Result<()> {
     for document in [
-        "(select {:p ?p :v ?v} (?p :a/any ?v) (?p :a/i ?v) (?v = 0.1))",
+        "(query (deduce (my:row :my/row* {:p ?p :v ?v})) (?p :a/any ?v) (?p :a/i ?v) (?v = 0.1))",
         "(deduce {:when #{(?p :a/any ?v) (?p :a/i ?v) (?v = 0.1)} :assert #{(?p :dst/any ?v)}})",
         "(deduce {:when #{(?p :a/i ?v) (?p :a/any ?w) (?w = ?v) (?w = 0.1)} :assert #{(?p :dst/any ?v)}})",
     ] {
@@ -734,13 +736,9 @@ async fn it_refuses_a_number_the_narrowed_type_does_not_hold() -> Result<()> {
         ),
         "{submitted:?}"
     );
+    assert!(answered(&mut notebook, "(x:9 :a/i ?v)").await?.is_empty());
     assert!(
-        answered(&mut notebook, "(select (x:9 :a/i ?v))")
-            .await?
-            .is_empty()
-    );
-    assert!(
-        answered(&mut notebook, "(select (?p :dst/any ?v))")
+        answered(&mut notebook, "(?p :dst/any ?v)")
             .await?
             .is_empty()
     );
@@ -779,7 +777,7 @@ async fn it_answers_a_peers_rule_of_a_hole_tied_to_a_number() -> Result<()> {
     }
     dialog_repository::arrive(&notebook.branch, &notebook.operator, changes).await?;
     notebook.branch.refresh(&notebook.operator).await?;
-    let rows = answered(&mut notebook, "(select (?p :dst/any ?v))").await?;
+    let rows = answered(&mut notebook, "(?p :dst/any ?v)").await?;
     assert_eq!(named(&rows), set(&["x:2"]), "{rows:?}");
     assert!(!quarantined(&notebook).await?.contains(&stored.this()));
     Ok(())
@@ -863,7 +861,7 @@ async fn it_meets_a_tied_number_through_a_float_hole_in_every_form() -> Result<(
                 continue;
             }
             answered(&mut notebook, &document).await?;
-            let rows = answered(&mut notebook, "(select (?p :dst/any ?v))").await?;
+            let rows = answered(&mut notebook, "(?p :dst/any ?v)").await?;
             if named(&rows) != set(&["x:1", "x:2"]) {
                 wrong.push(format!("{document}: {rows:?}"));
             }
@@ -873,7 +871,7 @@ async fn it_meets_a_tied_number_through_a_float_hole_in_every_form() -> Result<(
             "(concept :app-c/z :the app.c/z :as {{:x any}}) (rule (deduce (?p :app-c/z {{:x ?x}})) {body})"
         );
         answered(&mut notebook, &concept).await?;
-        let rows = answered(&mut notebook, "(select (?p :app-c/z ?v))").await?;
+        let rows = answered(&mut notebook, "(?p :app-c/z ?v)").await?;
         if named(&rows) != set(&["x:1", "x:2"]) {
             wrong.push(format!("{concept}: {rows:?}"));
         }
@@ -889,7 +887,7 @@ async fn it_meets_a_tied_number_through_a_float_hole_in_every_form() -> Result<(
 #[dialog_common::test]
 fn it_keeps_a_hole_behind_a_concepts_field_unnarrowed() {
     let sum = "(concept :c/u :the demo.c/u :as {:x any}) (rule (deduce (?p :c/u {:x ?x})) (?p :a/any ?x)) \
-               (select {:p ?p :v ?v} (?p :c/u {:x ?v}) (?p :a/i ?v) ([?v 1] math-sum ?r))";
+               (query (deduce (my:row :my/row* {:p ?p :v ?v})) (?p :c/u {:x ?v}) (?p :a/i ?v) ([?v 1] math-sum ?r))";
     let refused = refusals(sum);
     assert!(
         matches!(refused.as_slice(), [Error::Unsupported(_)]),
@@ -899,7 +897,7 @@ fn it_keeps_a_hole_behind_a_concepts_field_unnarrowed() {
         let document = format!(
             "(concept :c/k :the demo.c/k :as {{:x any}})
              (rule (deduce (?p :c/k {{:x ?x}})) (?p :a/any ?x) (?p :{relation} ?x))
-             (select (?p :c/k {{:x {number}}}))"
+             (?p :c/k {{:x {number}}})"
         );
         let refused = refusals(&document);
         assert!(refused.is_empty(), "{document}: {refused:?}");
@@ -968,13 +966,13 @@ async fn it_meets_a_tied_number_through_a_float_hole_over_mixed_stored_numbers()
                          (rule (deduce (?p :c/z {{:x ?v}})) {body})"
                         );
                         answered(&mut notebook, &concept).await?;
-                        answered(&mut notebook, "(select (?p :c/z ?v))").await?
+                        answered(&mut notebook, "(?p :c/z ?v)").await?
                     }
                     _ => {
                         let rule =
                             format!("(deduce {{:when #{{{body}}} :assert #{{(?p :dst/any ?v)}}}})");
                         answered(&mut notebook, &rule).await?;
-                        answered(&mut notebook, "(select (?p :dst/any ?v))").await?
+                        answered(&mut notebook, "(?p :dst/any ?v)").await?
                     }
                 };
                 if named(&rows) != set(held) {

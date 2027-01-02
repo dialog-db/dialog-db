@@ -72,7 +72,7 @@ A pull brings the repository's facts. The groceries are facts, so they arrive. S
 Her laptop was never given the concepts, the rules or the views as text. Each week's list starts over, and this week's has two things on it, both from the bakery. It asks for the lines, and gets them:
 
 ```clj
-(select (?item :grocery/item ?line))
+(?item :grocery/item ?line)
 ```
 
 ```clj

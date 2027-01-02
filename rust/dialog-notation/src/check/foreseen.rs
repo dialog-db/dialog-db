@@ -63,7 +63,7 @@ impl Read {
 
 /// Whether a part of `tree` gathers many rows into one value.
 fn gathers(tree: &Syntax) -> bool {
-    if gathers_by(tree).is_some() || crate::view::shape::is_repeat(tree) {
+    if gathers_by(tree) || crate::view::shape::is_repeat(tree) {
         return true;
     }
     match tree {
@@ -267,12 +267,17 @@ impl Foreseen {
         }
     }
 
-    /// Whether the select `tree` is of a view and asks for no markup, where a
-    /// rule that is no view answers too: it is read, not drawn.
+    /// Whether the select `tree` is read, not drawn: what a query concludes,
+    /// and a view that it asks for no markup, where a rule that is no view
+    /// answers too.
     pub fn is_read(&self, tree: &Syntax, analyzer: &Analyzer) -> bool {
         let Some(read) = selected(tree) else {
             return false;
         };
+        // What a query concludes is laid over its read alone.
+        if crate::phase::fold::is_queried(&read.relation) {
+            return true;
+        }
         let view = analyzer.shapes().get(&read.relation);
         if !view.is_some_and(Shaped::is_view) || says_html(read.term) {
             return false;
@@ -364,8 +369,8 @@ mod tests {
         (rule (deduce (?c :card/value {:title ?ct :lists [... (distinct ?l)]}))
           (?c :card/title ?ct) (?c :card/list* ?l))
         (rule (deduce (?b :board/loud ?bn)) (?b :board/name ?bn))
-        (select (?b :board/name ?n))
-        (select (?b :board/loud ?n))
+        (?b :board/name ?n)
+        (?b :board/loud ?n)
     "#;
 
     /// What `steps` install and keep, a shape as the rules it is stored as.

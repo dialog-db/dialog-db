@@ -34,21 +34,21 @@ fn readers(pick: &str) -> [(String, &'static str); 3] {
     [
         (
             format!("(rule (deduce (?x :o/m* ?v)) (?x :k/r* ?each) (?v = ({pick} ?each)))"),
-            "(select (?x :o/m* ?v))",
+            "(?x :o/m* ?v)",
         ),
         (
             format!(
                 "(concept :o/c :the mx.o/c :as {{:at integer}})
                      (rule (deduce (?x :o/c {{:at ?v}})) (?x :k/r* ?each) (?v = ({pick} ?each)))"
             ),
-            "(select (?x :o/c {:at ?v}))",
+            "(?x :o/c {:at ?v})",
         ),
         (
             format!(
                 "(concept :o/c :the mx.o/c :as {{:at any}})
                      (rule (deduce (?x :o/c {{:at ({pick} ?v)}})) (?x :k/r* ?v))"
             ),
-            "(select (?x :o/c {:at ?v}))",
+            "(?x :o/c {:at ?v})",
         ),
     ]
 }
@@ -131,7 +131,7 @@ async fn it_ranks_the_values_of_the_layers_a_read_names() -> Result<()> {
                         }
                     }
                     assert_eq!(
-                        notebook.submit("(select (?x :o/m* ?v))").await?.0,
+                        notebook.submit("(?x :o/m* ?v)").await?.0,
                         answer("", expected),
                         "{pick}{layer}: {branch:?} in the branch, {session:?} in the session, \
                          rule {rule:?}"
@@ -170,7 +170,7 @@ async fn it_ranks_the_values_of_a_merge() -> Result<()> {
             .await?;
         main.branch.refresh(&main.operator).await?;
         assert_eq!(
-            main.submit("(select (?x :o/m* ?v))").await?.0,
+            main.submit("(?x :o/m* ?v)").await?.0,
             answer("", 5),
             "{ours:?} here, {theirs:?} there"
         );
@@ -189,7 +189,7 @@ async fn follows<E: Writer>(mut notebook: Notebook<E>) -> Result<()> {
     notebook.submit(&program).await?;
     let mut reader = Notebook::open().await?;
     reader.submit(&program).await?;
-    let selects = ["(select (?x :o/m* ?v))", "(select (?x :o/none ?y))"];
+    let selects = ["(?x :o/m* ?v)", "(?x :o/none ?y)"];
     let mut live = Vec::new();
     for select in selects {
         let query = reader.select(select)?;

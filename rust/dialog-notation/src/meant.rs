@@ -19,7 +19,7 @@ use crate::phase::{
 };
 
 use crate::primitive::QUASIQUOTE;
-use crate::syntax::FORMS;
+use crate::syntax::{FORMS, WHILE};
 use crate::written::Segment;
 use crate::{Diagnostic, Error, Syntax};
 
@@ -44,9 +44,9 @@ const WORDS: [&str; 8] = [
     "assert",
     "concept",
     "deduce",
+    "query",
     "retract",
     "rule",
-    "select",
     "uninstall",
     "unless",
 ];
@@ -61,8 +61,7 @@ fn advise_word<'a>(said: &mut Diagnostic, words: impl Iterator<Item = &'a str>) 
     let Some(word) = undefined(said) else {
         return;
     };
-    let near = words.filter_map(|other| Some((slipped(word, other)?, other)));
-    if let Some(near) = nearest(near) {
+    if let Some(near) = near(word, words) {
         said.message = format!("nothing defines `{word}`: did you mean `{near}`?");
     }
 }
@@ -89,6 +88,101 @@ pub(crate) fn advise_rules(said: &mut Diagnostic, rules: &crate::syntax_rules::R
             None => refusal.to_string(),
         };
     }
+}
+
+/// The one of `words` that `word`, which is none of them, may be a slip for.
+pub(crate) fn near<'a>(word: &str, words: impl Iterator<Item = &'a str>) -> Option<&'a str> {
+    nearest(words.filter_map(|other| Some((slipped(word, other)?, other))))
+}
+
+/// The type `word`, which names none, may be meant as: nearly spelled so, or
+/// by the word other languages have for it.
+pub(crate) fn near_type(word: &str) -> Option<&'static str> {
+    match word {
+        "string" | "str" | "char" => Some("text"),
+        "int" | "number" | "long" => Some("integer"),
+        "uint" | "nat" => Some("natural"),
+        "double" | "real" | "decimal" => Some("float"),
+        "bool" => Some("boolean"),
+        "ref" | "id" | "uuid" => Some("entity"),
+        _ => near(
+            word,
+            (crate::primitive::TYPES.into_iter()).chain(["any", "keyword"]),
+        ),
+    }
+}
+
+/// What to write in place of `form`, which begins with a word of another
+/// language or of an older release.
+fn instead(form: &Syntax) -> Option<String> {
+    let word = form.applies()?;
+    let items = form.operand().map_or(&[][..], |operand| &operand.items);
+    let declares = |part: &Syntax| matches!(part.as_label(), Some("the" | "as"));
+    Some(match (word, items) {
+        ("claim" | "relation" | "attribute", _) => "a relation is declared by `concept`".into(),
+        _ if word.starts_with("def") || items.iter().any(declares) => {
+            "a relation is declared by `concept`".into()
+        }
+        ("effect", _) => "a rule that writes holds its conditions and then what it writes, \
+                          `(rule (_ :todo/finish! {:todo ?t}) (assert (?t :todo/done true)))`"
+            .into(),
+        ("view", _) => "a view is written with `view/html`".into(),
+        ("not", _) => "what must not hold stands in `unless`".into(),
+        ("and", _) => "conditions stand one after another, with no word around them".into(),
+        ("or", _) => "write a rule for each case, all with one conclusion, and read that".into(),
+        ("<" | "<=" | ">" | ">=" | "=", [left, right]) => {
+            format!("it stands between what it compares, `({left} {word} {right})`")
+        }
+        (word, [relation, ..])
+            if !word.contains('/')
+                && relation.as_label().is_some_and(|name| name.contains('/')) =>
+        {
+            format!("a fact begins with its entity, `person:{word}`, or with a variable, `?{word}`")
+        }
+        _ => return None,
+    })
+}
+
+/// What to say of `form`, a condition that is none there is, where its word
+/// shows what is meant.
+pub(crate) fn condition(form: &Syntax) -> Option<String> {
+    let word = form.applies().filter(|word| !FORMS.contains(word))?;
+    if let Some(instead) = instead(form) {
+        return Some(format!("nothing defines `{word}`: {instead}"));
+    }
+    let near = near(word, WORDS.into_iter())?;
+    Some(format!("nothing defines `{word}`: did you mean `{near}`?"))
+}
+
+/// What in `form`, which nothing takes, is a name written without its colon
+/// where a fact has its relation, or a plain word where it has its entity.
+fn misnamed(form: &Syntax) -> Option<String> {
+    form.operand()?.items.iter().find_map(|part| {
+        let Syntax::Application(subject, operand) = part else {
+            return None;
+        };
+        match (&**subject, operand.items.first()?) {
+            (_, Syntax::Reference(name))
+                if name.contains('/')
+                    && !name.starts_with("dialog/")
+                    && operand.items.len() > 1 =>
+            {
+                Some(format!(
+                    "`{name}` is no relation: one is written with a colon, `:{name}`"
+                ))
+            }
+            (Syntax::Reference(word), relation)
+                if !word.contains('/')
+                    && relation.as_label().is_some_and(|name| name.contains('/')) =>
+            {
+                Some(format!(
+                    "`{word}` is no entity: one is written `person:{word}`, or as a variable, \
+                     `?{word}`"
+                ))
+            }
+            _ => None,
+        }
+    })
 }
 
 /// The word `said` refuses a form for, where nothing defines it.
@@ -131,16 +225,38 @@ pub(crate) fn advise(
 ) {
     let mut patterns = None;
     for said in said.iter_mut() {
-        if let Some(word) = undefined(said)
-            && !FORMS.contains(&word)
-            && !(words.builtins().chain(WORDS).chain(GATHERS)).any(|known| known == word)
-            && !patterns
-                .get_or_insert_with(|| quoted_words(trees))
-                .contains(word)
-        {
-            said.message = format!("nothing defines `{word}`");
-            advise_word(said, WORDS.into_iter().chain(words.builtins()));
-            said.path.push(Segment::Operator);
+        if !matches!(said.refusal, Some(Error::Unknown(_))) {
+            continue;
+        }
+        let Some(form) = &said.form else {
+            continue;
+        };
+        match form.applies() {
+            Some(word)
+                if FORMS.contains(&word)
+                    || word == WHILE
+                    || (words.builtins().chain(WORDS).chain(GATHERS))
+                        .any(|known| known == word)
+                    || patterns
+                        .get_or_insert_with(|| quoted_words(trees))
+                        .contains(word) =>
+            {
+                if let Some(message) = misnamed(form) {
+                    said.message = message;
+                }
+            }
+            Some(word) => {
+                said.message = match instead(form) {
+                    Some(instead) => format!("nothing defines `{word}`: {instead}"),
+                    None => format!("nothing defines `{word}`"),
+                };
+                advise_word(said, WORDS.into_iter().chain(words.builtins()));
+                said.path.push(Segment::Operator);
+            }
+            None if matches!(form, Syntax::Reference(word) if word == "//") => {
+                said.message = "nothing says what `//` is: a comment begins with `;`".into();
+            }
+            None => {}
         }
     }
     let undeclared = |said: &&mut Diagnostic| {

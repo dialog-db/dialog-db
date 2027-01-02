@@ -83,8 +83,8 @@ async fn it_refuses_a_value_of_several_parts_where_one_stands() -> Result<()> {
         }
     }
     for select in [
-        "(select (?e :c/go ?x))",
-        "(select (_ claim-one {:the :xyz.c/v :of ?e :is ?x}))",
+        "(?e :c/go ?x)",
+        "(_ claim-one {:the :xyz.c/v :of ?e :is ?x})",
     ] {
         assert_eq!(notebook.submit(select).await?.0, Vec::<String>::new());
     }
@@ -114,7 +114,7 @@ fn it_refuses_one_in_a_member_and_under_several_claims() -> Result<()> {
             );
         }
     }
-    let found = refusals(&format!("{} (select (?e :c/v [?a ?b]))", claims("natural")))?;
+    let found = refusals(&format!("{} (?e :c/v [?a ?b])", claims("natural")))?;
     assert!(matches!(found.as_slice(), [Error::Refused(_)]), "{found:?}");
     Ok(())
 }
@@ -129,7 +129,7 @@ async fn it_takes_one_by_a_claim_of_any() -> Result<()> {
         notebook
             .submit(&format!("{claims} (assert (c:1 :c/v {value}))"))
             .await?;
-        let raw = "(select (_ claim-one {:the :xyz.c/v :of ?e :is ?x}))";
+        let raw = "(_ claim-one {:the :xyz.c/v :of ?e :is ?x})";
         assert_eq!(notebook.submit(raw).await?.0.len(), 1, "{value}");
     }
     Ok(())
@@ -152,9 +152,9 @@ async fn it_passes_over_one_that_a_peer_stored() -> Result<()> {
             .from(&other.branch)
             .perform(&main.operator)
             .await?;
-        let raw = "(select (_ claim-one {:the :xyz.c/v :of ?e :is ?x}))";
+        let raw = "(_ claim-one {:the :xyz.c/v :of ?e :is ?x})";
         assert_eq!(main.submit(raw).await?.0.len(), 2, "{value}");
-        let read = "(select (?e :c/v ?x))";
+        let read = "(?e :c/v ?x)";
         assert_eq!(main.submit(read).await?.0, ["(c:2 :c/v 7)"], "{value}");
         main.submit("(assert (c:3 :c/v 8))").await?;
         assert_eq!(main.submit(read).await?.0.len(), 2, "{value}");

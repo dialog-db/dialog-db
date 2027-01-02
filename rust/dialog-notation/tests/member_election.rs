@@ -5,6 +5,9 @@
 //! volatile provider and, natively, on the filesystem one; in the browser a
 //! peer is kept in IndexedDB, and the volatile case covers the web.
 
+#[path = "support/row.rs"]
+mod row;
+
 use std::collections::BTreeSet;
 
 use anyhow::{Context, Result};
@@ -117,10 +120,7 @@ async fn said<E: Writer>(notebook: &mut Notebook<E>, form: &str) -> String {
 
 /// The value a reader of no type gets: the winner of all of them.
 async fn winner<E: Writer>(notebook: &mut Notebook<E>) -> &'static str {
-    match said(notebook, "(select (?x :k/p ?r))")
-        .await
-        .contains(":done")
-    {
+    match said(notebook, "(?x :k/p ?r)").await.contains(":done") {
         true => ":done",
         false => "\"done\"",
     }
@@ -155,7 +155,7 @@ async fn unlike_the_table<E: Writer>(
 
         let rule = format!("(rule (deduce (?x :out/{name}* ?v)) {read})");
         let refused = said(notebook, &rule).await;
-        let answered = said(notebook, &format!("(select (?x :out/{name}* ?v))")).await;
+        let answered = said(notebook, &format!("(?x :out/{name}* ?v)")).await;
         cells.push((
             "rule",
             refused + &answered,
@@ -169,7 +169,7 @@ async fn unlike_the_table<E: Writer>(
         let refused = said(notebook, &effect).await;
         let go = format!("(assert (c:8 :c/go! \"{name}\"))");
         notebook.submit(&go).await?;
-        let written = said(notebook, &format!("(select (?x :eff/{name}* ?v))")).await;
+        let written = said(notebook, &format!("(?x :eff/{name}* ?v)")).await;
         cells.push((
             "wake",
             refused + &written,
@@ -323,12 +323,22 @@ async fn it_answers_of_a_member_what_it_answers_of_a_plain_value() -> Result<()>
                             .replace('R', relation)
                             .replace('<', open)
                             .replace(">)", &format!("{close})"));
+                        // Under `unless` a rule takes the record apart.
+                        let read = match read.split_once("(unless ") {
+                            Some((before, held)) => {
+                                let held = held.strip_suffix(')').unwrap_or(held);
+                                let (rule, unless) = asking::unless(held, &["?x"]);
+                                notebook.submit(&rule).await?;
+                                format!("{before}{unless}")
+                            }
+                            None => read,
+                        };
                         let select = said(&mut notebook, &asking(&read)).await;
                         said_of.push((
-                            format!("{read} select"),
+                            format!("{relation} {at} select"),
                             select.replace("{:m ", "").replace('}', ""),
                         ));
-                        // A rule does not take a pattern under `unless`.
+                        // The rule above is what a rule takes there.
                         if read.contains("unless") {
                             continue;
                         }
@@ -342,7 +352,7 @@ async fn it_answers_of_a_member_what_it_answers_of_a_plain_value() -> Result<()>
                                 &relation[3..4]
                             ))
                             .await?;
-                        let rule = said(&mut notebook, &format!("(select (?x {out} ?v))")).await;
+                        let rule = said(&mut notebook, &format!("(?x {out} ?v)")).await;
                         said_of.push((format!("{read} rule"), rule));
                     }
                 }
@@ -437,11 +447,11 @@ async fn it_reads_every_kind_of_member_by_its_type() -> Result<()> {
         notebook
             .submit(&format!("(assert (c:1 :c/b {winner}))"))
             .await?;
-        let whole = said(&mut notebook, "(select (?x :k/p ?r))").await;
+        let whole = said(&mut notebook, "(?x :k/p ?r)").await;
         assert_eq!(whole, format!("(c:1 :k/p {winner})"), "case {at}");
         let rule = format!("(rule (deduce (?x :o/v* ?v)) (?x :k/p {read}))");
         let refused = said(&mut notebook, &rule).await;
-        let answered = refused + &said(&mut notebook, "(select (?x :o/v* ?v))").await;
+        let answered = refused + &said(&mut notebook, "(?x :o/v* ?v)").await;
         let expected = match wanted {
             "" => String::new(),
             _ => format!("(c:1 :o/v* {wanted})"),
@@ -470,7 +480,7 @@ async fn it_keeps_a_standing_read_of_a_member_by_its_type() -> Result<()> {
     let mut analyzer = Analyzer::new()?;
     let checked = check(&analyzer, definitions);
     analyzer.applied(&checked);
-    let query = check(&analyzer, "(select (?x :k/p {:m (text ?v)}))")
+    let query = check(&analyzer, "(?x :k/p {:m (text ?v)})")
         .steps()
         .iter()
         .find_map(|step| match step {
@@ -491,7 +501,7 @@ async fn it_keeps_a_standing_read_of_a_member_by_its_type() -> Result<()> {
     ] {
         notebook.submit(write).await?;
         if let Some(rows) = kept.poll(&notebook.operator).await? {
-            held = rows.iter().map(ToString::to_string).collect();
+            held = rows.iter().map(row::value).collect();
         }
         let wanted: Vec<_> = wanted
             .into_iter()
@@ -538,12 +548,12 @@ async fn it_elects_alike_whatever_order_the_definitions_come_in() -> Result<()> 
             let case = format!("{order:?}, pulled {pulled}");
             assert_eq!(winner(&mut here).await, ":done", "{case}");
             assert_eq!(
-                said(&mut here, "(select (?x :o/v* ?v))").await,
+                said(&mut here, "(?x :o/v* ?v)").await,
                 "(c:1 :o/v* \"done\")",
                 "{case}"
             );
             assert_eq!(
-                said(&mut here, "(select (?x :k/p {:m (text ?v)}))").await,
+                said(&mut here, "(?x :k/p {:m (text ?v)})").await,
                 "(c:1 :k/p {:m \"done\"})",
                 "{case}"
             );
@@ -589,17 +599,11 @@ async fn it_elects_a_record_without_a_member_that_may_be_absent() -> Result<()> 
             }
             here.submit(&format!("(rule (deduce (?x :o/v* ?v)) (?x :k/p {READ}))"))
                 .await?;
-            let whole = said(&mut here, "(select (?x :k/p ?r))").await;
+            let whole = said(&mut here, "(?x :k/p ?r)").await;
             assert_eq!(whole, format!("(c:1 :k/p {winner})"), "derived {derived}");
             for (read, expected) in [
-                (
-                    format!("(select (?x :k/p {READ}))"),
-                    format!("(c:1 :k/p {wanted})"),
-                ),
-                (
-                    "(select (?x :o/v* ?v))".to_string(),
-                    format!("(c:1 :o/v* {number})"),
-                ),
+                (format!("(?x :k/p {READ})"), format!("(c:1 :k/p {wanted})")),
+                ("(?x :o/v* ?v)".to_string(), format!("(c:1 :o/v* {number})")),
             ] {
                 let answered = said(&mut here, &read).await;
                 if answered != expected {

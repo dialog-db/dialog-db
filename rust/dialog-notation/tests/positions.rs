@@ -98,7 +98,7 @@ async fn notebook() -> Result<Notebook> {
 /// a select answers is the notebook with an entry, `{"key" block}`.
 async fn entries(notebook: &mut Notebook, of: &str) -> Result<Vec<(String, String)>> {
     let rows = notebook
-        .submit(&format!("(select ({of} :notebook/at* {{?k ?b}}))"))
+        .submit(&format!("({of} :notebook/at* {{?k ?b}})"))
         .await?
         .0;
     let mut entries = Vec::new();

@@ -23,7 +23,7 @@
 //!   (?t :todo/title ?x)
 //!   (?t :todo/done ?d))
 //! (assert (todo:1 :todo/title "Buy milk" :todo/done false))
-//! (select (?t :todo/item {:title ?x :done false}))
+//! (?t :todo/item {:title ?x :done false})
 //! ```
 //!
 //! ## Checking and applying one
@@ -56,7 +56,7 @@
 //!          (?t :todo/done ?d))
 //!        (assert (todo:1 :todo/title "Buy milk" :todo/done false))
 //!        (assert (todo:2 :todo/title "Call mom" :todo/done true))
-//!        (select (?t :todo/item {:title ?x :done false}))"#,
+//!        (?t :todo/item {:title ?x :done false})"#,
 //!     &operator,
 //! )
 //! .await?;
@@ -132,7 +132,7 @@
 //!
 //! let trees = parse(
 //!     "(concept :todo/text :the xyz.todo/text :as text)
-//!      (select (?t :todo/text ?x))",
+//!      (?t :todo/text ?x)",
 //! )?;
 //! let analyzer = Analyzer::new()?;
 //! let analysis = analyzer.analyze(&trees);
@@ -181,8 +181,8 @@
 //!   (rule (deduce (?l :list/size {:items (count ?t)}))
 //!     (?l :list/name _) (?l :list/item* ?t))
 //!
-//!   (select (?l :list/titles ?v))
-//!   (select (?l :list/size ?v))"#;
+//!   (?l :list/titles ?v)
+//!   (?l :list/size ?v)"#;
 //! # let mut analyzer = Analyzer::new()?;
 //! # let checked = check(&analyzer, &branch, document, &operator).await?;
 //! # assert!(checked.refusals().next().is_none(), "{:?}", checked.diagnostics());
@@ -268,6 +268,7 @@ pub use parse::{Parsed, parse, parse_document, parse_written};
 pub use pattern::collected::CollectedError;
 pub use print::print;
 pub use relate::Meta;
+pub use rule::is_question;
 pub use syntax::{Parameters, Said, Syntax};
 #[cfg(feature = "repository")]
 pub use syntax_rules::{StoredRules, check, check_forms, check_trees};
@@ -350,6 +351,9 @@ impl Error {
             .filter(|pick| phase::primitive::Selector::of(pick).is_some());
         let instead = match pick.or_else(|| renamed(name).map(str::to_string)) {
             Some(short) => format!("it is written `{short}`, short for `dialog/{short}`"),
+            None if name.contains('/') && !name.starts_with("dialog/") => {
+                format!("a relation is written with a colon, `:{name}`")
+            }
             None => format!(
                 "the formulas are {}",
                 phase::primitive::CONSTRAINTS
@@ -381,11 +385,12 @@ impl Error {
             Error::MisplacedSaid(key) => Error::MisplacedSaid(key),
             Error::NameWithin(name) => Error::NameWithin(name),
             Error::Unknown(a) => Error::Unknown(say(&a)),
-            Error::Conditioned(fact, select) => Error::Conditioned(say(&fact), say(&select)),
+            Error::TestsItself(a) => Error::TestsItself(a),
+            Error::Unshown(a) => Error::Unshown(say(&a)),
+            Error::Bare(form) => Error::Bare(say(&form)),
             Error::SeveralUnless(written, each, both) => {
                 Error::SeveralUnless(say(&written), say(&each), both.map(|both| say(&both)))
             }
-            Error::Unshown(a, fact) => Error::Unshown(say(&a), fact.map(|fact| say(&fact))),
             Error::Lacking(a, keys) => Error::Lacking(say(&a), keys),
             Error::Beyond(a, keys, wider) => Error::Beyond(say(&a), keys, wider),
             // A relation is shown as it was written.
@@ -464,7 +469,6 @@ impl Error {
             Error::TwoMeanings(form, name) => Error::TwoMeanings(say(&form), name),
             Error::Ambiguous(on, attributes) => Error::Ambiguous(on, attributes),
             Error::PremisedWrite(form) => Error::PremisedWrite(say(&form)),
-            Error::Bare(form, open) => Error::Bare(say(&form), open),
             Error::Retired(form, instead) => Error::Retired(form, instead),
             // The command, its field and the variable are shown as written.
             Error::Unfilled(a, b, c, d) => Error::Unfilled(a, b, c, d),
@@ -689,7 +693,7 @@ impl Mistyped {
                 self.a_declared()
             ),
             true => format!(
-                "{} folds {}, which the select's premises bind as {}, into a concept of {}: {}; \
+                "{} folds {}, which the query's premises bind as {}, into a concept of {}: {}; \
                  bind {} as {}, or declare the concept's type",
                 self.write,
                 self.variable,
@@ -751,7 +755,7 @@ impl Mistyped {
         match number(&self.bound) && number(&self.declared) {
             true => format!("a value bound so is not {}", self.a_declared()),
             false => format!(
-                "no {} is {}, so the select would answer nothing",
+                "no {} is {}, so the question would answer nothing",
                 self.bound_bare(),
                 self.a_declared()
             ),
@@ -1095,25 +1099,20 @@ pub enum Error {
     /// No rule says what a form is.
     #[error("nothing says what {0} is")]
     Unknown(String),
-    /// A `select` that begins with a premise that is no fact, given as
-    /// written, `(?v = ?w)` or `(unless (?p :a/n _))`, with the select that
-    /// says what each answer is, where a fact among its premises gives one.
+    /// A condition that is no fact, asked by itself, `(?v = ?w)` or
+    /// `({:a ?a :b 1} math/sum ?c)`, as written.
     #[error(
-        "a select says first what each answer is, and `{0}` is a condition: {first}",
-        first = match .1 {
-            Some(select) => format!("write `{select}`"),
-            None => "write a record or a list, and a fact among the conditions, \
-                     `(select {:value ?v} (?t :rel ?v) …)`".to_string(),
-        }
+        "`{0}` is a condition and no fact, so it shows nothing by itself: conclude what you ask \
+         for, `(query (deduce (?t :my/shown ?v)) (?t :rel ?v) {0})`"
     )]
-    Unshown(String, Option<String>),
-    /// A `select` of a fact with conditions after it, the fact as written,
-    /// and the select that says what each answer is in its place.
+    Unshown(String),
+    /// A query that tests, under `unless`, for a fact that it concludes: it
+    /// would take away what it gives, so it answers nothing.
     #[error(
-        "a fact stands alone in a select, `(select {0})`, and shows the facts it matches. With \
-         conditions after it, say first what each answer is: `{1}`"
+        "`{0}` concludes what its own `unless` tests for, and so takes away what it just gave: \
+         conclude it under another name, or test there for a relation the query does not conclude"
     )]
-    Conditioned(String, String),
+    TestsItself(String),
     /// An `unless` of several facts, as written; an `unless` of each, which
     /// leaves out what one of them holds of; and, where one fact can say them
     /// all, the `unless` of that, which leaves out what all of them hold of.
@@ -1993,18 +1992,15 @@ pub enum Error {
          ends by itself"
     )]
     PremisedWrite(String),
-    /// A fact written on its own that is no command, the fact as written:
-    /// only a command with no subject, a relation whose name ends in `!`,
-    /// is sent so. Nothing says whether any other fact is asserted or
-    /// asked for. The flag is whether a variable or `_` stands in it, which
-    /// an `assert` of its own does not take either.
+    /// A fact written on its own that neither asks nor is sent, as written: a
+    /// command of an entity, with no variable, one placed in a layer that
+    /// names no entity and is no command, or a set of facts.
     #[error(
-        "{0} is a fact on its own, and only a command is written so, naming no entity, \
-         `(:todo/add! {{:title \"milk\"}})`, a relation whose name ends in `!` and what it is \
-         sent: {advice}",
-        advice = written_once(.0, *.1)
+        "{0} on its own neither asks nor stores: a command is sent naming no entity, \
+         `(:todo/add! {{:title \"milk\"}})`, a fact is stored by its `assert`, `(assert FACT)`, \
+         and one of an entity or a variable asks"
     )]
-    Bare(String, bool),
+    Bare(String),
     /// A spelling an earlier release read and this one does not: what was
     /// written, and what is written instead.
     #[error("{0} is no longer written: {1}")]
@@ -2013,16 +2009,4 @@ pub enum Error {
     /// refusal says which way (`design/views/differential-subscriptions.md`).
     #[error("{0}")]
     Shape(crate::view::shape::ShapeError),
-}
-
-/// How the bare `fact` is written once, which its `assert` is only where it
-/// is not `open`, no variable and no `_` standing in it.
-fn written_once(fact: &str, open: bool) -> String {
-    if open {
-        "to write the fact once, say `(assert FACT)` of it with its entity and its values written \
-         out, no variable and no `_` among them"
-            .into()
-    } else {
-        format!("to write the fact once, say `(assert {fact})`")
-    }
 }

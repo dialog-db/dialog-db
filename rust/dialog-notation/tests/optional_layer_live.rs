@@ -5,6 +5,9 @@
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
+#[path = "support/row.rs"]
+mod row;
+
 use anyhow::{Context, Result, bail};
 use dialog_notation::apply::Writer;
 use dialog_notation::live::{Live, Standing};
@@ -88,7 +91,7 @@ impl<E: Writer> Replica<E> {
             .await
             .forms
         {
-            rows.extend(form.answered?.iter().map(ToString::to_string));
+            rows.extend(form.answered?.iter().map(row::value));
         }
         rows.sort();
         Ok(rows)
@@ -127,18 +130,12 @@ async fn it_concludes_from_what_may_be_missing_in_every_layer() -> Result<()> {
     let written = ["(n:1 :o/y* {:x 1 :y 7})", "(n:2 :o/y* {:x 1 :y 8})"];
     for relation in [":h/one", ":h/many*"] {
         for (value, head, select, before, after) in [
-            (
-                "?y",
-                "(?t :o/r* ?x)",
-                "(select (?t :o/r* ?r))",
-                plain,
-                plain,
-            ),
-            ("_", "(?t :o/r* ?x)", "(select (?t :o/r* ?r))", plain, plain),
+            ("?y", "(?t :o/r* ?x)", "(?t :o/r* ?r)", plain, plain),
+            ("_", "(?t :o/r* ?x)", "(?t :o/r* ?r)", plain, plain),
             (
                 "?y",
                 "(?t :o/y* {:x ?x :y (option ?y)})",
-                "(select (?t :o/y* ?r))",
+                "(?t :o/y* ?r)",
                 missing,
                 written,
             ),
@@ -164,7 +161,7 @@ async fn it_concludes_from_what_may_be_missing_in_every_layer() -> Result<()> {
                         replica.write(write).await?;
                     }
                     if let Some(rows) = standing.poll(&replica.operator).await? {
-                        held = rows.iter().map(ToString::to_string).collect::<Vec<_>>();
+                        held = rows.iter().map(row::value).collect::<Vec<_>>();
                         held.sort();
                     }
                     assert_eq!(replica.rows(select).await?, expected, "{rule} {write:?}");
@@ -223,7 +220,7 @@ async fn it_answers_live_what_the_query_answers_anew() -> Result<()> {
             };
             let selects: Vec<String> = reads
                 .iter()
-                .map(|at| format!("(select {read}{at}))"))
+                .map(|at| format!("{}{at})", read.trim_end_matches(')')))
                 .collect();
             let mut kept = Vec::new();
             for select in &selects {
@@ -242,7 +239,7 @@ async fn it_answers_live_what_the_query_answers_anew() -> Result<()> {
                 replica.write(&write).await?;
                 for (select, (standing, held)) in selects.iter().zip(&mut kept) {
                     if let Some(rows) = standing.poll(&replica.operator).await? {
-                        *held = rows.iter().map(ToString::to_string).collect::<Vec<_>>();
+                        *held = rows.iter().map(row::value).collect::<Vec<_>>();
                         held.sort();
                     }
                     let anew = replica.rows(select).await?;
@@ -290,12 +287,12 @@ async fn it_answers_a_select_of_what_may_be_missing_in_every_layer() -> Result<(
             };
             for (select, found, missing) in [
                 (
-                    format!("(select {head} {optional} {plain})"),
+                    format!("(query (deduce (my:row :my/row* {head})) {optional} {plain})"),
                     seven.to_string(),
                     ["[n:2]".to_string(), eight.to_string()],
                 ),
                 (
-                    format!("(select [?t ?x] {plain} {optional})"),
+                    format!("(query (deduce (my:row :my/row* [?t ?x])) {plain} {optional})"),
                     "[n:1 1]".to_string(),
                     ["[n:2 1]".to_string(), "[n:2 1]".to_string()],
                 ),
@@ -314,7 +311,7 @@ async fn it_answers_a_select_of_what_may_be_missing_in_every_layer() -> Result<(
                         replica.write(write).await?;
                     }
                     if let Some(rows) = standing.poll(&replica.operator).await? {
-                        held = rows.iter().map(ToString::to_string).collect::<Vec<_>>();
+                        held = rows.iter().map(row::value).collect::<Vec<_>>();
                         held.sort();
                     }
                     let expected = [found.clone(), second.clone()];

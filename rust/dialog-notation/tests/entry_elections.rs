@@ -9,6 +9,9 @@
 //! of the key by a relation of its name. What a rule concludes for an entry
 //! is no fact of that relation, so only where no rule concludes one.
 
+#[path = "support/row.rs"]
+mod row;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Context as _, Result, ensure};
@@ -118,7 +121,7 @@ async fn rows(
     let answered = form
         .answered
         .map_err(|error| anyhow::anyhow!("{read}: {error:?}"))?;
-    let mut rows: Vec<String> = answered.iter().map(|row| row.to_string()).collect();
+    let mut rows: Vec<String> = answered.iter().map(row::value).collect();
     rows.sort();
     Ok(rows)
 }
@@ -194,7 +197,7 @@ async fn it_elects_for_one_key_what_the_whole_collection_elects() -> Result<()> 
             }
         }
         for key in ["k1", "k2"] {
-            let one = format!("(select (?x :m/f {{:{key} ?v}}))");
+            let one = format!("(?x :m/f {{:{key} ?v}})");
             let one = rows(&stacks[1], &author, &one, &operator).await?;
             concluded += one.iter().filter(|row| row.contains("x:said")).count();
         }
@@ -208,7 +211,7 @@ async fn it_elects_for_one_key_what_the_whole_collection_elects() -> Result<()> 
                 };
                 let mut held: Vec<BTreeMap<String, usize>> = Vec::new();
                 for key in keys {
-                    let one = format!("(select (?x :m/{claim} {{{key} ?v}}{within}))");
+                    let one = format!("(?x :m/{claim} {{{key} ?v}}{within})");
                     let mut each = BTreeMap::new();
                     // Two layers that hold one value are one row of the two
                     // joined, and `5.0` is the number `5` is.
@@ -227,7 +230,7 @@ async fn it_elects_for_one_key_what_the_whole_collection_elects() -> Result<()> 
                 let both: usize = both.sum();
                 let [one, other] = keys;
                 let join = format!(
-                    "(select [?x ?v ?w] (?x :m/{claim} {{{one} ?v}}{within}) (?x :m/{claim} {{{other} ?w}}{within}))"
+                    "(query (deduce (my:row :my/row* [?x ?v ?w])) (?x :m/{claim} {{{one} ?v}}{within}) (?x :m/{claim} {{{other} ?w}}{within}))"
                 );
                 let found = rows(&stacks[1], &author, &join, &operator).await?.len();
                 joined += found;
@@ -238,7 +241,7 @@ async fn it_elects_for_one_key_what_the_whole_collection_elects() -> Result<()> 
         }
         for within in ["", " :in _", " :in memory:kept", " :in session:", " :in ?l"] {
             for claim in ["f", "n", "t", "w"] {
-                let whole = format!("(select (?x :m/{claim} {{?k ?v}}{within}))");
+                let whole = format!("(?x :m/{claim} {{?k ?v}}{within})");
                 let whole = rows(&stacks[1], &author, &whole, &operator).await?;
                 for key in ["k0", "k1", "k2", "none"] {
                     // A text names an entry of its own, no keyword does.
@@ -246,21 +249,25 @@ async fn it_elects_for_one_key_what_the_whole_collection_elects() -> Result<()> 
                         "w" => format!("\"{key}\""),
                         _ => format!(":{key}"),
                     };
-                    let one = format!("(select (?x :m/{claim} {{{key} ?v}}{within}))");
+                    let one = format!("(?x :m/{claim} {{{key} ?v}}{within})");
                     let one = rows(&stacks[1], &author, &one, &operator).await?;
                     let name = key.trim_matches([':', '"']);
                     let of = if claim == "n" {
                         if ruled {
                             continue;
                         }
-                        let named = format!("(select (?x :m/{name} ?v{within}))");
+                        let named = format!("(?x :m/{name} ?v{within})");
                         let named = rows(&stacks[1], &author, &named, &operator).await?;
                         let (from, to) = (format!(":m/{name} "), format!(":m/n {{\"{name}\" "));
                         let entries = named.iter().map(|row| {
                             let row = row.replace(&from, &to);
                             format!("{}}})", row.trim_end_matches(')'))
                         });
-                        entries.collect()
+                        // Equal in two layers, an entry asked for by its key is said
+                        // once.
+                        let mut entries: Vec<String> = entries.collect();
+                        entries.dedup();
+                        entries
                     } else {
                         // A row says its key as a text, however it was asked for.
                         let at = format!("{{\"{name}\" ");

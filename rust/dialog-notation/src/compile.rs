@@ -35,6 +35,8 @@ use dialog_query::definition::Definition;
 use dialog_query::definition::syntax::SyntaxRule;
 use dialog_query::error::TypeError;
 use dialog_query::formula::name::{engine, respelled};
+#[cfg(feature = "repository")]
+use dialog_query::proposition::shaped::{Selected, Shaped};
 use dialog_query::query::PremiseQuery;
 #[cfg(feature = "repository")]
 use dialog_query::query::PremiseRow;
@@ -522,7 +524,7 @@ fn once(rule: &Rule, form: &Syntax) -> Result<Step, Error> {
     };
     if let Some(name) = query.asks() {
         return Err(Error::Refused(format!(
-            "({name} …) is asked in a `select` alone: a write's premises are a rule"
+            "({name} …) is asked in a `query` alone: a write's premises are a rule"
         )));
     }
     Ok(Step::Write(Box::new(Write {
@@ -612,14 +614,17 @@ pub struct Query {
     /// variable the premises bind it as.
     variables: BTreeMap<String, String>,
     /// Each relation the select's fact was written with and the value
-    /// written for it, `todo/text` and `?x` of `(select (todo:9
-    /// :todo/text ?x))`: a row is said as the fact an author could write
+    /// written for it, `todo/text` and `?x` of `(todo:9
+    /// :todo/text ?x)`: a row is said as the fact an author could write
     /// back, `(todo:9 :todo/text "x")`. Empty for a select that reports
     /// no fact.
     pub(crate) said: Vec<(String, Syntax)>,
     /// What the select says an answer is, `{:name ?name}`, filled from each
     /// row ([`crate::phase::answer`]).
     pub(crate) answer: Option<Syntax>,
+    /// The relations of a query that concludes several facts, in the order its
+    /// rows number them ([`crate::phase::query`]). Empty for any other.
+    pub(crate) several: Vec<String>,
     /// The rules that build what it reads, where this program defined them.
     /// What it answers comes of the rules the store holds: these only tell
     /// what those will read, so it is asked for beside them and not after.
@@ -672,16 +677,16 @@ impl Query {
     pub(crate) fn either(mut queries: Vec<Query>) -> Result<Query, Error> {
         let unlike = || {
             Error::Unsupported(
-                "a select has a premise that means either of several forms, and with one of \
-                 them its rows come from no rule: ask for each in a select of its own, or \
-                 read the premise in a rule and select what it concludes"
+                "a query has a premise that means either of several forms, and with one of \
+                 them its rows come from no rule: ask for each in a query of its own, or \
+                 read the premise in a rule and ask for what it concludes"
                     .into(),
             )
         };
         if let Some(formula) = queries.iter().find_map(Query::asks) {
             return Err(Error::Unsupported(format!(
-                "a select that asks `{formula}` has a premise that means either of several \
-                 forms, and no rule may hold the formula: ask for each in a select of its own"
+                "a query that asks `{formula}` has a premise that means either of several \
+                 forms, and no rule may hold the formula: ask for each in a query of its own"
             )));
         }
         let mut sites: Vec<String> = Vec::new();
@@ -743,10 +748,29 @@ impl Query {
     /// gives one.
     #[cfg(feature = "repository")]
     pub(crate) fn scans(&self) -> impl Iterator<Item = AttributeQueryAll> + '_ {
-        self.premises.iter().flat_map(|premise| match premise {
-            DialogPremise::Assert(read @ Proposition::Concept(_)) => facts_of(read, None),
-            _ => Vec::new(),
-        })
+        let own = self.premises.iter().filter_map(|premise| match premise {
+            DialogPremise::Assert(read @ Proposition::Concept(_)) => Some(read),
+            _ => None,
+        });
+        let own = own.filter(|read| !reads_a_query(read));
+        let own = own.flat_map(|read| facts_of(read, None));
+        let concluding = self.concluding().into_iter();
+        own.chain(concluding.flat_map(|read| facts_of(&read, None)))
+    }
+
+    /// What the rules read that conclude what a query answers, `(query (deduce
+    /// FACT) premise…)`. They are laid over the read of it, and are as known
+    /// as its own premises are.
+    #[cfg(feature = "repository")]
+    fn concluding(&self) -> Vec<Proposition> {
+        let concludes = |rule: &&DeductiveRule| {
+            let mut concluded = rule.concluded().into_iter();
+            concluded.any(|field| is_queried(&field.the().to_string()))
+        };
+        let rules = self.laid.iter().filter(concludes);
+        // What a gather reads stands in a step of the rule that gathers.
+        let all = rules.flat_map(|rule| std::iter::once(rule).chain(rule.steps()));
+        all.flat_map(|rule| rule.descriptor().when).collect()
     }
 
     /// The facts the rules it [knows](Self::known) ask the store for, of the
@@ -788,6 +812,25 @@ impl Query {
     }
 }
 
+/// Whether `relation` is one a query concludes, `(query (deduce FACT) …)`.
+#[cfg(feature = "repository")]
+fn is_queried(relation: &str) -> bool {
+    let rest = relation.strip_prefix(dialog_query::notation::QUERIED);
+    rest.is_some_and(|rest| rest.starts_with('.'))
+}
+
+/// Whether `read` reads what a query concludes.
+#[cfg(feature = "repository")]
+fn reads_a_query(read: &Proposition) -> bool {
+    match read {
+        Proposition::Concept(read) => {
+            let mut fields = read.predicate.with().iter();
+            fields.any(|(_, field)| is_queried(&field.the().to_string()))
+        }
+        _ => false,
+    }
+}
+
 /// The facts `read` asks the store for, `subject` in the place of the
 /// variable a rule's own entity is, where it is known.
 #[cfg(feature = "repository")]
@@ -810,6 +853,31 @@ fn facts_of(read: &Proposition, subject: Option<&Entity>) -> Vec<AttributeQueryA
                 .then(|| fact(read.the().clone(), of, is))
                 .into_iter()
                 .collect()
+        }
+        // What a rule reads by a record's fields, or one entry of a collection.
+        Proposition::Shaped(shaped) => {
+            let Shaped::Read(read) = &**shaped else {
+                return Vec::new();
+            };
+            let the = match (&read.the, &read.key) {
+                (Selected::Relation(the @ dialog_query::Term::Constant(_)), None) => {
+                    Some(the.clone())
+                }
+                (
+                    Selected::Collection(dialog_query::The::Collection { domain, .. }),
+                    Some(dialog_query::Term::Constant(Value::String(key))),
+                ) => format!("{domain}/{key}")
+                    .parse::<dialog_query::Relation>()
+                    .ok()
+                    .map(dialog_query::Term::from),
+                _ => None,
+            };
+            let of = of(Some(&read.of), read.of.name());
+            let is = match &read.is {
+                Pattern::Term(is @ dialog_query::Term::Constant(_)) => is.clone(),
+                _ => dialog_query::Term::var("is"),
+            };
+            the.map(|the| fact(the, of, is)).into_iter().collect()
         }
         Proposition::Concept(read) => {
             let given = |name: &str| match read.terms.get(name) {
@@ -862,7 +930,8 @@ impl Query {
             DialogPremise::Assert(premise) => Some(premise),
             _ => None,
         });
-        let mut open: Vec<String> = asserted.flat_map(read).collect();
+        let concluding = self.concluding();
+        let mut open: Vec<String> = asserted.chain(&concluding).flat_map(read).collect();
         let mut seen = BTreeSet::new();
         while let Some(relation) = open.pop() {
             let Some(shaped) = shapes.get(&relation) else {
@@ -1183,7 +1252,7 @@ impl Query {
                 .cloned()
                 .ok_or_else(|| Error::Refused(format!("a match binds no {name}"))),
             Slot::Built(_) | Slot::Field(..) => Err(Error::Unsupported(
-                "a part of a struct in a select asking a formula whose code is the notation's"
+                "a part of a struct in a query asking a formula whose code is the notation's"
                     .into(),
             )),
         }
@@ -1298,14 +1367,68 @@ impl Query {
     /// replaced by what they were bound to. A select that reports a fact
     /// is answered as the fact an author could write back, its relation
     /// as written: `(todo:1 :todo/item {:list list:home :state :open})`,
-    /// a record's keys in the order of their words; an entry of a
-    /// collection as its key and value, `(n:1 :notebook/at* {"a" b:1})`.
+    /// a record's keys in the order of their words, those alone that a record
+    /// in the question names; an entry of a collection as its key and value,
+    /// `(n:1 :notebook/at* {"a" b:1})`.
     pub fn row(&self, conclusion: &ConceptConclusion) -> Result<Syntax, Error> {
         let fill = |slot: &Slot| match slot {
             Slot::Bound(name) if absent(conclusion, name) => Ok(None),
             slot => self.form(conclusion, slot).map(Some),
         };
         self.reported(fill)
+    }
+
+    /// The rows `conclusions` are ([`row`](Self::row)), each once: two that
+    /// differ in nothing the question names are one answer.
+    #[cfg(feature = "repository")]
+    pub(crate) fn rows<'c>(
+        &self,
+        conclusions: impl IntoIterator<Item = &'c ConceptConclusion>,
+    ) -> Result<Vec<Syntax>, Error> {
+        let rows = conclusions.into_iter().map(|row| self.row(row));
+        if !self.asks_in_part() {
+            return rows.collect();
+        }
+        let mut seen = BTreeSet::new();
+        let mut reported = Vec::new();
+        for row in rows {
+            let row = row?;
+            if seen.insert(row.to_string()) {
+                reported.push(row);
+            }
+        }
+        Ok(reported)
+    }
+
+    /// Whether its rows may show less than what it read
+    /// ([`crate::phase::answer::asked`]).
+    #[cfg(feature = "repository")]
+    pub(crate) fn asks_in_part(&self) -> bool {
+        let mut said = self.said.iter();
+        said.any(|(_, written)| crate::phase::answer::asks_in_part(written))
+    }
+
+    /// Answer with `facts`, what a rule asked once concludes, `(query (deduce
+    /// FACT) premise…)`, each row as what one of them is there.
+    pub(crate) fn shows(&mut self, facts: &[&Syntax]) {
+        if let ([fact], true) = (facts, self.asked.is_some()) {
+            self.answer = Some((*fact).clone());
+            return;
+        }
+        let mut names: Vec<String> = Vec::new();
+        for fact in facts {
+            let relation = crate::phase::fact_parts(fact);
+            let name = relation.and_then(|(_, relation, _)| Some(relation.as_label()?.to_string()));
+            let bare = |name: &str| name.trim_end_matches('*').to_string();
+            names.extend(name.filter(|name| !names.iter().any(|held| bare(held) == bare(name))));
+        }
+        match (facts, names.as_slice()) {
+            ([_], [relation]) => {
+                let value = Syntax::Variable(crate::syntax::tagged("", "shown"));
+                self.said = vec![(relation.clone(), value)];
+            }
+            _ => self.several = names,
+        }
     }
 
     /// The head the query reports, each slot as `fill` says it: as the
@@ -1322,6 +1445,9 @@ impl Query {
                 let field = fields.clone().find(|(held, _, _)| held == label);
                 field.map_or(Ok(None), |(_, _, slot)| fill(slot))
             });
+        }
+        if !self.several.is_empty() {
+            return self.one_of_several(fill);
         }
         if self.said.is_empty() {
             return self.filled(fill);
@@ -1392,12 +1518,44 @@ impl Query {
                     .map(Syntax::Constant)
                     .unwrap_or_else(|_| Syntax::Reference(relation.clone())),
             );
-            items.push(value);
+            items.push(crate::phase::answer::asked(written, value));
         }
         Ok(Syntax::Application(
             Box::new(present(&self.entity)?),
             Parameters {
                 items,
+                ..Parameters::default()
+            },
+        ))
+    }
+
+    /// The fact that a row of a query of several says: of the relation it says
+    /// it is of, and what it holds ([`crate::phase::query`]).
+    fn one_of_several(
+        &self,
+        fill: impl Fn(&Slot) -> Result<Option<Syntax>, Error>,
+    ) -> Result<Syntax, Error> {
+        use crate::phase::query::{HELD, WHICH};
+        let nothing = || Error::Refused("a row of a query says none of its facts".into());
+        let (_, _, slot) = self.fields.first().ok_or_else(nothing)?;
+        let (of, row) = (fill(&self.entity)?, fill(slot)?);
+        let (Some(of), Some(Syntax::Map(members))) = (of, row) else {
+            return Err(nothing());
+        };
+        let member = |name: &str| {
+            let mut members = members.iter();
+            let found = members.find(|(key, _)| crate::phase::member(key) == Some(name));
+            found.map(|(_, held)| held.clone())
+        };
+        let which = member(WHICH).and_then(|which| which.to_string().parse::<usize>().ok());
+        let relation = which.and_then(|which| self.several.get(which));
+        let (Some(relation), Some(held)) = (relation, member(HELD)) else {
+            return Err(nothing());
+        };
+        Ok(Syntax::Application(
+            Box::new(of),
+            Parameters {
+                items: vec![crate::phase::keyword(relation), held],
                 ..Parameters::default()
             },
         ))
@@ -1673,7 +1831,7 @@ pub(crate) fn premised(form: &Syntax) -> Result<Query, Error> {
     let query = || {
         let rule = Rule::parse(form)?;
         let Head::Report(read) = &rule.head else {
-            return Err(Error::Refused(format!("{form} is no select")));
+            return Err(Error::Refused(format!("{form} asks nothing")));
         };
         match report(&rule, read, &site(form), For::Premises)? {
             Step::Query(query) => Ok(*query),
@@ -1928,14 +2086,9 @@ pub(crate) fn ruled(rule: Rule, form: &Syntax) -> Result<Vec<Step>, Error> {
     }
     if rule.when.is_empty() {
         if !rule.unless.is_empty() {
-            return Err(Error::Refused(match rule.head {
-                Head::Report(_) => format!(
-                    "{form} says what must not hold and nothing that must: the first part of a \
-                     select is its head, what each answer says, and is not read, so write what \
-                     must hold again after it, as a premise"
-                ),
-                _ => format!("{form} says what must not hold and nothing that must"),
-            }));
+            return Err(Error::Refused(format!(
+                "{form} says what must not hold and nothing that must"
+            )));
         }
         return Ok(vec![ground(&rule.head)?]);
     }
@@ -3001,6 +3154,13 @@ fn shape_as(
             {
                 return Err(Error::Unfolded(node.to_string()));
             }
+            Syntax::Application(_, held)
+                if matches!(node.applies(), Some("count" | "distinct" | "max" | "min"))
+                    && matches!(held.items.as_slice(), [Syntax::Constant(_) | Syntax::Blank]) =>
+            {
+                let apply = node.applies().unwrap_or_default();
+                return Err(crate::primitive::gathers_one(node, apply, &held.items[0]));
+            }
             // Parentheses are not data without a quote, so no list is
             // written this way.
             Syntax::Application(..) | Syntax::Said(..) => {
@@ -4033,7 +4193,7 @@ impl Scope {
                 Ok(result)
             }
             Term::Fold { apply, .. } => Err(Error::Refused(format!(
-                "({apply} …) gathers in what a rule concludes or a select answers, and after `=`, as in `(?all = ({apply} ?each))`: not here"
+                "({apply} …) gathers in what a rule or a query concludes, and after `=`, as in `(?all = ({apply} ?each))`: not here"
             ))),
             _ => Err(Error::Refused("not a term".into())),
         }
@@ -4705,7 +4865,7 @@ impl Scope {
         }
         if !self.asks {
             return Err(Error::Refused(format!(
-                "({name} …) is asked in a `select` alone: a rule is stored and read back from its \
+                "({name} …) is asked in a `query` alone: a rule is stored and read back from its \
                  body, and Dialog-DB refuses a rule holding a formula whose code is the \
                  notation's; a write's premises and a view's layer are rules"
             )));
@@ -5451,6 +5611,7 @@ fn report(rule: &Rule, read: &Read, site: &str, to: For) -> Result<Step, Error> 
                     variables: scope.names,
                     said: Vec::new(),
                     answer: None,
+                    several: Vec::new(),
                     known: Vec::new(),
                 })));
             }
@@ -5672,6 +5833,7 @@ fn report(rule: &Rule, read: &Read, site: &str, to: For) -> Result<Step, Error> 
             variables,
             said: Vec::new(),
             answer: None,
+            several: Vec::new(),
             known: Vec::new(),
         })));
     }
@@ -5698,6 +5860,7 @@ fn report(rule: &Rule, read: &Read, site: &str, to: For) -> Result<Step, Error> 
         variables,
         said: Vec::new(),
         answer: None,
+        several: Vec::new(),
         known: Vec::new(),
     })))
 }
@@ -5803,7 +5966,7 @@ fn unlisted_subject(error: &TypeError, rule: &Rule, read: &Read) -> Option<Error
     }
     let subject = written.join(" and ");
     Some(Error::Refused(format!(
-        "nothing says which {subject} to list: every fact this select reads of it may be \
+        "nothing says which {subject} to list: every fact this question reads of it may be \
          missing, `(option ?v)`; read one without `option`, or name the subject"
     )))
 }
@@ -6141,7 +6304,7 @@ mod tests {
             assert!(
                 matches!(
                     steps(written),
-                    Err(Error::Refused(said)) if said.contains("gathers in what a rule concludes or a select answers, and after `=`")
+                    Err(Error::Refused(said)) if said.contains("gathers in what a rule or a query concludes, and after `=`")
                 ),
                 "{written}"
             );

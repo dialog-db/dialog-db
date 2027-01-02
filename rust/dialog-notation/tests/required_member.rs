@@ -48,7 +48,7 @@ async fn answers(head: &str, premises: &[&str]) -> Result<Vec<String>> {
             notebook.submit(CLAIMS).await?;
             notebook.submit(TODOS).await?;
             notebook.submit(&concept).await?;
-            let mut rows = notebook.submit("(select (?t :c/read ?v))").await?.0;
+            let mut rows = notebook.submit("(?t :c/read ?v)").await?.0;
             rows.sort();
             match &answers {
                 Some(answers) => assert_eq!(&rows, answers, "{concept}"),
@@ -167,7 +167,7 @@ async fn it_concludes_a_member_a_premise_requires() -> Result<()> {
                (?t :todo/flag (option ?y)) (?t :todo/raw {:y ?y}))",
         )
         .await?;
-    let rows = notebook.submit("(select (?t :todo/copy ?v))").await?.0;
+    let rows = notebook.submit("(?t :todo/copy ?v)").await?.0;
     assert_eq!(rows, [r#"(t:1 :todo/copy "f")"#]);
     Ok(())
 }
@@ -344,7 +344,7 @@ async fn it_requires_a_member_however_deep_the_record_is_reached() -> Result<()>
                  (rule (deduce (?t :c/read {concluded})) {body})"
             ))
             .await?;
-        let mut rows = notebook.submit("(select (?t :c/read ?v))").await?.0;
+        let mut rows = notebook.submit("(?t :c/read ?v)").await?.0;
         rows.sort();
         let expected: &[&str] = if given { &[FIRST] } else { &ALL };
         assert_eq!(rows, expected, "{body}");

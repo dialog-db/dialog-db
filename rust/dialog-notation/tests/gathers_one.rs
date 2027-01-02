@@ -43,7 +43,7 @@ const COUNTS: &str =
     "(rule (deduce (?p :post/tags (count ?t))) (?p :post/title _) (?p :post/tag ?t))";
 
 const WARNING: &str =
-    "(concept :rule/warning :the dialog.rule/warning :as text) (select (?r :rule/warning* ?why))";
+    "(concept :rule/warning :the dialog.rule/warning :as text) (?r :rule/warning* ?why)";
 
 fn refusal(text: &str) -> Result<Option<Error>> {
     let analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
@@ -84,13 +84,13 @@ async fn it_refuses_a_gather_of_one() -> Result<()> {
             "(?p :post/tag* ?t)",
         ),
         (
-            "(select [?p (count ?t)] (?p :post/title _) (?p :post/tag ?t))",
+            "(query (deduce (my:row :my/row* [?p (count ?t)])) (?p :post/title _) (?p :post/tag ?t))",
             "count",
             "?t",
             "(?p :post/tag* ?t)",
         ),
         (
-            "(select {:p ?p :most (max ?t)} (?p :post/tag ?t))",
+            "(query (deduce (my:row :my/row* {:p ?p :most (max ?t)})) (?p :post/tag ?t))",
             "max",
             "?t",
             "(?p :post/tag* ?t)",
@@ -103,14 +103,14 @@ async fn it_refuses_a_gather_of_one() -> Result<()> {
             "(?p :post/tag* ?t)",
         ),
         (
-            "(select [?p] (?p :post/title _) (?p :post/tag ?t) (?n = (count ?t)) (?n > 0))",
+            "(query (deduce (my:row :my/row* [?p])) (?p :post/title _) (?p :post/tag ?t) (?n = (count ?t)) (?n > 0))",
             "count",
             "?t",
             "(?p :post/tag* ?t)",
         ),
         // One of an owner who is one of a todo.
         (
-            "(select [?todo (count ?team)]
+            "(query (deduce (my:row :my/row* [?todo (count ?team)]))
                (?todo :todo/owner _) (?todo :todo/owner ?o) (?o :person/team ?team))",
             "count",
             "?team",
@@ -140,21 +140,21 @@ async fn it_refuses_a_gather_of_one() -> Result<()> {
         ),
         // One that may be missing is one at most.
         (
-            "(select [?p (count ?t)] (?p :post/title _) (?p :post/tag (option ?t)))",
+            "(query (deduce (my:row :my/row* [?p (count ?t)])) (?p :post/title _) (?p :post/tag (option ?t)))",
             "count",
             "?t",
-            "(?p :post/tag* ?t)",
+            "(?p :post/tag* (option ?t))",
         ),
         // What is worked out of one is one, and no star makes it more.
         (
-            "(select [?p (max ?up)] (?p :post/title ?t) (?t text-upper-case ?up))",
+            "(query (deduce (my:row :my/row* [?p (max ?up)])) (?p :post/title ?t) (?t text-upper-case ?up))",
             "max",
             "?up",
             "",
         ),
         // A record of what is one each.
         (
-            "(select [?p (distinct [?title ?t])]
+            "(query (deduce (my:row :my/row* [?p (distinct [?title ?t])]))
                (?p :todo/owner _) (?p :post/title ?title) (?p :post/tag ?t))",
             "distinct",
             "[?title ?t]",
@@ -162,7 +162,7 @@ async fn it_refuses_a_gather_of_one() -> Result<()> {
         ),
         // The one a field of a record is picked by.
         (
-            "(rule (deduce (?s :shop/newest {:at (max ?at) :item ?i})) (?s :person/team ?i) (?i :item/at ?at))",
+            "(rule (deduce (?s :shop/newest (max {:at ?at :item ?i} :by ?at))) (?s :person/team ?i) (?i :item/at ?at))",
             "max",
             "?at",
             "(?i :item/at* ?at)",
@@ -278,7 +278,7 @@ async fn it_shows_the_line_of_a_variable_called_v() -> Result<()> {
             "(?p :post/tag* ?v)",
         ),
         (
-            "(select [?p (count ?v)] (?p :post/title _) (?p :post/tag ?v))",
+            "(query (deduce (my:row :my/row* [?p (count ?v)])) (?p :post/title _) (?p :post/tag ?v))",
             "?v",
             "(?p :post/tag* ?v)",
         ),
@@ -309,12 +309,12 @@ async fn it_gathers_all_with_the_star() -> Result<()> {
     for (text, read, expected) in [
         (
             "(rule (deduce (?p :post/tags (count ?t))) (?p :post/title _) (?p :post/tag* ?t))",
-            "(select (?p :post/tags ?n))",
+            "(?p :post/tags ?n)",
             vec!["(p:1 :post/tags 2)", "(p:2 :post/tags 0)"],
         ),
         (
             "(rule (deduce (?p :post/most (max ?t))) (?p :post/tag* ?t))",
-            "(select (?p :post/most ?t))",
+            "(?p :post/most ?t)",
             vec!["(p:1 :post/most \"y\")"],
         ),
     ] {
@@ -336,27 +336,27 @@ async fn it_gathers_all_with_the_star() -> Result<()> {
 async fn it_takes_a_gather_of_many_things() -> Result<()> {
     for (text, expected) in [
         // Of no group: every post's tag.
-        ("(select [(count ?t)] (?p :post/tag ?t))", vec!["[1]"]),
+        ("(query (deduce (my:row :my/row* [(count ?t)])) (?p :post/tag ?t))", vec!["[1]"]),
         // The items of a shop, each with the one shop it has.
         (
-            "(select [?s (count ?i)] (_ :item/shop ?s) (?i :item/shop ?s) (?i :item/at _))",
+            "(query (deduce (my:row :my/row* [?s (count ?i)])) (_ :item/shop ?s) (?i :item/shop ?s) (?i :item/at _))",
             vec!["[s:1 2]"],
         ),
         // The time each item has, and the item beside the greatest.
         (
-            "(rule (deduce (?s :shop/newest {:at (max ?at) :item ?i})) (?i :item/shop ?s) (?i :item/at ?at))
-             (select (?s :shop/newest ?r))",
+            "(rule (deduce (?s :shop/newest (max {:at ?at :item ?i} :by ?at))) (?i :item/shop ?s) (?i :item/at ?at))
+             (?s :shop/newest ?r)",
             vec!["(s:1 :shop/newest {:at 2 :item i:2})"],
         ),
         // Todos of a team, through each owner.
         (
-            "(select [?team (count ?todo)]
+            "(query (deduce (my:row :my/row* [?team (count ?todo)]))
                (_ :person/team ?team) (?o :person/team ?team) (?todo :todo/owner ?o))",
             vec!["[team:1 2]"],
         ),
         // A constant says nothing of a star.
         (
-            "(select [?p (count ?one)] (?p :post/title \"A\") (?one = 1))",
+            "(query (deduce (my:row :my/row* [?p (count ?one)])) (?p :post/title \"A\") (?one = 1))",
             vec!["[p:1 1]"],
         ),
     ] {
@@ -437,13 +437,13 @@ async fn it_runs_one_that_is_stored_or_a_peers() -> Result<()> {
         .await?;
     for notebook in [&mut one, &mut other] {
         notebook.reopen(&[CLAIMS])?;
-        let mut rows = notebook.submit("(select (?p :post/tags ?n))").await?.0;
+        let mut rows = notebook.submit("(?p :post/tags ?n)").await?.0;
         rows.sort();
         assert_eq!(rows, ["(p:1 :post/tags 1)", "(p:2 :post/tags 0)"]);
-        let titles = notebook.submit("(select (p:1 :post/title ?t))").await?.0;
+        let titles = notebook.submit("(p:1 :post/title ?t)").await?.0;
         assert_eq!(titles, ["(p:1 :post/title \"A\")"]);
         let aside = "(concept :rule/quarantined :the dialog.rule/quarantined :as entity)
-                     (select (?r :rule/quarantined* ?v))";
+                     (?r :rule/quarantined* ?v)";
         assert_eq!(notebook.submit(aside).await?.0, Vec::<String>::new());
         let told = notebook.submit(WARNING).await?.0;
         assert!(

@@ -101,7 +101,7 @@ async fn planted(notebook: &Notebook, the: &str, of: &str, is: dialog_query::Val
     Ok(())
 }
 
-/// The subjects `(select premises extra)` answers, or what refused it.
+/// The subjects a query of `premises` and `extra` answers, or what refused it.
 async fn answered(
     notebook: &mut Notebook,
     premises: &str,
@@ -418,14 +418,14 @@ async fn it_types_a_concept_field_by_every_clause_that_reads_it() -> Result<()> 
         Err(error) => matches!(error.downcast_ref::<Error>(), Some(Error::Mistyped(_))),
     };
     assert!(refused, "{submitted:?}");
-    let (rows, _) = notebook.submit("(select (?p :dst/n ?v))").await?;
+    let (rows, _) = notebook.submit("(?p :dst/n ?v)").await?;
     assert!(rows.is_empty(), "{rows:?}");
     Ok(())
 }
 
 /// An arithmetic operand that holds no number is `Error::Mistyped` at the
 /// check, naming it, wherever the arithmetic stands: directly and under
-/// `unless`, a difference, a product and a chained sum. Nothing is
+/// `unless`, a difference and a product; directly, a chained sum. Nothing is
 /// written of it.
 #[dialog_common::test]
 async fn it_refuses_an_infix_operand_of_no_number_wherever_it_stands() -> Result<()> {
@@ -436,7 +436,13 @@ async fn it_refuses_an_infix_operand_of_no_number_wherever_it_stands() -> Result
         "([?o 1] math-sum ?s) ([?s 2] math-sum ?r)",
     ] {
         for stands in [arithmetic.to_string(), format!("(unless {arithmetic})")] {
-            let document = format!("(select [?p ?r] (?p :src/n ?r) (?p :src/t ?o) {stands})");
+            // An `unless` is of one condition.
+            if stands.starts_with("(unless") && arithmetic.contains(") (") {
+                continue;
+            }
+            let document = format!(
+                "(query (deduce (my:row :my/row* [?p ?r])) (?p :src/n ?r) (?p :src/t ?o) {stands})"
+            );
             let refused = refusals(&document);
             if !matches!(refused.as_slice(), [Error::Mistyped(m)] if m.variable == "?o") {
                 wrong.push(format!("{document}: {refused:?}"));
@@ -463,7 +469,7 @@ async fn it_refuses_an_infix_operand_of_no_number_wherever_it_stands() -> Result
         Err(error) => matches!(error.downcast_ref::<Error>(), Some(Error::Mistyped(_))),
     };
     assert!(refused, "{submitted:?}");
-    let (rows, _) = notebook.submit("(select (?p :dst/any ?v))").await?;
+    let (rows, _) = notebook.submit("(?p :dst/any ?v)").await?;
     assert!(rows.is_empty(), "{rows:?}");
     Ok(())
 }
@@ -549,11 +555,11 @@ async fn it_refuses_a_number_written_out_tied_to_a_variable_of_two_number_types(
         }
     }
     for document in [
-        "(select [?p ?x] (?p :src/f2 ?x) (?x = 0.1))",
-        "(select [?p ?x] (?p :src/f2 ?x) (?q :src/f2 ?x) (?x = 0.1))",
-        "(select [?p ?x] (?p :src/any ?x) (?p :src/f2 ?x) (unless (?x = 0.1)))",
-        "(select [?p ?x] (?p :src/any ?x) (?p :src/f2 ?x) (?x <= 0.1) (?x >= 0.1))",
-        "(select [?p ?x] (?p :src/any ?x) (?p :src/f2 ?y) (?x = 0.1))",
+        "(query (deduce (my:row :my/row* [?p ?x])) (?p :src/f2 ?x) (?x = 0.1))",
+        "(query (deduce (my:row :my/row* [?p ?x])) (?p :src/f2 ?x) (?q :src/f2 ?x) (?x = 0.1))",
+        "(query (deduce (my:row :my/row* [?p ?x])) (?p :src/any ?x) (?p :src/f2 ?x) (unless (?x = 0.1)))",
+        "(query (deduce (my:row :my/row* [?p ?x])) (?p :src/any ?x) (?p :src/f2 ?x) (?x <= 0.1) (?x >= 0.1))",
+        "(query (deduce (my:row :my/row* [?p ?x])) (?p :src/any ?x) (?p :src/f2 ?y) (?x = 0.1))",
         "(deduce {:when #{(?p :src/f ?x) (?p :src/g ?x) (?x = 0.1)} :assert #{(?p :dst/any ?x)}})",
         "(concept :c/w :the xyz.c/w :as {:x any}) (rule (deduce (?p :c/w {:x ?x})) (?p :src/any ?x) (?x = 0.1))",
     ] {
@@ -601,13 +607,13 @@ async fn it_refuses_a_number_written_out_tied_to_a_variable_of_two_number_types(
         Err(error) => error.downcast_ref::<Error>().is_some_and(refused),
     };
     assert!(refused, "{submitted:?}");
-    let (rows, _) = notebook.submit("(select (?p :dst/any ?v))").await?;
+    let (rows, _) = notebook.submit("(?p :dst/any ?v)").await?;
     assert!(rows.is_empty(), "{rows:?}");
     // Read as `any` and as `float`, it concludes x:1.
     notebook
         .submit("(deduce {:when #{(?p :src/any ?x) (?p :src/f2 ?x) (?x = 0.1)} :assert #{(?p :dst/any ?x)}})")
         .await?;
-    let (rows, _) = notebook.submit("(select (?p :dst/any ?v))").await?;
+    let (rows, _) = notebook.submit("(?p :dst/any ?v)").await?;
     assert_eq!(rows.len(), 1, "{rows:?}");
     assert!(rows[0][1..].starts_with("x:1 "), "{rows:?}");
     Ok(())

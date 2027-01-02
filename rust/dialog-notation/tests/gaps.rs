@@ -50,7 +50,7 @@ const DERIVED_KEYED: &str = r#"
 /// rule's body: each item is listed under its title.
 #[dialog_common::test]
 #[ignore = "known gap: a keyed collection a rule derives reads back empty in another rule's \
-            body: the select answers both entries, `(select (?item :item/listed {:key ?key}))` \
+            body: the select answers both entries, `(?item :item/listed {:key ?key})` \
             answers `[]`"]
 async fn it_reads_a_derived_keyed_collection_in_another_rules_body() -> Result<()> {
     let mut notebook = Notebook::open().await?;
@@ -61,7 +61,7 @@ async fn it_reads_a_derived_keyed_collection_in_another_rules_body() -> Result<(
     )
     .await?;
     assert_eq!(
-        rows(&mut notebook, "(select (list:1 :list/at {?key ?item}))").await?,
+        rows(&mut notebook, "(list:1 :list/at {?key ?item})").await?,
         [
             "(app.list.at {:of list:1 :Apples item:a})",
             "(app.list.at {:of list:1 :Bread item:b})"
@@ -69,7 +69,7 @@ async fn it_reads_a_derived_keyed_collection_in_another_rules_body() -> Result<(
         "the select reads what the rule derives"
     );
     assert_eq!(
-        rows(&mut notebook, "(select (?item :item/listed {:key ?key}))").await?,
+        rows(&mut notebook, "(?item :item/listed {:key ?key})").await?,
         [
             r#"(concept.item {:of item:a :listed {:key "Apples"}})"#,
             r#"(concept.item {:of item:b :listed {:key "Bread"}})"#
@@ -107,11 +107,7 @@ async fn it_reads_unless_over_a_concepts_record() -> Result<()> {
     )
     .await?;
     assert_eq!(
-        rows(
-            &mut notebook,
-            "(select (?item :item/plain {:title ?title}))"
-        )
-        .await?,
+        rows(&mut notebook, "(?item :item/plain {:title ?title})").await?,
         [
             r#"(concept.item {:of item:b :plain {:title "Bread"}})"#,
             r#"(concept.item {:of item:c :plain {:title "Cheese"}})"#
@@ -140,11 +136,7 @@ async fn it_reads_unless_over_a_concepts_record_with_a_free_field() -> Result<()
     )
     .await?;
     assert_eq!(
-        rows(
-            &mut notebook,
-            "(select (?item :item/plain {:title ?title}))"
-        )
-        .await?,
+        rows(&mut notebook, "(?item :item/plain {:title ?title})").await?,
         [r#"(concept.item {:of item:c :plain {:title "Cheese"}})"#]
     );
     Ok(())
@@ -162,7 +154,7 @@ const TITLES: &str = r#"
     (concept :doc/edited-title :the app.doc/edited-title :as text)"#;
 
 /// The card a select answers.
-const CARD: &str = "(select (?d :doc/card {:title ?t}))";
+const CARD: &str = "(?d :doc/card {:title ?t})";
 
 /// A card's row.
 fn card(title: &str) -> String {

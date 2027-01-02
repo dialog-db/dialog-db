@@ -42,7 +42,7 @@ async fn it_ends_a_name_with_what_tells_its_key_apart() -> Result<()> {
         rows.sort();
         Ok(rows)
     };
-    let every = "(select (?p :person/end ?end))";
+    let every = "(?p :person/end ?end)";
     assert_eq!(
         ends(every).await?,
         [
@@ -82,7 +82,7 @@ async fn it_takes_a_length_of_every_type_of_number() -> Result<()> {
   ({{:text ?text :length ?length}} text-suffix ?end))"#
             ))
             .await?;
-        let (rows, _) = notebook.submitted("(select (?k :key/end ?end))").await?;
+        let (rows, _) = notebook.submitted("(?k :key/end ?end)").await?;
         assert_eq!(rows, ["(k:1 :key/end \"dé\")"], "{kind}");
     }
     for (kind, written) in [("integer", "-1"), ("float", "2.5"), ("float", "-2.0")] {
@@ -97,7 +97,7 @@ async fn it_takes_a_length_of_every_type_of_number() -> Result<()> {
             .await?;
         let (rows, _) = notebook
             .submitted(
-                "(select {:k ?k :text ?text} (?k :key/text ?text) (?k :key/keep ?length) \
+                "(query (deduce (my:row :my/row* {:k ?k :text ?text})) (?k :key/text ?text) (?k :key/keep ?length) \
                  ({:text ?text :length ?length} text-suffix ?end))",
             )
             .await?;

@@ -112,7 +112,7 @@ async fn it_reads_a_set_of_as_many_members_as_are_written() -> Result<()> {
             vec![r#"[s:1 "a"]"#],
         ),
     ] {
-        let select = format!("(select {head} {premises})");
+        let select = format!("(query (deduce (my:row :my/row* {head})) {premises})");
         let mut expected = expected;
         let found = answers(&mut notebook, &select).await?;
         expected.dedup();
@@ -124,7 +124,11 @@ async fn it_reads_a_set_of_as_many_members_as_are_written() -> Result<()> {
             let mut fresh = open().await?;
             let rule = format!("(rule (deduce (?s :o/a* {head})) {premises})");
             answers(&mut fresh, &rule).await?;
-            let concluded = answers(&mut fresh, "(select [?v] (?s :o/a* ?v))").await?;
+            let concluded = answers(
+                &mut fresh,
+                "(query (deduce (my:row :my/row* [?v])) (?s :o/a* ?v))",
+            )
+            .await?;
             let expected: Vec<String> = expected.iter().map(|row| format!("[{row}]")).collect();
             assert_eq!(concluded, expected, "{rule}");
         }
@@ -139,7 +143,7 @@ async fn it_shows_the_rule_it_stores() -> Result<()> {
     let mut notebook = open().await?;
     let rule = r#"(rule (deduce (?s :o/a [?x ?y])) (?s :s/set #{["tag" ?x] ?y}))"#;
     answers(&mut notebook, rule).await?;
-    let stored = "(select (?rule :syntax `(rule ... _)))";
+    let stored = "(?rule :syntax `(rule ... _))";
     let shown = answers(&mut notebook, stored).await?;
     assert_eq!(shown.len(), 1, "{shown:?}");
     let form = (shown[0].split_once('\'')).context("no form")?.1;
@@ -156,7 +160,7 @@ async fn it_refuses_a_member_no_count_tells() -> Result<()> {
     for text in [
         "(rule (deduce (?s :o/a ?x)) (?s :s/set #{?x ... ?rest}))",
         "(rule (deduce (?s :o/a 1)) (?s :s/name ?x) (unless (?s :s/set #{?x})))",
-        "(select [?pair] (?s :s/name ?x) (?pair = #{?x 9}))",
+        "(query (deduce (my:row :my/row* [?x])) (?s :s/name ?x) (?pair = #{?x 9}))",
     ] {
         let Err(refused) = notebook.submit(text).await else {
             anyhow::bail!("{text} is taken");
@@ -167,7 +171,7 @@ async fn it_refuses_a_member_no_count_tells() -> Result<()> {
         );
     }
     assert!(
-        answers(&mut notebook, "(select (?r :syntax `(rule ... _)))")
+        answers(&mut notebook, "(?r :syntax `(rule ... _))")
             .await?
             .is_empty()
     );
@@ -191,16 +195,20 @@ async fn it_reads_a_member_as_the_value_of_a_fact() -> Result<()> {
         let premises = format!("(?s :s/set ?set) (?set collection-member {member})");
         let mut expected = expected;
         expected.sort_unstable();
-        let select = format!("(select [?s ?x] {premises})");
+        let select = format!("(query (deduce (my:row :my/row* [?s ?x])) {premises})");
         assert_eq!(answers(&mut notebook, &select).await?, expected, "{select}");
         let rule = format!("(rule (deduce (?s :o/a ?x)) {premises})");
         answers(&mut notebook, &rule).await?;
         assert_eq!(
-            answers(&mut notebook, "(select [?s ?x] (?s :o/a ?x))").await?,
+            answers(
+                &mut notebook,
+                "(query (deduce (my:row :my/row* [?s ?x])) (?s :o/a ?x))"
+            )
+            .await?,
             expected,
             "{rule}"
         );
-        let shown = answers(&mut notebook, "(select (?r :syntax `(rule ... _)))").await?;
+        let shown = answers(&mut notebook, "(?r :syntax `(rule ... _))").await?;
         let [shown] = shown.as_slice() else {
             anyhow::bail!("{shown:?}");
         };
@@ -208,7 +216,7 @@ async fn it_reads_a_member_as_the_value_of_a_fact() -> Result<()> {
         let premises = format!("(?s :s/set ?set) (?set collection-member {said})");
         assert!(shown.contains(&premises), "{shown}");
         // Found by what its author wrote.
-        let find = format!("(select (?r :syntax `{rule}))");
+        let find = format!("(?r :syntax `{rule})");
         assert_eq!(answers(&mut notebook, &find).await?.len(), 1, "{find}");
     }
     Ok(())
@@ -230,10 +238,14 @@ async fn it_keeps_a_stored_rule_that_reads_exactly_a_member() -> Result<()> {
     .await?;
     notebook.reopen(&[STORED])?;
     assert_eq!(
-        answers(&mut notebook, "(select [?s ?x] (?s :o/a ?x))").await?,
+        answers(
+            &mut notebook,
+            "(query (deduce (my:row :my/row* [?s ?x])) (?s :o/a ?x))"
+        )
+        .await?,
         ["[s:9 1]"]
     );
-    let forms = answers(&mut notebook, "(select (_ :syntax ?form))").await?;
+    let forms = answers(&mut notebook, "(_ :syntax ?form)").await?;
     let shown: Vec<&String> = (forms.iter())
         .filter(|form| form.contains("collection-member"))
         .collect();
@@ -254,7 +266,8 @@ async fn it_shows_the_part_it_refuses_as_it_is_written() -> Result<()> {
             "{:a ?x :b [\"c\" 1 _]}",
         ),
     ] {
-        let select = format!("(select [?s] (?s :s/set ?all) (?all = {set}))");
+        let select =
+            format!("(query (deduce (my:row :my/row* [?s])) (?s :s/set ?all) (?all = {set}))");
         let Err(refused) = notebook.submit(&select).await else {
             anyhow::bail!("{select} is taken");
         };

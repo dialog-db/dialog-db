@@ -171,8 +171,8 @@ async fn stops_each_kind<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
         assert_eq!(before.contains(&"dialog.meta/name".to_string()), name);
         rules.push((text, rule.clone(), before));
     }
-    let loud = "(select (?i :x/loud ?t))";
-    let logged = "(select (?i :x/log ?t))";
+    let loud = "(?i :x/loud ?t)";
+    let logged = "(?i :x/log ?t)";
     assert_eq!(desk.rows(loud).await?.len(), 1);
 
     for (_, rule, before) in &rules {
@@ -215,12 +215,12 @@ async fn takes_a_claim<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
     desk.apply("(assert (item:1 :x/title \"milk\"))").await?;
     desk.apply(&format!("(uninstall {title})")).await?;
     assert!(desk.stored(title).await?.is_empty());
-    assert!(desk.apply("(select (?i :x/title ?t))").await.is_err());
+    assert!(desk.apply("(?i :x/title ?t)").await.is_err());
     let again = desk.apply(&format!("(uninstall {title})")).await;
     assert_eq!(not_installed(again.expect_err("it is gone"))?, *title);
     desk.apply("(concept :x/title :the demo.x/title :as text)")
         .await?;
-    assert_eq!(desk.rows("(select (?i :x/title ?t))").await?.len(), 1);
+    assert_eq!(desk.rows("(?i :x/title ?t)").await?.len(), 1);
     Ok(())
 }
 on_both!(
@@ -371,11 +371,11 @@ async fn it_counts_no_definition_out_of_force() -> Result<()> {
     }
     let second = desk.install(other).await?.remove(0);
     desk.apply("(assert (item:1 :x/title \"milk\"))").await?;
-    assert_eq!(desk.rows("(select (?i :x/quiet ?t))").await?.len(), 1);
+    assert_eq!(desk.rows("(?i :x/quiet ?t)").await?.len(), 1);
     for report in ["quarantined", "invalid", "error"] {
         let select = format!(
             "(concept :rule/{report} :the dialog.rule/{report} :as any) \
-             (select (?r :rule/{report}* ?why))"
+             (?r :rule/{report}* ?why)"
         );
         assert_eq!(desk.rows(&select).await?, [""; 0], "{report}");
     }
@@ -387,7 +387,7 @@ async fn it_counts_no_definition_out_of_force() -> Result<()> {
 /// the command, and neither does one that reads a rule the document uninstalls.
 async fn runs_nothing_it_uninstalls<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
     desk.apply(CLAIMS).await?;
-    let logged = "(select (?i :x/log ?t))";
+    let logged = "(?i :x/log ?t)";
     for first in [true, false] {
         let effect = desk.install(EFFECT).await?.remove(0);
         let gone = format!("(uninstall {effect})");
@@ -457,7 +457,7 @@ async fn expands_by_what_stands<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
     }
     desk.apply(&format!("{gone} {new} (app/greet item:1)"))
         .await?;
-    let logged = "(select (?i :x/log ?t))";
+    let logged = "(?i :x/log ?t)";
     assert_eq!(desk.rows(logged).await?, ["(item:1 :x/log \"welcome\")"]);
     assert!(!desk.in_force(&old).await?);
 
@@ -536,7 +536,7 @@ async fn it_refuses_an_uninstall_inside_an_effect() -> Result<()> {
 
 /// Every error the space reports of its stored rules, by rule.
 const ERRORS: &str = "(concept :rule/error :the dialog.rule/error :as any)
-(select (?r :rule/error* ?why))";
+(?r :rule/error* ?why)";
 
 /// Lands `facts` of `entity` as a peer's, by the path a peer's data takes,
 /// which refuses nothing.
@@ -606,9 +606,9 @@ async fn takes_a_body_that_is_no_rule_whole<E: Writer>(desk: Desk<'_, E>) -> Res
         assert_eq!(desk.body(&sound).await?, own);
     }
     desk.apply("(assert (item:1 :x/title \"milk\"))").await?;
-    assert_eq!(desk.rows("(select (?i :x/loud ?t))").await?, [""; 0]);
+    assert_eq!(desk.rows("(?i :x/loud ?t)").await?, [""; 0]);
     desk.install(RULE).await?;
-    assert_eq!(desk.rows("(select (?i :x/loud ?t))").await?.len(), 1);
+    assert_eq!(desk.rows("(?i :x/loud ?t)").await?.len(), 1);
     Ok(())
 }
 
@@ -638,8 +638,8 @@ async fn leaves_what_another_rule_holds<E: Writer>(desk: Desk<'_, E>) -> Result<
     let bodies: Vec<_> = bodies.map(|(_, is)| is).collect();
     assert!(matches!(bodies.as_slice(), [one] if **one != copied));
     assert_eq!(desk.facts(&other).await?, held);
-    assert_eq!(desk.rows("(select (?i :x/loud ?t))").await?, [""; 0]);
-    assert_eq!(desk.rows("(select (?i :x/quiet ?t))").await?.len(), 1);
+    assert_eq!(desk.rows("(?i :x/loud ?t)").await?, [""; 0]);
+    assert_eq!(desk.rows("(?i :x/quiet ?t)").await?.len(), 1);
     assert_eq!(desk.rows(ERRORS).await?, [""; 0]);
     Ok(())
 }
@@ -731,7 +731,7 @@ async fn takes_crossed_copies<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
         assert!(!desk.in_force(&sound).await?, "{head}");
         assert_eq!(desk.body(&sound).await?, own, "{head}");
         assert_eq!(desk.facts(&other).await?, before, "{head}");
-        let answered = desk.rows(&format!("(select (?i :x/{head} ?t))")).await?;
+        let answered = desk.rows(&format!("(?i :x/{head} ?t)")).await?;
         assert!(
             matches!(answered.as_slice(), [one] if one.contains("item:2")),
             "{head}: {answered:?}"
@@ -774,8 +774,8 @@ async fn retracts_beside_a_body_a_peer_stored<E: Writer>(desk: Desk<'_, E>) -> R
         assert!(!desk.in_force(&sound).await?);
         assert_eq!(desk.body(&sound).await?, stray, "what a peer stored stays");
         assert_eq!(desk.facts(&other).await?, held);
-        assert_eq!(desk.rows("(select (?i :x/loud ?t))").await?, [""; 0]);
-        assert_eq!(desk.rows("(select (?i :x/quiet ?t))").await?.len(), 1);
+        assert_eq!(desk.rows("(?i :x/loud ?t)").await?, [""; 0]);
+        assert_eq!(desk.rows("(?i :x/quiet ?t)").await?.len(), 1);
         desk.apply(&format!("(uninstall {sound})")).await?;
         // What its form said of it is no part of a rule.
         assert_eq!(desk.stored(&sound).await?, ["dialog.meta/name"]);

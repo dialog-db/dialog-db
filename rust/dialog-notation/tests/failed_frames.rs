@@ -119,7 +119,7 @@ fn shown() -> Result<Subscription> {
     let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
     let declared = check(&analyzer, PAGE);
     analyzer.applied(&declared);
-    let checked = check(&analyzer, "(select (?p :page/body {:html ?body}))");
+    let checked = check(&analyzer, "(?p :page/body {:html ?body})");
     if let Some(refused) = declared.refusals().chain(checked.refusals()).next() {
         bail!("refused: {} {:?}", refused.message, refused.path);
     }

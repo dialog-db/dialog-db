@@ -557,12 +557,12 @@ pub const CORPUS: &[Macro] = &[
         cases: &[
             same(
                 "the greatest",
-                "(rule (deduce (?t :todo/best {:rank (max ?rank) :title ?title}))
+                "(rule (deduce (?t :todo/best (max {:rank ?rank :title ?title} :by ?rank)))
   (?t :todo/rank* ?rank) (?t :todo/title ?title))",
             ),
             same(
                 "the least",
-                "(rule (deduce (?t :todo/first {:rank (min ?rank) :title ?title}))
+                "(rule (deduce (?t :todo/first (min {:rank ?rank :title ?title} :by ?rank)))
   (?t :todo/rank* ?rank) (?t :todo/title ?title))",
             ),
         ],

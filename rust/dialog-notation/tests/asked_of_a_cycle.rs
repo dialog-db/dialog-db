@@ -56,10 +56,9 @@ const READER: &str = "(rule (deduce (?x :out/in* ?v))
 const CONSTANT: &str = "(rule (deduce (?x :out/in* ?v)) (?x :k/r* ?v :in :memory))";
 /// Picks one value of the relation, from outside its cycle.
 const PICK: &str = "(rule (deduce (?x :out/in* ?v)) (?x :k/r* ?v-each) (?v = (max ?v-each)))";
-const RELATION: &str = "(select (?x :k/r* ?v))";
-const OUT: &str = "(select (?x :out/in* ?v))";
-const ERRORS: &str =
-    "(concept :rule/error :the dialog.rule/error :as text) (select (?r :rule/error* ?v))";
+const RELATION: &str = "(?x :k/r* ?v)";
+const OUT: &str = "(?x :out/in* ?v)";
+const ERRORS: &str = "(concept :rule/error :the dialog.rule/error :as text) (?r :rule/error* ?v)";
 const BOTH: [&str; 2] = ["(p:1 :k/r* 5)", "(p:2 :k/r* 5)"];
 
 /// A rule outside the cycle that asks is saved, whichever comes last, and the
@@ -100,7 +99,7 @@ const LINKS: &str =
 (concept :o/via :the app.o/via :as entity)
 (assert (n:1 :d/link* n:2)) (assert (n:2 :d/link* n:3))
 (rule (deduce (?x :o/reach* ?v)) (?x :d/link* ?v))";
-const REACH: &str = "(select (?x :o/reach* ?v))";
+const REACH: &str = "(?x :o/reach* ?v)";
 /// What the rule of `LINKS` gives alone, and with a recursive one.
 const HOPS: [&str; 2] = ["(n:1 :o/reach* n:2)", "(n:2 :o/reach* n:3)"];
 const PATHS: [&str; 3] = [HOPS[0], "(n:1 :o/reach* n:3)", HOPS[1]];

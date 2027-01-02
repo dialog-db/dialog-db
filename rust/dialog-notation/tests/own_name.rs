@@ -16,7 +16,7 @@ use session::Notebook;
 use anyhow::Result;
 
 const CLAIM: &str = "(concept :k/n :the app.k/n :as any)\n(assert (t:1 :k/n 3))";
-const HELD: &str = "(select (?t :k/n ?v))";
+const HELD: &str = "(?t :k/n ?v)";
 
 /// Submit `texts` in turn, and expect the last refused for putting what is
 /// read of `relation` in a value of it again, with `:k/n` answered as
@@ -141,7 +141,7 @@ async fn it_takes_the_concept_under_another_name() -> Result<()> {
                 "(concept :k/c :the app.k/n :as any)\n(assert (t:1 :k/c 3))",
                 "(concept :app-k/m :the app.k/m :as {:left any}) (rule (deduce (?t :app-k/m {:left ?n})) (?t :k/c ?n))",
             ],
-            "(select (?t :app-k/m ?v))",
+            "(?t :app-k/m ?v)",
             "(t:1 :app-k/m {:left 3})",
         ),
         (
@@ -149,7 +149,7 @@ async fn it_takes_the_concept_under_another_name() -> Result<()> {
                 CLAIM,
                 "(concept :app-k/c :the app.k/c :as {:left any}) (rule (deduce (?t :app-k/c {:left ?n})) (?t :k/n ?n))",
             ],
-            "(select (?t :app-k/c ?v))",
+            "(?t :app-k/c ?v)",
             "(t:1 :app-k/c {:left 3})",
         ),
     ] {
@@ -242,11 +242,11 @@ async fn it_takes_a_concept_that_reads_the_member_it_concludes() -> Result<()> {
                 false => concept.to_string(),
             };
             notebook.submit(&saved).await?;
-            let (rows, _) = notebook.submit("(select (?t :k/n ?v))").await?;
+            let (rows, _) = notebook.submit("(?t :k/n ?v)").await?;
             assert_eq!(rows, [format!("(t:1 :k/n {value})")], "{claim} {together}");
             let errors = "(concept :rule/error :the dialog.rule/error :as text)";
             notebook.submit(errors).await?;
-            let (errors, _) = notebook.submit("(select (?r :rule/error* ?e))").await?;
+            let (errors, _) = notebook.submit("(?r :rule/error* ?e)").await?;
             assert!(errors.is_empty(), "{claim} {together}: {errors:?}");
         }
     }

@@ -85,7 +85,7 @@ async fn it_holds_while_its_premises_do() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     notebook.submit(CLAIMS).await?;
     notebook.submit(OPEN).await?;
-    let open = "(select (?item :grocery/open ?name))";
+    let open = "(?item :grocery/open ?name)";
     let milk = ["(item:1 :grocery/open \"milk\")"];
     assert!(rows(&mut notebook, open).await?.is_empty());
     notebook
@@ -112,7 +112,7 @@ async fn it_stores_a_fact_with_no_premise() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     notebook.submit(CLAIMS).await?;
     notebook.submit(fact).await?;
-    let open = "(select (?item :grocery/open ?name))";
+    let open = "(?item :grocery/open ?name)";
     assert_eq!(rows(&mut notebook, open).await?.len(), 1);
     notebook
         .submit("(retract (item:1 :grocery/open \"milk\"))")
@@ -159,11 +159,7 @@ async fn it_concludes_through_the_claim_of_its_relation() -> Result<()> {
              (assert (item:1 :grocery/name \"milk\"))",
         )
         .await?;
-    let entries = rows(
-        &mut notebook,
-        "(select (?item :grocery/aisle* {?name ?aisle}))",
-    )
-    .await?;
+    let entries = rows(&mut notebook, "(?item :grocery/aisle* {?name ?aisle})").await?;
     assert_eq!(entries.len(), 1, "{entries:?}");
     let weight = "(rule (deduce (?item :grocery/weight ?count)) (?item :grocery/count ?count))";
     let error = refused(&format!("{MORE} {weight}"))?;
@@ -319,8 +315,8 @@ async fn it_concludes_each_of_several() -> Result<()> {
              (assert (item:1 :grocery/name \"milk\"))",
         )
         .await?;
-    let done = "(select (?i :grocery/done ?d))";
-    let tag = "(select (?i :grocery/tag* ?t))";
+    let done = "(?i :grocery/done ?d)";
+    let tag = "(?i :grocery/tag* ?t)";
     assert_eq!(
         rows(&mut notebook, done).await?,
         ["(item:1 :grocery/done true)"]
@@ -369,8 +365,8 @@ async fn it_concludes_each_relation_of_a_row() -> Result<()> {
         notebook
             .submit("(assert (item:1 :grocery/name \"milk\"))")
             .await?;
-        let done = "(select (?i :grocery/done ?d))";
-        let tag = "(select (?i :grocery/tag* ?t))";
+        let done = "(?i :grocery/done ?d)";
+        let tag = "(?i :grocery/tag* ?t)";
         assert_eq!(
             rows(&mut notebook, done).await?,
             ["(item:1 :grocery/done true)"],
@@ -402,7 +398,7 @@ async fn it_reads_a_rule_about_syntax_of_several_deduces() -> Result<()> {
     assert_eq!(said.len(), 1, "{said:?}");
     assert!(said[0].message.contains("soon gone"), "{said:?}");
     assert_eq!(
-        rows(&mut notebook, "(select (?i :grocery/done ?d))").await?,
+        rows(&mut notebook, "(?i :grocery/done ?d)").await?,
         ["(item:1 :grocery/done true)"]
     );
     Ok(())
@@ -539,7 +535,7 @@ fn it_refuses_premises_where_nothing_is_concluded() -> Result<()> {
 /// what always holds is stored.
 #[dialog_common::test]
 async fn a_macro_gives_a_rule() -> Result<()> {
-    let open = "(select (?item :grocery/open \"yes\"))";
+    let open = "(?item :grocery/open \"yes\")";
     let mut notebook = Notebook::open().await?;
     notebook.submit(CLAIMS).await?;
     notebook

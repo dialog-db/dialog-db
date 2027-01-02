@@ -38,6 +38,8 @@ mod any_layer;
 mod any_number_heads;
 #[path = "apply.rs"]
 mod apply;
+#[path = "asked_members.rs"]
+mod asked_members;
 #[path = "asked_of_a_cycle.rs"]
 mod asked_of_a_cycle;
 #[path = "assert_rule.rs"]
@@ -363,6 +365,8 @@ mod made_numbers;
 mod many_negated;
 #[path = "match_bound.rs"]
 mod match_bound;
+#[path = "max_fields.rs"]
+mod max_fields;
 #[path = "member_election.rs"]
 mod member_election;
 #[path = "merge_order.rs"]
@@ -387,6 +391,8 @@ mod negated_patterns;
 mod never_holds;
 #[path = "new_entry.rs"]
 mod new_entry;
+#[path = "newcomer.rs"]
+mod newcomer;
 #[path = "no_order.rs"]
 mod no_order;
 #[path = "node_chain.rs"]
@@ -482,6 +488,8 @@ mod picked_trips;
 mod places;
 #[path = "plain_is_one.rs"]
 mod plain_is_one;
+#[path = "plain_rule_under_a_view.rs"]
+mod plain_rule_under_a_view;
 #[path = "plan_order.rs"]
 mod plan_order;
 #[path = "policy.rs"]
@@ -501,6 +509,8 @@ mod premised;
 mod primitive_writes;
 #[path = "query.rs"]
 mod query;
+#[path = "query_rules.rs"]
+mod query_rules;
 #[path = "query_word.rs"]
 mod query_word;
 #[path = "quoted_symbols.rs"]

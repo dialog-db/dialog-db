@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use crate::Error;
 use crate::diagnostic::Diagnostic;
-use crate::syntax::{Named, Syntax, WHILE};
+use crate::syntax::{ASK, Named, QUERY, Syntax, WHILE};
 #[cfg(feature = "repository")]
 use crate::syntax_rules::is_marked;
 use crate::view::shape::ShapeError;
@@ -1166,20 +1166,14 @@ fn concludes(head: &Syntax) -> bool {
 }
 
 /// Whether the first record of one entry after `...` in `tree` stands in a fact
-/// a condition of it reads, and not in what the form concludes or shows.
+/// a condition of it reads, and not in what the form concludes.
 fn keyed_read(tree: &Syntax, words: &Words) -> bool {
     let refused = |part: &Syntax| {
         let read = crate::view::shape::spread::written(part);
         matches!(read, Err(ShapeError::Keyed { .. }))
     };
-    let head = match (tree.applies(), tree.operand()) {
-        (Some("select"), Some(operand)) => operand.items.first(),
-        _ => None,
-    };
     let premises = premises_of(tree, &|word| words.builtin(word).is_some()).unwrap_or_default();
-    !head.is_some_and(refused)
-        && (premises.iter())
-            .any(|premise| super::formula_parts(premise).is_none() && refused(premise))
+    (premises.iter()).any(|premise| super::formula_parts(premise).is_none() && refused(premise))
 }
 
 /// The premises of the form `tree`: a select's items, its head among them, and
@@ -1187,8 +1181,10 @@ fn keyed_read(tree: &Syntax, words: &Words) -> bool {
 fn premises_of(tree: &Syntax, display: &dyn Fn(&str) -> bool) -> Option<Vec<Syntax>> {
     let operand = tree.operand()?;
     let premises: Vec<Syntax> = match tree.applies() {
-        Some("select") => operand.items.clone(),
-        Some(WHILE | "deduce" | "induce") if operand.items.first().is_some_and(concludes) => {
+        Some(ASK) => operand.items.clone(),
+        Some(WHILE | QUERY | "deduce" | "induce")
+            if operand.items.first().is_some_and(concludes) =>
+        {
             operand.items.get(1..).unwrap_or_default().to_vec()
         }
         // An effect's head is a premise, and so is each part of its
@@ -1211,7 +1207,7 @@ fn premises_of(tree: &Syntax, display: &dyn Fn(&str) -> bool) -> Option<Vec<Synt
         }
         // The map form, `(deduce {:when #{…} :assert #{…}})`: the
         // members of its `:when`.
-        Some(WHILE | "deduce" | "induce") => match when_of(operand) {
+        Some(WHILE | QUERY | "deduce" | "induce") => match when_of(operand) {
             Some(Syntax::Map(members)) => {
                 members.iter().map(|(_, member)| member.clone()).collect()
             }
@@ -1237,8 +1233,8 @@ fn unmarked(tree: &mut Syntax, display: &dyn Fn(&str) -> bool) {
     };
     let of_a_fact = operand.items.first().is_some_and(concludes);
     match word.as_deref() {
-        Some("select") => operand.items.iter_mut().for_each(read),
-        Some(WHILE | "deduce" | "induce") if of_a_fact => {
+        Some(ASK) => operand.items.iter_mut().for_each(read),
+        Some(WHILE | QUERY | "deduce" | "induce") if of_a_fact => {
             operand.items.iter_mut().skip(1).for_each(read);
         }
         Some(EFFECT) if operand.items.first().is_some_and(is_fact) => {
@@ -1247,7 +1243,7 @@ fn unmarked(tree: &mut Syntax, display: &dyn Fn(&str) -> bool) {
                 .filter(|part| !writes(part))
                 .for_each(read);
         }
-        Some(WHILE | "deduce" | "induce") => {
+        Some(WHILE | QUERY | "deduce" | "induce") => {
             let when = match operand.terms.contains_key("when") {
                 true => operand.terms.get_mut("when"),
                 false => match operand.items.first_mut() {
@@ -1310,7 +1306,6 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
         if let Some(error) = (list.err().map(Error::from))
             .or_else(|| super::core::unwritten(tree))
             .or_else(about_syntax)
-            .or_else(|| super::answer::headless(tree))
         {
             trees[at] = Syntax::Blank;
             refused.push((at, (Path::new(), error)));
@@ -1320,6 +1315,17 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
             trees[at] = Syntax::Blank;
             refused.push((at, refusal));
         }
+    }
+    // A rule asked once is read below, by itself, as what it reads is declared
+    // by then.
+    let queries: BTreeSet<usize> = (written.iter().enumerate())
+        .filter(|(at, tree)| {
+            tree.applies() == Some(QUERY) && !refused.iter().any(|(held, _)| held == at)
+        })
+        .map(|(at, _)| at)
+        .collect();
+    for at in &queries {
+        trees[*at] = Syntax::Blank;
     }
     for tree in &mut trees {
         unmarked(tree, &|word| words.builtin(word).is_some());
@@ -1334,18 +1340,12 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
     // premises is a fold and no spread; the claims the document declares
     // say what each relation folded holds.
     let mut folds: BTreeMap<usize, Vec<Syntax>> = BTreeMap::new();
-    // The domain of what each select's head gathers, and the claims of it,
-    // which are named by what they gather once the premises are resolved
-    // ([`super::fold::named`]).
-    let mut heads: BTreeMap<usize, (String, Vec<Syntax>)> = BTreeMap::new();
     // What the claims say is read only where a form folds: a document
     // with no fold, nearly every one, copies nothing.
     let display = |word: &str| words.builtin(word).is_some();
-    let folding = trees.iter().any(|tree| {
-        super::fold::reads_a_fold(tree, &display)
-            || super::ranked::ranks(tree)
-            || tree.applies() == Some("select")
-    });
+    let folding = trees
+        .iter()
+        .any(|tree| super::fold::reads_a_fold(tree, &display) || super::ranked::ranks(tree));
     let mut declared = match folding {
         true => relations.clone(),
         false => Relations::default(),
@@ -1384,15 +1384,6 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
         if refused.iter().any(|(held, _)| *held == at) {
             continue;
         }
-        if let Some(refusal) =
-            super::answer::check(tree, &declared).or_else(|| super::answer::unruled(tree))
-        {
-            refused.push((at, refusal));
-            continue;
-        }
-        if let Some(said) = super::answer::saying(tree) {
-            *tree = said;
-        }
         let mut rules: Vec<Syntax> = Vec::new();
         match super::fold::lift(tree, &declared, &display) {
             Ok(Some(lifted)) => {
@@ -1410,33 +1401,6 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
                     }
                 }
                 *tree = lifted.tree;
-            }
-            Ok(None) => {}
-            Err(refusal) => {
-                refused.push((at, refusal));
-                continue;
-            }
-        }
-        // What a select's head gathers is worked out by rules of its own, over
-        // what its premises are read as by now.
-        let lifted = super::fold::laid_domain(at)
-            .map_err(|error| (Path::new(), error))
-            .and_then(|domain| {
-                let lifted = super::answer::lift(tree, &domain, &super::fold::short(&domain))?;
-                Ok(lifted.map(|lifted| (domain, lifted)))
-            });
-        match lifted {
-            Ok(Some((domain, lifted))) => {
-                for claim in &lifted.claims {
-                    match Claim::held(claim) {
-                        Ok((claim, _)) => relations.declare_transient(claim),
-                        Err(refusal) => refused.push((at, refusal)),
-                    }
-                }
-                *tree = lifted.tree;
-                rules.extend(lifted.rules);
-                phased.laid.insert(at);
-                heads.insert(at, (domain, lifted.claims));
             }
             Ok(None) => {}
             Err(refusal) => {
@@ -1475,7 +1439,7 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
             .and_then(|operand| operand.items.first())
             .is_some_and(concludes);
         let closed = match tree.applies() {
-            Some("select" | "deduce" | EFFECT) => true,
+            Some(ASK | "deduce" | EFFECT) => true,
             Some(WHILE) => of_a_fact,
             Some("induce") => !of_a_fact,
             _ => false,
@@ -1500,24 +1464,10 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
             *tree = equated_right(tree);
         }
     }
-    // And so is one among the premises of a rule a select's head gathers by,
-    // which holds them as the select's author wrote them. It is closed as a
-    // rule written so is, below.
-    for (at, laid) in &mut folds {
+    for laid in folds.values_mut() {
         for rule in laid.iter_mut() {
             if equates_left(rule) {
                 *rule = equated_right(rule);
-            }
-            if !heads.contains_key(at) {
-                continue;
-            }
-            match crate::view::shape::spread::collapsed(rule) {
-                Ok(read) => *rule = read,
-                Err(error) => refused.push((*at, (Vec::new(), error.into()))),
-            }
-            // What cannot hold together is said of the select.
-            if let Ok(closed) = super::closure::closed_core(rule) {
-                *rule = closed;
             }
         }
     }
@@ -1709,7 +1659,9 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
     for (at, tree) in trees.iter().enumerate() {
         // A form whose handlers are refused, or whose equalities cannot
         // hold together, is read on for what is wrong with its premises.
-        if phased.claims.contains(&at) || (phased.refused.contains_key(&at) && !apart.contains(&at))
+        if phased.claims.contains(&at)
+            || queries.contains(&at)
+            || (phased.refused.contains_key(&at) && !apart.contains(&at))
         {
             continue;
         }
@@ -1769,7 +1721,7 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
                 phased.refuse(at, &written[at], refusal);
             }
         }
-        let mut asked = match ask::lower(tree, relations) {
+        let asked = match ask::lower(tree, relations) {
             Ok(asked) => asked,
             Err(refusals) => {
                 refused = true;
@@ -1797,34 +1749,11 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
                 for (read, stored) in super::fold::renamed_by_rule(&mut laid) {
                     relations.store_fold(read, stored);
                 }
-                if let Some((domain, claims)) = heads.remove(&at) {
-                    for rule in &mut laid {
-                        let read = std::mem::replace(rule, Syntax::Blank);
-                        *rule = relations.fold_as_stored(read);
-                    }
-                    let named = super::fold::named(&domain, claims, &mut laid, asked.as_mut())
-                        .map_err(|error| (Path::new(), error))
-                        .and_then(|claims| {
-                            let held = claims.iter().map(Claim::held);
-                            held.collect::<Result<Vec<_>, _>>()
-                        });
-                    match named {
-                        Ok(claims) => {
-                            for (claim, _) in claims {
-                                relations.declare_transient(claim);
-                            }
-                        }
-                        Err(refusal) => {
-                            phased.refuse(at, tree, refusal);
-                            continue;
-                        }
-                    }
-                }
                 phased.folds.insert(at, laid);
             }
         }
         // What a select reads is read above, whether it is refused or not.
-        if refused && tree.applies() == Some("select") {
+        if refused && tree.applies() == Some(ASK) {
             continue;
         }
         if let Some(lowered) = asked {
@@ -1860,6 +1789,19 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
                 );
             }
             Err(refusals) => phased.refuse_each(at, &written[at], tree, refusals),
+        }
+    }
+    for at in queries {
+        match super::query::lay(at, &written[at], relations, words) {
+            Ok(laid) => {
+                phased.primitive.insert(at, laid.asked);
+                phased.folds.insert(at, laid.rules);
+                phased.laid.insert(at);
+                phased.warned.insert(at, laid.warned);
+            }
+            Err(refused) => {
+                phased.refused.insert(at, refused);
+            }
         }
     }
     phased

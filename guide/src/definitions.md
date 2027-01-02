@@ -89,7 +89,7 @@ The **second rule** writes, and does the work. While there is a toggle for an it
 
 The **view** reads the item's record and derives a line of markup, a checkbox that invokes the toggle for its item. A view is a rule whose value is markup, and `view/html` checks that markup while it compiles. It needs no concept.
 
-Three more forms are not definitions. `(assert FACT)` and `(retract FACT)` write one fact, once, and take no conditions. `(select PATTERN)` asks. To find something and then write to it, define a rule that writes and invoke the command it reads.
+Four more forms are not definitions. `(assert FACT)` and `(retract FACT)` write one fact, once, and take no conditions. A fact by itself asks, and `(query (deduce FACT) condition…)` asks as a rule that is not kept. To find something and then write to it, define a rule that writes and invoke the command it reads.
 
 All the forms in one source text are applied together. If one is refused, none is.
 
@@ -258,7 +258,9 @@ The first rule, the one that deduces, takes the same steps. It expands to a `ded
 
 The record is one value of one relation. A reader that wants only the name takes that member, `(?item :grocery/item {:name ?name})`. What a rule derives is in `:memory` unless its conclusion names [another layer](./layers.md), and the canonical form writes `_` there for `:memory`.
 
-If a head holds `(max ?x)`, the rule picks: `(rule (deduce (?shop :grocery/newest {:at (max ?at) :item ?item})) …)` gives each shop the one record with the greatest `:at`. It picks among what that rule finds. If a second rule concludes `:grocery/newest` too, each has its own pick, and a plain read shows the latest of them, as for any relation. To pick among what several rules find, let them conclude one starred relation and have one rule pick from it. `(min ?x)` picks the least, and `(count ?x)` and `(distinct ?x)` gather. The cases of a choice are in the order they are written, so over `#[:open :done]` `(max ?state)` is `:done` (see [The order of a choice](./facts.md#the-order-of-a-choice)). A rule picks first, and its concept's type is asked of the one it picked: where the concept lists `#[:open :done]` and what ranks greatest is `:gone`, the rule concludes nothing, not the best of those listed. To leave such a value out of the pick, read it by a concept of that type.
+`(max ?x)` in a head gives the greatest and `(min ?x)` the least, and says that of its own place alone, as `(count ?x)` does: `{:oldest (max ?age) :size (count ?person)}` is the greatest age and the number of people. What stands beside it has to hold one value for the thing in front. `{:at (max ?at) :item ?item}` is refused, since a shop has many items and nothing says which of them is meant.
+
+To have the item that was added last, pick the record whole. `(max RECORD :by ?x)` is the one record with the greatest `?x`: `(rule (deduce (?shop :grocery/newest (max {:at ?at :item ?item} :by ?at))) …)` gives each shop its newest item and when it was added. It picks among what that rule finds. If a second rule concludes `:grocery/newest` too, each has its own pick, and a plain read shows the latest of them, as for any relation. To pick among what several rules find, let them conclude one starred relation and have one rule pick from it. The cases of a choice are in the order they are written, so over `#[:open :done]` `(max ?state)` is `:done` (see [The order of a choice](./facts.md#the-order-of-a-choice)). A rule picks first, and its concept's type is asked of the one it picked: where the concept lists `#[:open :done]` and what ranks greatest is `:gone`, the rule concludes nothing, not the best of those listed. To leave such a value out of the pick, read it by a concept of that type.
 
 A rule can gather what it finds into one value. `(count ?item)` in a head is how many there are, `(distinct ?item)` the set of them, and `(list ?name :by ?at)` a tuple of the names, in the order of `?at`:
 
@@ -307,7 +309,7 @@ Nothing is stored for an item without a quantity (see [Facts](./facts.md#nothing
 A premise says it with the same mark:
 
 ```clj
-(select (?item :grocery/name _ :grocery/quantity (option ?n)))
+(?item :grocery/name _ :grocery/quantity (option ?n))
 ```
 
 ```clj
@@ -318,19 +320,28 @@ A premise says it with the same mark:
 An optional premise never leaves an item out. It gives a row with the quantity or a row with none. Two things follow.
 
 - **A plain `?n` is refused.** `(?item :grocery/quantity ?n)` would drop the eggs, and nothing on the page would say so. The message says what to write.
-- **It cannot stand alone.** If it holds whether or not there is a fact, it holds of every entity there is. Some other premise has to say which are meant. Here that is the name. `(select (?item :grocery/quantity (option ?n)))` is refused.
+- **It cannot stand alone.** If it holds whether or not there is a fact, it holds of every entity there is. Some other premise has to say which are meant. Here that is the name. `(?item :grocery/quantity (option ?n))` is refused.
 
 To ask only for items that have a quantity, say so with a premise that a missing value does not meet. The type is one:
 
 ```clj
-(select {:item ?item :n ?n} (?item :grocery/name _ :grocery/quantity (option ?n)) (natural ?n))
+(query
+  (deduce (?item :my/quantity ?n))
+  (?item :grocery/name _ :grocery/quantity (option ?n))
+  (natural ?n))
 ```
 
 A rule needs the same premise before it can conclude `?n`, since it cannot conclude a value that is not there. When the value itself does not matter, `_` asks that there is one, and `unless` asks that there is none:
 
 ```clj
-(select {:item ?item} (?item :grocery/name _) (?item :grocery/quantity _))
-(select {:item ?item} (?item :grocery/name _) (unless (?item :grocery/quantity _)))
+(query
+  (deduce (?item :my/counted true))
+  (?item :grocery/name _)
+  (?item :grocery/quantity _))
+(query
+  (deduce (?item :my/uncounted true))
+  (?item :grocery/name _)
+  (unless (?item :grocery/quantity _)))
 ```
 
 Neither needs the mark, and nor does a value written out, `(?item :grocery/quantity 2)`. They bind no variable, so there is none that could turn out to be empty.

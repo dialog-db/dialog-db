@@ -134,13 +134,13 @@ async fn finds_what_a_chain_concludes<E: Writer>(mut space: Space<E>) -> Result<
         )
         .await?;
     let selects = [
-        ("(select (?x :q/b* ?v))", 1),
-        ("(select (e:4 :q/b* ?v))", 1),
-        ("(select (?x :q/b* ?v :in :memory))", 1),
-        ("(select (e:4 :q/b* ?v :in :memory))", 1),
-        ("(select (?x :q/b* ?v :in ?at))", 1),
-        ("(select (e:4 :q/b* ?v :in ?at))", 1),
-        ("(select (?x :q/b* ?v :in :session))", 0),
+        ("(?x :q/b* ?v)", 1),
+        ("(e:4 :q/b* ?v)", 1),
+        ("(?x :q/b* ?v :in :memory)", 1),
+        ("(e:4 :q/b* ?v :in :memory)", 1),
+        ("(?x :q/b* ?v :in ?at)", 1),
+        ("(e:4 :q/b* ?v :in ?at)", 1),
+        ("(?x :q/b* ?v :in :session)", 0),
     ]
     .map(|(select, rows)| (select.to_string(), rows))
     .to_vec();
@@ -205,8 +205,8 @@ async fn answers_one_body_alike_however_it_is_asked<E: Writer>(mut space: Space<
         for select in [
             asking(body),
             asking(&body.replace("?d", "d:1")),
-            format!("(select (?d :o/held{at}* {{:n ?n}}))"),
-            format!("(select (?d :o/shown{at}* ?n))"),
+            format!("(?d :o/held{at}* {{:n ?n}})"),
+            format!("(?d :o/shown{at}* ?n)"),
         ] {
             selects.push((select, rows));
         }
@@ -315,7 +315,7 @@ async fn reads_a_circle_in_the_layer_a_member_names<E: Writer>(mut space: Space<
         );
         facts[1] += &format!("(assert (n:3 :o/reach{at}* n:7))");
         facts[2] += &format!("(assert (n:3 :o/reach{at}* n:8 :in :session))");
-        selects.push(format!("(select (?x :o/reach{at}* ?v))"));
+        selects.push(format!("(?x :o/reach{at}* ?v)"));
         let mut rows: Vec<_> = more.split(' ').chain(["1-2", "2-3", "3-7"]).collect();
         rows.sort();
         expected.push(rows);
@@ -380,7 +380,7 @@ async fn reads_a_circle_from_outside_in_a_layer<E: Writer>(mut space: Space<E>) 
             "(concept :o/out{at} :the app.o/out{at} :as {kind})
              (rule (deduce (?x :o/out{at}* ?v)) {read})\n"
         );
-        selects.push(format!("(select (?x :o/out{at}* ?v))"));
+        selects.push(format!("(?x :o/out{at}* ?v)"));
         asked.push((read, expected, true));
         // A layer is no value of a select's row, and the last four are said
         // in a rule alone.
@@ -505,14 +505,14 @@ async fn concludes_in_the_layer_a_head_says<E: Writer>(mut space: Space<E>) -> R
                 "(concept :x/out{nth} :the app.x/out{nth} :as {kind})
                  (rule (deduce (?d :x/out{nth}* ?n)) (?d {name} {value}{layer}))\n"
             );
-            selects.push((format!("(select (?d {name} {value}{layer}))"), rows));
-            selects.push((format!("(select (d:1 {name} {value}{layer}))"), rows));
+            selects.push((format!("(?d {name} {value}{layer})"), rows));
+            selects.push((format!("(d:1 {name} {value}{layer})"), rows));
             // One that keeps no layer says each value once.
             let values = match at {
                 4 => rows.min(1),
                 _ => rows,
             };
-            selects.push((format!("(select (?d :x/out{nth}* ?n))"), values));
+            selects.push((format!("(?d :x/out{nth}* ?n)"), values));
         }
     }
     space.submit(&definitions).await?;

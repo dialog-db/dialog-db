@@ -12,6 +12,9 @@ use dialog_notation::{Error, Step, Syntax, read};
 mod asking;
 use asking::asking;
 
+#[path = "support/row.rs"]
+mod row;
+
 #[path = "support/session.rs"]
 mod session;
 use session::Notebook;
@@ -60,7 +63,7 @@ const GO: &str = r#"
 /// what asks for the subjects it finds. What writes ends the match it acts on.
 fn forms(unless: &str) -> [(&'static str, String, String); 5] {
     let body = format!(r#"(?x :m/go "k") {unless}"#);
-    let asked = |name: &str| format!("(select (?x :out/{name}* true))");
+    let asked = |name: &str| format!("(?x :out/{name}* true)");
     [
         ("select", String::new(), asking(&body)),
         (
@@ -71,7 +74,7 @@ fn forms(unless: &str) -> [(&'static str, String, String); 5] {
         (
             "concept",
             format!("(rule (deduce (?x :out/found {{:go ?g}})) (?x :m/go ?g) {body})"),
-            "(select (?x :out/found {:go _}))".into(),
+            "(?x :out/found {:go _})".into(),
         ),
         (
             "effect",
@@ -94,8 +97,13 @@ fn forms(unless: &str) -> [(&'static str, String, String); 5] {
 fn subjects(report: &[String]) -> BTreeSet<String> {
     report
         .iter()
-        .filter_map(|row| row.trim_start_matches(['(', '[']).split([' ', ']']).next())
-        .map(str::to_string)
+        .map(row::value)
+        .filter_map(|row| {
+            row.trim_start_matches(['(', '['])
+                .split([' ', ']'])
+                .next()
+                .map(str::to_string)
+        })
         .collect()
 }
 
@@ -209,9 +217,9 @@ async fn it_reads_a_pattern_and_an_entry_beside_another_relation() -> Result<()>
 async fn it_keeps_the_answer_current_as_a_relation_comes_and_goes() -> Result<()> {
     for others in [0, 40] {
         for ask in [
-            "(select (?x :out/found {:go ?g}))",
-            "(select [?x ?g] (?x :m/go ?g) (unless (?x :m/a* 5 :m/c* 3)))",
-            "(select [?x ?g] (?x :m/go ?g) (unless (?x :d/c* 3 :d/a* 5)))",
+            "(?x :out/found {:go ?g})",
+            "(query (deduce (my:row :my/row* [?x ?g])) (?x :m/go ?g) (unless (?x :m/a* 5 :m/c* 3)))",
+            "(query (deduce (my:row :my/row* [?x ?g])) (?x :m/go ?g) (unless (?x :d/c* 3 :d/a* 5)))",
         ] {
             keeps_current(others, ask).await?;
         }
@@ -315,7 +323,7 @@ async fn it_leaves_out_the_same_of_few_and_of_many() -> Result<()> {
         for unless in ["(?x :m/a* 5 :m/c* 3)", "(?x :d/c* 3 :d/a* 5)"] {
             let (report, _) = notebook
                 .submitted(&format!(
-                    r#"(select [?x] (?x :m/go "k") (unless {unless}))"#
+                    r#"(query (deduce (my:row :my/row* [?x])) (?x :m/go "k") (unless {unless}))"#
                 ))
                 .await?;
             assert_eq!(subjects(&report), expected, "{count}: {unless}");
@@ -379,7 +387,9 @@ async fn it_keeps_what_the_fact_does_not_find() -> Result<()> {
         ] {
             let mut answers = Vec::new();
             for body in ["", fact, &format!("(unless {fact})")] {
-                let select = format!(r#"(select [?x] (?x :m/go "k") (?x :m/n ?n) {body})"#);
+                let select = format!(
+                    r#"(query (deduce (my:row :my/row* [?x])) (?x :m/go "k") (?x :m/n ?n) {body})"#
+                );
                 answers.push(subjects(&notebook.submitted(&select).await?.0));
             }
             let [all, found, kept] = &answers[..] else {
@@ -526,7 +536,7 @@ async fn it_says_that_a_layer_goes_with_one_relation() -> Result<()> {
 async fn it_refuses_a_fact_of_several_relations_in_a_rule_about_syntax() -> Result<()> {
     let rule = |unless: &str| {
         format!(
-            "{CLAIMS} (rule (deduce (?f :syntax-expansion* `(select (_ :m/n ?n))))
+            "{CLAIMS} (rule (deduce (?f :syntax-expansion* `(_ :m/n ?n)))
                       (?f :syntax-form `(my/reads ?n)) {unless})"
         )
     };
@@ -609,7 +619,7 @@ async fn it_keeps_a_view_for_the_facts_of_its_own_unless() -> Result<()> {
         notebook.submit(text).await?;
         let mut page = notebook
             .page(
-                "(select (l:1 :l/view {:html ?html}))",
+                "(l:1 :l/view {:html ?html})",
                 dialog_html::StringHost::default(),
             )
             .await?;
@@ -804,13 +814,13 @@ async fn it_refuses_only_the_use_of_a_stored_macro_that_writes_two() -> Result<(
         }
     }
     let all = BTreeSet::from(["t:1", "t:2", "t:3"].map(str::to_string));
-    let (rows, _) = notebook.submitted("(select (?x :m/go _))").await?;
+    let (rows, _) = notebook.submitted("(?x :m/go _)").await?;
     assert_eq!(subjects(&rows), all);
     notebook
         .submit("(rule (deduce (?x :out/rule true)) (?x :m/go _) (unless (?x :m/a* 5)))")
         .await?;
     let left = BTreeSet::from(["t:2".to_string()]);
-    let (rows, _) = notebook.submitted("(select (?x :out/rule true))").await?;
+    let (rows, _) = notebook.submitted("(?x :out/rule true)").await?;
     assert_eq!(subjects(&rows), left);
     Ok(())
 }
@@ -883,7 +893,7 @@ async fn it_runs_a_rule_of_two_that_a_peer_or_a_migration_brings() -> Result<()>
             notebook.branch.refresh(&notebook.operator).await?;
         }
         notebook.reopen(&[&claims])?;
-        let (rows, _) = notebook.submitted("(select (?x :out/rule _))").await?;
+        let (rows, _) = notebook.submitted("(?x :out/rule _)").await?;
         assert_eq!(subjects(&rows), BTreeSet::from(["t:4".into()]), "{from}");
         notebook
             .submit(
@@ -891,10 +901,7 @@ async fn it_runs_a_rule_of_two_that_a_peer_or_a_migration_brings() -> Result<()>
                  (concept :rule/set-aside :the dialog.rule/set-aside :as any)",
             )
             .await?;
-        for aside in [
-            "(select (?rule :rule/quarantined* _))",
-            "(select (?rule :rule/set-aside* _))",
-        ] {
+        for aside in ["(?rule :rule/quarantined* _)", "(?rule :rule/set-aside* _)"] {
             let (rows, _) = notebook.submitted(aside).await?;
             assert!(rows.is_empty(), "{from}: {rows:?}");
         }

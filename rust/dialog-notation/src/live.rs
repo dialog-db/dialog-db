@@ -486,11 +486,7 @@ impl Live {
         }
         let read = self.conclusions(query, env).await?;
         Ok(Rows {
-            rows: read
-                .rows
-                .iter()
-                .map(|row| query.row(row))
-                .collect::<Result<Vec<_>, _>>()?,
+            rows: query.rows(&read.rows)?,
             left_out: read.left_out,
         })
     }
@@ -555,6 +551,7 @@ impl Live {
             kept,
             feeds,
             moved: true,
+            given: None,
             #[cfg(feature = "inspect")]
             failing: false,
             _lease: lease,
@@ -643,6 +640,9 @@ pub struct Standing {
     /// Whether rows moved since the answers were last given: kept across
     /// a poll that failed, so the next one gives them.
     moved: bool,
+    /// The answers last given, where they show less than the rows hold: a row
+    /// that moved in what they leave out gives no answers again.
+    given: Option<Vec<String>>,
     /// Whether the next poll's answers fail to be put together, for a
     /// test that a failure there loses nothing.
     #[cfg(feature = "inspect")]
@@ -773,14 +773,18 @@ impl Standing {
         let Kept::Query(query) = &self.kept;
         let answers = match query.asked {
             Some(_) => query.asked_rows(self.asked_rows.iter().flatten())?,
-            None => self
-                .rows
-                .iter()
-                .flatten()
-                .map(|row| query.row(row))
-                .collect::<Result<Vec<_>, _>>()?,
+            None => query.rows(self.rows.iter().flatten())?,
         };
         self.moved = false;
+        if query.asks_in_part() {
+            // A row that moved is put last, so the order says nothing.
+            let mut given: Vec<String> = answers.iter().map(ToString::to_string).collect();
+            given.sort_unstable();
+            if self.given.as_ref() == Some(&given) {
+                return Ok(None);
+            }
+            self.given = Some(given);
+        }
         Ok(Some(answers))
     }
 }

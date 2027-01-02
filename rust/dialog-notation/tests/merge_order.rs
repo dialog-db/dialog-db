@@ -7,6 +7,9 @@
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
+#[path = "support/row.rs"]
+mod row;
+
 use std::collections::BTreeMap;
 
 use anyhow::{Context, Result, bail};
@@ -57,7 +60,7 @@ impl Replica {
         let applied = apply(&mut analyzer, &self.branch, &checked, &self.operator).await?;
         let mut rows = Vec::new();
         for form in applied.answers.forms {
-            rows.extend(form.answered?.iter().map(ToString::to_string));
+            rows.extend(form.answered?.iter().map(row::value));
         }
         rows.sort();
         Ok(rows)
@@ -80,7 +83,7 @@ impl Replica {
     /// The rows `kept` holds, `held` when a poll moved nothing.
     async fn poll(&self, kept: &mut Standing, held: &mut Vec<String>) -> Result<()> {
         if let Some(rows) = kept.poll(&self.operator).await? {
-            *held = rows.iter().map(ToString::to_string).collect();
+            *held = rows.iter().map(row::value).collect();
             held.sort();
         }
         Ok(())
@@ -179,7 +182,7 @@ async fn it_answers_a_recursion_over_derived_relations_in_every_order() -> Resul
         };
         let mut replica = Replica::open(&program).await?;
         let mut model = Model::default();
-        let reached = "(select (?x :h/r* ?v))";
+        let reached = "(?x :h/r* ?v)";
         // Plain selects over the derived relation, in either order, kept.
         let paired = orders(&[&format!("(?x :h/i{many} ?i)"), "(?x :n/w* ?w)"])
             .into_iter()

@@ -29,7 +29,7 @@ const CLAIMS: &str = "(concept :c/v :the xyz.c/v :as natural) (concept :o/r :the
 
 /// Each form that holds premises, one of them at the `%`.
 const FORMS: [&str; 5] = [
-    "(select {:e ?e :a ?a} (?e :c/v ?a) %)",
+    "(query (deduce (my:row :my/row* {:e ?e :a ?a})) (?e :c/v ?a) %)",
     "(rule (deduce (?e :k/r* ?a)) (?e :c/v ?a) %)",
     "(rule (deduce (?e :o/r* 1)) (?e :c/v ?a) %)",
     "(induce {:when #{(?e :c/v ?a) %} :assert #{(?e :o/r* 1)}})",
@@ -236,7 +236,7 @@ async fn it_builds_of_what_is_given_a_value_first() -> Result<()> {
         notebook
             .submit(&format!("(rule (deduce (?e :o/r* ?b)) {read} {premises})"))
             .await?;
-        let answered = notebook.submit("(select (?e :o/r* ?x))").await?;
+        let answered = notebook.submit("(?e :o/r* ?x)").await?;
         assert_eq!(answered.0, expected, "{premises}");
     }
     Ok(())
@@ -315,7 +315,7 @@ async fn it_writes_nothing_of_a_document_with_one() -> Result<()> {
         matches!(&submitted, Err(Ok(Error::BlankInput(..)))),
         "{submitted:?}"
     );
-    let answered = notebook.submit("(select (?e :o/r* ?x))").await?;
+    let answered = notebook.submit("(?e :o/r* ?x)").await?;
     assert_eq!(answered.0, ["(c:2 :o/r* 9)"]);
     Ok(())
 }
@@ -346,11 +346,13 @@ async fn it_runs_a_blank_that_needs_no_value() -> Result<()> {
                 "(rule (deduce (?e :o/r* 1)) (?e :c/v ?a) {premise})"
             ))
             .await?;
-        let answered = notebook.submit("(select (?e :o/r* ?x))").await?;
+        let answered = notebook.submit("(?e :o/r* ?x)").await?;
         assert_eq!(answered.0, ["(c:1 :o/r* 1)"], "{premise}");
         // A select answers by the same premises as the rule.
         let answered = notebook
-            .submit(&format!("(select [?e ?a] (?e :c/v ?a) {premise})"))
+            .submit(&format!(
+                "(query (deduce (my:row :my/row* [?e ?a])) (?e :c/v ?a) {premise})"
+            ))
             .await?;
         assert_eq!(answered.0, ["[c:1 3]"], "{premise}");
     }
@@ -449,7 +451,7 @@ async fn it_answers_a_fallback_that_is_another_variable() -> Result<()> {
         notebook
             .submit(&format!("(rule (deduce (?e :o/r* ?b)) {premises})"))
             .await?;
-        let answered = notebook.submit("(select (?e :o/r* ?x))").await?;
+        let answered = notebook.submit("(?e :o/r* ?x)").await?;
         let expected = ["(c:1 :o/r* 7)".to_string(), format!("(c:2 :o/r* {given})")];
         assert_eq!(answered.0, expected, "{premises}");
     }
@@ -504,7 +506,7 @@ async fn answers_with_fallback(fallback: Value) -> Result<()> {
         .perform(&notebook.operator)
         .await?;
     notebook.branch.refresh(&notebook.operator).await?;
-    let answered = notebook.submit("(select (?e :o/r* ?x))").await?;
+    let answered = notebook.submit("(?e :o/r* ?x)").await?;
     assert_eq!(answered.0, ["(c:1 :o/r* 3)"]);
     Ok(())
 }
@@ -564,7 +566,7 @@ async fn it_builds_a_source_or_a_fallback() -> Result<()> {
                 );
             }
             notebook.submit(&form).await?;
-            let answered = notebook.submit("(select (?e :o/r* ?x))").await?;
+            let answered = notebook.submit("(?e :o/r* ?x)").await?;
             let expected = [
                 format!("(c:1 :o/r* {first})"),
                 format!("(c:2 :o/r* {second})"),

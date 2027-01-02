@@ -274,7 +274,7 @@ async fn it_answers_each_fixture_query_through_its_premises() -> Result<()> {
                 relations.extend(self::relations(PAGED)?);
             }
             for relation in relations {
-                let select = format!("(select (?subject {relation} {{:html ?html}}))");
+                let select = format!("(?subject {relation} {{:html ?html}})");
                 let checked = check(&analyzer, &select);
                 analyzer.applied(&checked);
                 let subscription = checked

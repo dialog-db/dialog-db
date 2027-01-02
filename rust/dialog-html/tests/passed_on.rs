@@ -40,7 +40,7 @@ const PASSED: &str = r#"(view/html (?tab :hub/account ?view)
 
 async fn draw(notebook: &Notebook, view: &str) -> Result<String> {
     let analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
-    let select = format!("(select (tab:1 :{view} {{:html ?view}}))");
+    let select = format!("(tab:1 :{view} {{:html ?view}})");
     let checked = check_on(&analyzer, &notebook.branch, &select, &notebook.operator).await?;
     let refused: Vec<_> = checked.refusals().map(|why| why.message.clone()).collect();
     anyhow::ensure!(refused.is_empty(), "{refused:?}");

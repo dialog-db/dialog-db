@@ -11,8 +11,8 @@
 //!
 //! Its head holds the markup itself, `[:ul …]`, or a variable a premise
 //! binds to it, as here; the macro puts it under the key its driver
-//! recognises, `{:html …}`, which a select reads, `(select (cfg:list
-//! :todo/list {:html ?h}))`. A premise may bind it by reading another
+//! recognises, `{:html …}`, which a select reads, `(cfg:list
+//! :todo/list {:html ?h})`. A premise may bind it by reading another
 //! view, `(cfg:list :todo/all ?html)`, whose markup is then this one's.
 //! A head written with a record is refused as
 //! no markup, and a variable no premise binds to markup,
@@ -123,8 +123,8 @@ impl Macro for Html {
 /// `view`, `(view/html (?p :todo/page MARKUP) premise…)`, its head's value
 /// the markup itself, `[:main …]`, or a variable a premise binds to it,
 /// `?h`, with the value put under the key its driver recognises,
-/// `(?p :todo/page {:html MARKUP})`, which a select reads, `(select (?p
-/// :todo/page {:html ?h}))`. A head written with a record, `{:html …}`,
+/// `(?p :todo/page {:html MARKUP})`, which a select reads, `(?p
+/// :todo/page {:html ?h})`. A head written with a record, `{:html …}`,
 /// with or without other fields, is refused as a value that is no markup
 /// is, showing the direct form, and so is a head that is no fact. A
 /// variable a premise reads as another view's markup, `(?p :app/list ?h)`,
@@ -135,7 +135,7 @@ fn keyed(view: &Syntax) -> Result<Syntax, Refusal> {
     let direct = "a view's head holds its markup itself, `(view/html (?p :todo/page [:main …]) \
                   premise…)`, or a variable a premise binds to it, `(view/html (?p :todo/page \
                   ?h) premise… (?h = [:main …]))`: the macro puts it under `:html`, which a \
-                  select reads, `(select (?p :todo/page {:html ?h}))`";
+                  select reads, `(?p :todo/page {:html ?h})`";
     let Syntax::Application(word, operand) = view else {
         return Ok(view.clone());
     };

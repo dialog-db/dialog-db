@@ -33,13 +33,13 @@ const COUNT: &str = "(rule (deduce (?team :team/size (count ?p)))
     (?team :team/name _) (?p :person/team ?team))";
 const OVER_35: &str = "(rule (deduce (?team :team/size (count ?p)))
     (?team :team/name _) (?p :person/team ?team) (?p :person/age ?a) (?a > 35))";
-const SIZES: &str = "(select (?team :team/size* ?n))";
+const SIZES: &str = "(?team :team/size* ?n)";
 
 const NAMES: &str = "(rule (deduce (?team :team/people [... (distinct ?n)]))
     (?team :team/name _) (?p :person/team ?team) (?p :person/name ?n))";
 const AGES: &str = "(rule (deduce (?team :team/people [... (distinct ?a)]))
     (?team :team/name _) (?p :person/team ?team) (?p :person/age ?a))";
-const PEOPLE: &str = "(select (?team :team/people* ?x))";
+const PEOPLE: &str = "(?team :team/people* ?x)";
 
 /// Every list both rules build.
 const BOTH: [&str; 4] = [
@@ -127,7 +127,7 @@ async fn it_tells_who_writes_a_second_rule_for_a_name() -> Result<()> {
             ],
             "{before}"
         );
-        let plain = notebook.submit("(select (?team :team/size ?n))").await?.0;
+        let plain = notebook.submit("(?team :team/size ?n)").await?.0;
         assert_eq!(plain.len(), 2, "{before}: {plain:?}");
         // Either written again changes nothing, and says nothing.
         for text in [COUNT, OVER_35] {
@@ -354,11 +354,9 @@ async fn it_draws_what_every_rule_of_a_record_answers() -> Result<()> {
             if how == "opened again" {
                 notebook.reopen(&[CONCEPTS])?;
             }
-            let data = "(select [?team ?many] (?team :team/people {:many ?many}))";
+            let data = "(query (deduce (my:row :my/row* [?team ?many])) (?team :team/people {:many ?many}))";
             let (data, _) = notebook.submit(data).await?;
-            let (page, said) = notebook
-                .submit("(select (?team :team/page {:html ?html}))")
-                .await?;
+            let (page, said) = notebook.submit("(?team :team/page {:html ?html})").await?;
             let shown = || {
                 let rows = data.iter().filter_map(|row| {
                     let (team, many) = row.trim_matches(['[', ']']).split_once(' ')?;
@@ -399,17 +397,14 @@ async fn it_draws_the_view_beside_a_rule_that_builds_none() -> Result<()> {
                 if how == "opened again" {
                     notebook.reopen(&[CONCEPTS, CLAIM])?;
                 }
-                let page = "(select (team:red :team/card {:html ?html}))";
+                let page = "(team:red :team/card {:html ?html})";
                 let page = notebook.submitted(page).await?.0;
                 assert_eq!(
                     page,
                     ["(team:red :team/card {:html [:p \"Red\"]})"],
                     "{how}, {second}"
                 );
-                let all = notebook
-                    .submitted("(select (team:red :team/card* ?x))")
-                    .await?
-                    .0;
+                let all = notebook.submitted("(team:red :team/card* ?x)").await?.0;
                 assert_eq!(all.len(), 2, "{how}, {second}: {all:?}");
             }
         }

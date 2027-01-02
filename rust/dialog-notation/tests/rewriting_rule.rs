@@ -6,6 +6,9 @@
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
+#[path = "support/row.rs"]
+mod row;
+
 use anyhow::{Result, ensure};
 use dialog_notation::{ApplyError, Query};
 use dialog_query::ConceptConclusion;
@@ -40,9 +43,7 @@ const OPENED: &str = r#"(rule (deduce (?p :n/e "yes")) (?p :n/e "open"))"#;
 
 /// How many rules are set aside, and the rows of `pattern`.
 async fn said(notebook: &mut Notebook, pattern: &str) -> Result<(usize, Vec<String>)> {
-    let (aside, _) = notebook
-        .submit("(select (?r :rule/quarantined* ?c))")
-        .await?;
+    let (aside, _) = notebook.submit("(?r :rule/quarantined* ?c)").await?;
     let (mut rows, _) = notebook.submit(&asking(pattern)).await?;
     rows.sort();
     Ok((aside.len(), rows))
@@ -147,7 +148,7 @@ async fn it_keeps_a_rule_that_rewrites_the_value_it_reads() -> Result<()> {
     for (rules, pattern, rows) in kept {
         assert_eq!(
             saved(rules, pattern).await?,
-            (0, rows.iter().map(|row| row.to_string()).collect()),
+            (0, rows.iter().map(row::value).collect()),
             "{rules:?}"
         );
     }
@@ -310,7 +311,7 @@ async fn it_follows_the_cell_in_a_subscription() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     notebook.submit(CLAIMS).await?;
     notebook.submit(OPENED).await?;
-    let query = notebook.select("(select (?p :n/e ?v))")?;
+    let query = notebook.select("(?p :n/e ?v)")?;
     let mut live = notebook.branch.subscribe(query.select.clone());
     live.poll(&notebook.operator).await?;
     let written = [

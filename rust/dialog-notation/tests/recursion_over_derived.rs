@@ -154,7 +154,7 @@ const CLAIMS: &str = "(concept :n/w :the app.n/w :as natural)
 (concept :h/r :the demo.h/r :as natural)
 (concept :h/k :the demo.h/k :as natural)";
 
-const READ: &str = "(select (?t :h/r* ?x))";
+const READ: &str = "(?t :h/r* ?x)";
 
 const STEP: &str = "(rule (deduce (?a :h/r* ?x)) (?a :n/next* ?b) (?b :h/r* ?x))";
 
@@ -212,7 +212,7 @@ async fn it_drops_a_row_that_only_its_own_rule_would_keep() -> Result<()> {
 (rule (deduce (?z :h/q* ?z)) (t:a :n/f* ?z))
 (rule (deduce (?y :h/p* ?y)) (?z :h/q* ?y))
 (rule (deduce (?w :h/p* ?w)) (?w :h/p* ?w))";
-    let read = "(select (?t :h/p* ?x))";
+    let read = "(?t :h/p* ?x)";
     let mut replica = Replica::open(rules).await?;
     let mut kept = replica.keep(read)?;
     let mut held = Vec::new();
@@ -339,7 +339,7 @@ const PARENTS: &str = "(rule (deduce (?a :h/a ?x)) (?a :n/up ?b) (?b :h/a ?x))";
 /// kept live, holds what is read anew as values and parents come and go.
 #[dialog_common::test]
 async fn it_follows_a_value_taken_from_a_parent() -> Result<()> {
-    let read = "(select (?a :h/a ?x))";
+    let read = "(?a :h/a ?x)";
     let mut replica = Replica::open(&format!("{INHERITED}\n{OWN}\n{PARENTS}")).await?;
     let mut kept = replica.keep(read)?;
     let mut held = Vec::new();
@@ -368,7 +368,7 @@ async fn it_follows_a_value_taken_from_a_parent() -> Result<()> {
 /// both answer, with nothing set aside, and so does a read kept live.
 #[dialog_common::test]
 async fn it_takes_a_value_from_a_parent_by_a_pulled_rule() -> Result<()> {
-    let read = "(select (?a :h/a ?x))";
+    let read = "(?a :h/a ?x)";
     let facts = "(assert (n:1 :n/lo 3)) (assert (n:2 :n/up n:1)) (assert (n:3 :n/up n:2))";
     for [ours_saves, theirs_saves] in [[OWN, PARENTS], [PARENTS, OWN]] {
         let mut ours = Replica::open(&format!("{INHERITED}\n{facts}")).await?;
@@ -385,7 +385,7 @@ async fn it_takes_a_value_from_a_parent_by_a_pulled_rule() -> Result<()> {
         assert_eq!(held, rows, "kept, ours {ours_saves}");
         for replica in [&ours, &theirs] {
             assert_eq!(replica.rows(read).await?, rows, "ours {ours_saves}");
-            let errors = replica.rows("(select (?r :rule/error ?why))").await?;
+            let errors = replica.rows("(?r :rule/error ?why)").await?;
             assert!(errors.is_empty(), "ours {ours_saves}: {errors:?}");
         }
     }
@@ -543,7 +543,7 @@ async fn it_follows_a_record_concluded_of_itself() -> Result<()> {
 (concept :c/k :the demo.c/k :as {:mark text :value natural})
 (rule (deduce (?t :c/k* {:mark ?m :value ?v})) (?t :h/m ?m) (?t :h/v ?v))
 (rule (deduce (?t :c/k* {:mark ?m :value ?v})) (?t :c/k* {:mark ?m :value ?v}))";
-    let read = "(select (?t :c/k* {:mark ?m :value ?v}))";
+    let read = "(?t :c/k* {:mark ?m :value ?v})";
     for rule in [
         "(rule (deduce (?t :c/k* {:mark ?m :value ?v})) (?t :n/m ?m) (?t :n/s ?v))",
         "(rule (deduce (?t :h/v ?v)) (?t :n/s ?v))",

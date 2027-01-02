@@ -53,7 +53,7 @@ fn facts(report: &DocumentReport) -> String {
 
 /// What `:todo/loud` reads as.
 async fn loud<E: Writer>(analyzer: &mut Analyzer, branch: &Branch, env: &E) -> Result<Vec<String>> {
-    let checked = check(analyzer, "(select (?t :todo/loud ?x))");
+    let checked = check(analyzer, "(?t :todo/loud ?x)");
     let applied = apply(analyzer, branch, &checked, env).await?;
     let mut rows: Vec<String> = Vec::new();
     for form in applied.answers.forms {

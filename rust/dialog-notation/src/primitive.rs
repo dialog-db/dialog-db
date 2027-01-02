@@ -427,10 +427,7 @@ pub(crate) fn term(node: &Syntax) -> Result<Term, Error> {
                 )));
             };
             if matches!(of, Syntax::Constant(_) | Syntax::Blank) {
-                return Err(Error::Refused(format!(
-                    "{node} gathers {of}, which is the same each time: `{apply}` takes what the \
-                     conditions find, a variable, `({apply} ?x)`"
-                )));
+                return Err(gathers_one(node, apply, of));
             }
             Term::Fold {
                 apply: apply.to_string(),
@@ -456,7 +453,7 @@ const ORDERED: [&str; 2] = ["max", "min"];
 pub(crate) fn list_in_place(node: &Syntax) -> String {
     match by(node) {
         Some(_) => format!(
-            "{node} gathers a list, which stands in the head of a rule, of a select or of a view: \
+            "{node} gathers a list, which stands in the head of a rule, of a query or of a view: \
              conclude it in a rule of its own and read that here"
         ),
         None => format!(
@@ -464,6 +461,14 @@ pub(crate) fn list_in_place(node: &Syntax) -> String {
              `(distinct ?x)`"
         ),
     }
+}
+
+/// The refusal of `node`, which gathers by `apply` a value written out.
+pub(crate) fn gathers_one(node: &Syntax, apply: &str, of: &Syntax) -> Error {
+    Error::Refused(format!(
+        "{node} gathers {of}, which is the same each time: `{apply}` takes what the conditions \
+         find, a variable, `({apply} ?x)`"
+    ))
 }
 
 /// `items`, of the fold `node`, without what its value has to be, and that,

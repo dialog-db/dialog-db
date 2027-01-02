@@ -1,7 +1,7 @@
 //! The shapes a relation's value takes in a select of several relations
 //! (A5): a keyed entry, a blank or a pattern at any depth, in a record,
-//! an entry, a list or a map inside a record. Each is answered with the
-//! value it matched, and whatever the check accepts runs: no shape is
+//! an entry, a list or a map inside a record. Each is answered with what it
+//! names of the value it matched, and whatever the check accepts runs: no shape is
 //! accepted and then refused when it is answered.
 
 use anyhow::Result;
@@ -54,29 +54,29 @@ async fn a_keyed_entry_among_several_relations_is_said_as_the_entry_it_matched()
     let mut notebook = holding(HELD).await?;
     for (select, expected) in [
         (
-            r#"(select (?x :t/name ?a :t/at* {"k" _}))"#,
+            r#"(?x :t/name ?a :t/at* {"k" _})"#,
             vec![r#"(x:1 :t/name "A" :t/at* {"k" y:1})"#],
         ),
         (
-            r#"(select (?x :t/name ?a :t/at* {"k" ?v}))"#,
+            r#"(?x :t/name ?a :t/at* {"k" ?v})"#,
             vec![r#"(x:1 :t/name "A" :t/at* {"k" y:1})"#],
         ),
         (
-            r#"(select (?x :t/at* {"k" _} :t/at* {"j" _}))"#,
+            r#"(?x :t/at* {"k" _} :t/at* {"j" _})"#,
             vec![r#"(x:1 :t/at* {"k" y:1} :t/at* {"j" y:2})"#],
         ),
         (
-            r#"(select (?x :t/name ?a :t/kv* {"k" {:n 1}}))"#,
-            vec![r#"(x:1 :t/name "A" :t/kv* {"k" {:n 1 :title "T"}})"#],
+            r#"(?x :t/name ?a :t/kv* {"k" {:n 1}})"#,
+            vec![r#"(x:1 :t/name "A" :t/kv* {"k" {:n 1}})"#],
         ),
         (
-            r#"(select (?x :t/name ?a :t/kv* {"k" {:title _ ...}}))"#,
-            vec![r#"(x:1 :t/name "A" :t/kv* {"k" {:n 1 :title "T"}})"#],
+            r#"(?x :t/name ?a :t/kv* {"k" {:title _ ...}})"#,
+            vec![r#"(x:1 :t/name "A" :t/kv* {"k" {:title "T"}})"#],
         ),
         (
-            r#"(select (?x :t/name ?a :t/nest {:inner {:y {"m" _}}}))"#,
+            r#"(?x :t/name ?a :t/nest {:inner {:y {"m" _}}})"#,
             // A map's keys are said as keywords, as any answer says them.
-            vec![r#"(x:1 :t/name "A" :t/nest {:inner {:y {:m 2} :z "zz"}})"#],
+            vec![r#"(x:1 :t/name "A" :t/nest {:inner {:y {:m 2}}})"#],
         ),
     ] {
         let (rows, _) = notebook.submit(select).await?;
@@ -154,7 +154,7 @@ async fn whatever_the_check_accepts_of_several_relations_answers() -> Result<()>
         for (second, seconds) in shapes.iter().skip(at + 1) {
             for one in firsts {
                 for two in seconds {
-                    selects.push(format!("(select (?x {first} {one} {second} {two}))"));
+                    selects.push(format!("(?x {first} {one} {second} {two})"));
                 }
             }
         }

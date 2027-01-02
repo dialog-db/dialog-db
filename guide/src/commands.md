@@ -23,7 +23,7 @@ Its value is a record that says which item was tapped. The page writes the fact 
 A fact written this way is a **command**, and writing it is **invoking** the command. Its relation is declared by a concept like any other, and the `!` is what makes the fact a command. The `!` says that this fact is not to be kept. It is there for one turn, long enough for whoever cares to see it, and then it is gone. It is never stored, so it is not among the facts a question finds:
 
 ```clj
-(select (?tap :grocery/toggle ?what))
+(?tap :grocery/toggle ?what)
 ```
 
 answers nothing. ([Channels](./channels.md) says where such a fact lives while it does.)
@@ -70,7 +70,7 @@ Bob taps again:
 ```
 
 ```clj
-(select (item:3 :grocery/item ?line))
+(item:3 :grocery/item ?line)
 ```
 
 ```clj
@@ -98,7 +98,7 @@ A tap on an item that is not on the list, `(:grocery/toggle! {:item item:99})`, 
 
 Every rule is read the same way: what it says holds while its conditions are met. A command is a condition that is met for one turn, so the conditions of a rule that reads one are met for that turn, whichever verb it has. What differs is what the rule says.
 
-`deduce` says what is so now. Its fact is part of what a select reads for as long as the conditions are met. Nothing is stored, so when a condition goes, the fact goes with it.
+`deduce` says what is so now. Its fact is part of what a question reads for as long as the conditions are met. Nothing is stored, so when a condition goes, the fact goes with it.
 
 `assert` and `retract` change what comes next. The fact is written to the repository, or taken out of it. What is stored carries over from one turn to the next, so the fact stays after the conditions have gone, until something retracts it.
 
@@ -132,7 +132,7 @@ The verb and the command are separate choices. A deduction may have a command am
   (?item :grocery/name _))
 ```
 
-During the turn of a tap on the bread, `(item:3 :grocery/tapped true)` holds, and another rule can have it as a condition and write. After the turn a select for it finds nothing, and what that other rule wrote is still there.
+During the turn of a tap on the bread, `(item:3 :grocery/tapped true)` holds, and another rule can have it as a condition and write. After the turn a question for it finds nothing, and what that other rule wrote is still there.
 
 No rule is a procedure that some code has to call. Every rule is stored in the repository with the data, and Dialog runs it where the data is.
 
@@ -202,7 +202,7 @@ Written before there is any milk, the same rule is accepted, since only a fact i
 ```clj
 (concept :rule/set-aside :the dialog.rule/set-aside :as text)
 
-(select (?rule :rule/set-aside* ?why :in :session))
+(?rule :rule/set-aside* ?why :in :session)
 ```
 
 A command is not set aside in part for what it asks itself. Where it gives a place its collection cannot have, or a rule answers it in a layer nobody declared, the command is refused and nothing of it is stored. The error says what could not be written, and the `(uninstall …)` that takes the rule out, which is not refused. So a move to a place that the command gives does not take the value out and leave it nowhere, though two rules make it. A place that a stored fact or a deduction gives is still set aside, since it may be another person's. Write a move to such a place as one rule: it does both or neither.
@@ -299,7 +299,7 @@ The new part is the `?item` where the toggle had `_`. Every fact has an entity, 
 ```
 
 ```clj
-(select (?item :grocery/item {:name "Butter"}))
+(?item :grocery/item {:name "Butter"})
 ```
 
 ```clj
@@ -358,7 +358,7 @@ The command names a shop and no item. The condition is met by every item of that
 ```
 
 ```clj
-(select (?item :grocery/item ?line))
+(?item :grocery/item ?line)
 ```
 
 ```clj

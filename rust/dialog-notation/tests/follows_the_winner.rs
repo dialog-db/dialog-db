@@ -27,7 +27,7 @@ const PLAIN: [&str; 3] = [
     "(rule (deduce (?t :t/depth ?v)) (?t :t/also ?u) (?u :t/depth ?v))",
 ];
 
-const DEPTHS: &str = "(select (?t :t/depth ?v))";
+const DEPTHS: &str = "(?t :t/depth ?v)";
 
 /// `c` is under `p`, and under `q` also; `d` is under `c`.
 const FACTS: [&str; 5] = [
@@ -175,10 +175,10 @@ impl Numbers {
 /// something it is under is read to be.
 async fn assert_founded(notebook: &mut Notebook, said: &str) -> Result<BTreeMap<String, u64>> {
     let held = depths(notebook).await?;
-    let rows = notebook.submit("(select (?t :t/from ?v))").await?.0;
+    let rows = notebook.submit("(?t :t/from ?v)").await?.0;
     let mut may = numbers(" :t/from", &rows)?;
     for name in [" :t/up ", " :t/also "] {
-        let rows = notebook.submit(&format!("(select (?t{name}?v))")).await?.0;
+        let rows = notebook.submit(&format!("(?t{name}?v)")).await?.0;
         for row in rows {
             let link = row.trim_matches(['(', ')']).split_once(name);
             let (thing, under) = link.context("a link")?;
@@ -292,7 +292,7 @@ async fn it_leaves_a_value_of_another_type_to_its_own_read() -> Result<()> {
         (assert (t:b :t/from 2)) (assert (t:a :t/name \"deep\"))";
     write(&mut notebook, &[named, facts]).await?;
     assert_founded(&mut notebook, facts).await?;
-    let said = notebook.submit("(select (?t :t/said ?x))").await?.0;
+    let said = notebook.submit("(?t :t/said ?x)").await?.0;
     assert_eq!(said, ["(t:a :t/said \"deep\")"]);
     Ok(())
 }
@@ -319,7 +319,7 @@ async fn it_finds_the_value_a_relation_was_given_through_its_type() -> Result<()
             ("(?t :k/x (text ?v))", vec!["(t:1 :k/x \"old\")"]),
             ("(?t :k/e (text ?v))", vec![]),
         ] {
-            let found = notebook.submit(&format!("(select {read})")).await?.0;
+            let found = notebook.submit(read).await?.0;
             assert_eq!(found, rows, "{read} by {rules}");
         }
     }

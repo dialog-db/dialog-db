@@ -39,7 +39,7 @@ const CARDS: &str = r#"
 /// The subscription of a select of the cards, checked by [`CARDS`].
 fn subscription() -> Result<Subscription> {
     let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
-    for text in [CARDS, "(select (?c :card/item {:html ?item}))"] {
+    for text in [CARDS, "(?c :card/item {:html ?item})"] {
         let checked = check(&analyzer, text);
         analyzer.applied(&checked);
         if let Some(refused) = checked.refusals().next() {

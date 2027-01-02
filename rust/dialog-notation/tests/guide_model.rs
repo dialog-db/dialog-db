@@ -133,7 +133,7 @@ async fn it_writes_a_fact_only_of_a_relation_a_claim_declares() -> Result<()> {
     );
 
     run(&mut notebook, NAME).await?;
-    let names = "(select (?item :grocery/name ?name))";
+    let names = "(?item :grocery/name ?name)";
     assert_eq!(run(&mut notebook, names).await?, Vec::<String>::new());
 
     run(&mut notebook, NAMED).await?;
@@ -152,7 +152,7 @@ async fn it_writes_a_fact_only_of_a_relation_a_claim_declares() -> Result<()> {
 
     // Another text's short name for the same relation reads the same facts.
     let titled = "(concept :list/title :the demo.grocery/name :as text)
-                  (select (?item :list/title ?title))";
+                  (?item :list/title ?title)";
     assert_eq!(
         run(&mut notebook, titled).await?,
         [
@@ -173,11 +173,11 @@ async fn it_answers_each_question_as_the_chapter_shows() -> Result<()> {
     run(&mut notebook, NAMED).await?;
     for (text, rows) in [
         (
-            "(select (item:1 :grocery/name ?name))",
+            "(item:1 :grocery/name ?name)",
             vec![r#"(item:1 :grocery/name "Oat milk")"#],
         ),
         (
-            r#"(select (?item :grocery/name "Eggs"))"#,
+            r#"(?item :grocery/name "Eggs")"#,
             vec![r#"(item:2 :grocery/name "Eggs")"#],
         ),
     ] {
@@ -187,20 +187,20 @@ async fn it_answers_each_question_as_the_chapter_shows() -> Result<()> {
     run(&mut notebook, DONE).await?;
     for (text, rows) in [
         (
-            "(select (?item :grocery/name ?name :grocery/done ?done))",
+            "(?item :grocery/name ?name :grocery/done ?done)",
             vec![r#"(item:1 :grocery/name "Oat milk" :grocery/done true)"#],
         ),
         (
-            "(select (?item :grocery/name ?name :grocery/done (option ?done)))",
+            "(?item :grocery/name ?name :grocery/done (option ?done))",
             vec![
                 r#"(item:1 :grocery/name "Oat milk" :grocery/done true)"#,
                 r#"(item:2 :grocery/name "Eggs")"#,
             ],
         ),
         (
-            "(select {:item ?item :name ?name} (?item :grocery/name ?name)
+            "(query (deduce (?item :my/missing ?name)) (?item :grocery/name ?name)
                (unless (?item :grocery/done true)))",
-            vec![r#"{:item item:2 :name "Eggs"}"#],
+            vec![r#"(item:2 :my/missing "Eggs")"#],
         ),
     ] {
         assert_eq!(run(&mut notebook, text).await?, rows, "{text}");
@@ -221,12 +221,12 @@ async fn it_reads_the_newest_of_one_and_every_one_of_many() -> Result<()> {
     )
     .await?;
     assert_eq!(
-        run(&mut notebook, "(select (item:1 :grocery/name ?name))").await?,
+        run(&mut notebook, "(item:1 :grocery/name ?name)").await?,
         [r#"(item:1 :grocery/name "Oat milk, 1 L")"#]
     );
 
     run(&mut notebook, TAGS).await?;
-    let tags = "(select (item:2 :grocery/tag* ?tag))";
+    let tags = "(item:2 :grocery/tag* ?tag)";
     assert_eq!(
         run(&mut notebook, tags).await?,
         [
@@ -235,7 +235,7 @@ async fn it_reads_the_newest_of_one_and_every_one_of_many() -> Result<()> {
         ]
     );
     // Named plainly, the same relation is one value: a read gives the last.
-    let last = run(&mut notebook, "(select (item:2 :grocery/tag ?tag))").await?;
+    let last = run(&mut notebook, "(item:2 :grocery/tag ?tag)").await?;
     assert_eq!(last.len(), 1, "{last:?}");
     run(
         &mut notebook,
@@ -254,7 +254,7 @@ async fn it_reads_the_newest_of_one_and_every_one_of_many() -> Result<()> {
     assert_eq!(all.len(), 2, "{all:?}");
     assert!(all.contains(&r#"(item:2 :grocery/tag* "dinner")"#.to_string()));
     assert_eq!(
-        run(&mut notebook, "(select (item:2 :grocery/tag ?tag))").await?,
+        run(&mut notebook, "(item:2 :grocery/tag ?tag)").await?,
         [r#"(item:2 :grocery/tag "dinner")"#]
     );
     Ok(())
@@ -265,15 +265,15 @@ async fn it_reads_the_newest_of_one_and_every_one_of_many() -> Result<()> {
 #[dialog_common::test]
 async fn it_follows_an_item_to_its_shop() -> Result<()> {
     let mut notebook = shops().await?;
-    let shops = "(select {:name ?name :shop ?where}
+    let shops = "(query (deduce (?item :my/bought {:name ?name :shop ?where}))
   (?item :grocery/name ?name :grocery/shop ?shop)
   (?shop :shop/name ?where))";
     assert_eq!(
         run(&mut notebook, shops).await?,
         [
-            r#"{:name "Bread" :shop "Bakery"}"#,
-            r#"{:name "Eggs" :shop "Market"}"#,
-            r#"{:name "Oat milk, 1 L" :shop "Market"}"#,
+            r#"(item:1 :my/bought {:name "Oat milk, 1 L" :shop "Market"})"#,
+            r#"(item:2 :my/bought {:name "Eggs" :shop "Market"})"#,
+            r#"(item:3 :my/bought {:name "Bread" :shop "Bakery"})"#,
         ]
     );
     Ok(())
@@ -295,7 +295,7 @@ async fn it_derives_a_line_of_the_list_while_its_conditions_hold() -> Result<()>
     run(&mut notebook, ITEM).await?;
     run(&mut notebook, LINE).await?;
     assert_eq!(
-        run(&mut notebook, "(select (?item :grocery/item ?line))").await?,
+        run(&mut notebook, "(?item :grocery/item ?line)").await?,
         [
             r#"(item:1 :grocery/item {:done true :name "Oat milk, 1 L" :shop "Market"})"#,
             r#"(item:2 :grocery/item {:done false :name "Eggs" :shop "Market"})"#,
@@ -306,7 +306,7 @@ async fn it_derives_a_line_of_the_list_while_its_conditions_hold() -> Result<()>
     assert_eq!(
         run(
             &mut notebook,
-            r#"(select (?item :grocery/item {:shop "Market" :done false}))"#
+            r#"(?item :grocery/item {:shop "Market" :done false :name ?name})"#
         )
         .await?,
         [eggs]
@@ -314,7 +314,7 @@ async fn it_derives_a_line_of_the_list_while_its_conditions_hold() -> Result<()>
 
     run(&mut notebook, "(assert (item:2 :grocery/done true))").await?;
     assert_eq!(
-        run(&mut notebook, "(select (item:2 :grocery/item ?line))").await?,
+        run(&mut notebook, "(item:2 :grocery/item ?line)").await?,
         [r#"(item:2 :grocery/item {:done true :name "Eggs" :shop "Market"})"#]
     );
     Ok(())
@@ -329,7 +329,7 @@ async fn it_counts_what_is_left_in_each_shop() -> Result<()> {
     run(&mut notebook, LINE).await?;
     run(&mut notebook, "(assert (item:2 :grocery/done true))").await?;
     run(&mut notebook, LEFT).await?;
-    let left = "(select (?shop :shop/name ?name :shop/left ?left))";
+    let left = "(?shop :shop/name ?name :shop/left ?left)";
     assert_eq!(
         run(&mut notebook, left).await?,
         [
@@ -409,7 +409,7 @@ async fn it_carries_the_rules_with_the_facts() -> Result<()> {
          {ITEM}"
     );
     run(&mut alice, &claims).await?;
-    let lines = "(select (?item :grocery/item ?line))";
+    let lines = "(?item :grocery/item ?line)";
     assert_eq!(run(&mut alice, lines).await?, Vec::<String>::new());
     pull(&mut alice, &bob).await?;
     assert_eq!(run(&mut alice, lines).await?.len(), 3);

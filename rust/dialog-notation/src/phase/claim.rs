@@ -481,9 +481,14 @@ impl Type {
                 super::variant(cases.clone()).to_string(),
             )),
             other => Err(Error::Refused(format!(
-                "{other} is no type: a value is typed `text`, `entity`, `boolean`, `natural`, \
+                "{other} is no type: {} value is typed `text`, `entity`, `boolean`, `natural`, \
                  `integer`, `float`, `keyword`, `any`, a choice `#[:todo :done]`, a record \
-                 `{{:title text}}` or a keyed collection `{{text entity}}`"
+                 `{{:title text}}` or a keyed collection `{{text entity}}`",
+                match other {
+                    Syntax::Reference(word) => crate::meant::near_type(word),
+                    _ => None,
+                }
+                .map_or("a".to_string(), |near| format!("did you mean `{near}`? A"))
             ))),
         }
     }
@@ -690,7 +695,13 @@ impl Type {
                 (!fits).then(|| format!("`{value}` is no {}", kind.form()))
             }
             (Type::Word(word), quoted) if super::is_symbol(quoted) => {
-                (word != "symbol").then(|| format!("{value} is a symbol, and no {}", self.form()))
+                let text = if word == "text" {
+                    ": text stands in double quotes"
+                } else {
+                    ""
+                };
+                (word != "symbol")
+                    .then(|| format!("{value} is a symbol, and no {}{text}", self.form()))
             }
             // A form as data, `'(1 2)` or `` `(todo ?t) ``, is a value only
             // where any value is.
@@ -735,9 +746,19 @@ pub(super) fn unquoted(kind: Option<&Type>, value: &Syntax) -> Option<Error> {
             };
             unquoted(kind, value)
         }),
+        // What a word gathers is of a type no claim says.
+        Syntax::Application(_, operand)
+            if value.applies().is_some_and(|word| GATHERS.contains(&word)) =>
+        {
+            (operand.items.iter().chain(operand.terms.values()))
+                .find_map(|held| unquoted(None, held))
+        }
         _ => None,
     }
 }
+
+/// The words that gather what a head concludes.
+const GATHERS: [&str; 5] = ["list", "count", "distinct", "max", "min"];
 
 /// The key type of a positional relation, `{position entity}`.
 pub const POSITION: &str = "position";
@@ -1502,7 +1523,7 @@ impl Claim {
                                 path(at),
                                 format!(
                                     "{tree} keeps its facts under {said}: `:the` is an \
-                                     attribute, a dotted domain and a name, `:demo.grocery/done`"
+                                     attribute, a dotted domain and a name, `demo.grocery/done`"
                                 ),
                             ));
                         };
@@ -1565,7 +1586,11 @@ impl Claim {
         let the = the.ok_or_else(|| {
             refused(
                 vec![Segment::Item(map_at)],
-                format!("{tree} says no `:the`: the attribute its facts are kept under"),
+                format!(
+                    "{tree} says no `:the`, the attribute its facts are kept under: a dotted \
+                     domain of yours and a name, `:the domain.name/{}`",
+                    self::bare(name).rsplit('/').next().unwrap_or_default()
+                ),
             )
         })?;
         // The one claim of a name of Dialog's is what Dialog says of it: the
@@ -1643,6 +1668,12 @@ impl Claim {
             true => vec![every],
             false => vec![last, every],
         }
+    }
+
+    /// The claim under the short name `name`, and its star where it has one.
+    pub(super) fn called_short(&self, name: &str) -> Claim {
+        let star = if self.starred() { "*" } else { "" };
+        self.named(&format!("{name}{star}"), self.cardinality)
     }
 
     /// The claim under the name `name`, a use of which reads `cardinality`.
@@ -3245,6 +3276,16 @@ impl Relations {
     pub(crate) fn declare_transient(&mut self, claim: Claim) {
         self.transient.push(claim.name.clone());
         self.declare_name(claim);
+    }
+
+    /// Forget what the relation `name` is, for a query that concludes one of
+    /// its own under it ([`super::query`]).
+    pub(super) fn set_aside(&mut self, name: &str) {
+        let bare = name.trim_end_matches(['*', '!']);
+        for name in [bare.to_string(), format!("{bare}*")] {
+            self.claims.remove(&name);
+            self.rechannel_name(&name);
+        }
     }
 
     /// Forget the claims [`declare_transient`]

@@ -3,6 +3,9 @@
 
 #![allow(deprecated)]
 
+#[path = "support/row.rs"]
+mod row;
+
 use anyhow::Result;
 use dialog_notation::compiler::{check, check_forms};
 use dialog_notation::{Analyzer, Applied, ApplyError, Did, apply, stage};
@@ -65,7 +68,7 @@ fn rows(applied: Applied) -> Result<Vec<String>> {
     let mut all = Vec::new();
     for form in applied.answers.forms {
         let rows = form.answered?;
-        all.extend(rows.iter().map(ToString::to_string));
+        all.extend(rows.iter().map(row::value));
     }
     Ok(all)
 }
@@ -78,7 +81,7 @@ async fn it_lands_what_a_command_makes_at_commit() -> Result<()> {
     document.apply(r#"(assert (x:1 :k/lvl "low"))"#).await?;
     document.apply("(:k/bump! {:subject x:1})").await?;
     assert_eq!(
-        document.answers("(select (?t :k/lvl ?l))").await?,
+        document.answers("(?t :k/lvl ?l)").await?,
         vec![r#"(x:1 :k/lvl "high")"#]
     );
     Ok(())
@@ -92,7 +95,7 @@ async fn it_answers_a_select_from_what_the_whole_document_left() -> Result<()> {
     let applied = document
         .apply(
             r#"(assert (x:1 :k/lvl "a"))
-               (select (?t :k/lvl ?l))
+               (?t :k/lvl ?l)
                (assert (x:2 :k/lvl "b"))"#,
         )
         .await?;
@@ -117,7 +120,7 @@ async fn it_applies_nothing_of_a_refused_document() -> Result<()> {
     );
     assert_eq!(document.branch.revision(), before);
     assert_eq!(
-        document.answers("(select (?t :k/lvl ?l))").await?,
+        document.answers("(?t :k/lvl ?l)").await?,
         Vec::<String>::new()
     );
     Ok(())
@@ -145,7 +148,7 @@ async fn it_runs_the_writes_of_a_document_in_no_order() -> Result<()> {
     let mut document = Document::open().await?;
     let assert = "(assert (x:1 :n/v 1))";
     let retract = "(retract (x:1 :n/v 1))";
-    let select = "(select (x:1 :n/v ?v))";
+    let select = "(x:1 :n/v ?v)";
     let held = vec!["(x:1 :n/v 1)".to_string()];
     let none = Vec::<String>::new();
 
@@ -184,10 +187,10 @@ async fn it_runs_the_writes_of_a_document_in_no_order() -> Result<()> {
 #[dialog_common::test]
 async fn it_reports_the_select_a_select_repeats() -> Result<()> {
     let folded = [
-        "(select {:t ?t :m (max ?v)} (?t :q/v* ?v))",
-        "(select {:t ?t :again (max ?v)} (?t :q/v* ?v))",
+        "(query (deduce (my:row :my/row* {:t ?t :m (max ?v)})) (?t :q/v* ?v))",
+        "(query (deduce (my:row :my/row* {:t ?t :again (max ?v)})) (?t :q/v* ?v))",
     ];
-    let plain = ["(select (?t :o/m ?v))", "(select (?t :o/again ?v))"];
+    let plain = ["(?t :o/m ?v)", "(?t :o/again ?v)"];
     for [m, again] in [folded, plain] {
         for (forms, expected) in [
             (vec![m, again, again], vec![(2, 1)]),
@@ -237,7 +240,7 @@ async fn it_reports_what_each_form_staged() -> Result<()> {
         &document.analyzer,
         r#"(concept :q/v :the xyz.q/v :as integer)
            (assert (x:1 :n/v 1))
-           (select (?t :m/tag* ?g))
+           (?t :m/tag* ?g)
            (induce {:when   #{(?t :n/v 2)}
                     :assert #{(?t :m/tag* "ruled")}})
            (induce {:when   #{(?t :n/v 2)}
@@ -349,7 +352,7 @@ async fn it_stages_nothing_of_a_refused_document_and_what_check_forms_kept() -> 
         .await?;
     document.branch.refresh(&document.operator).await?;
     assert_eq!(
-        document.answers("(select (?t :k/lvl ?l))").await?,
+        document.answers("(?t :k/lvl ?l)").await?,
         vec![r#"(x:1 :k/lvl "a")"#]
     );
     Ok(())
@@ -389,7 +392,7 @@ async fn it_stages_a_document_into_a_stacks_transaction() -> Result<()> {
         .await?;
     document.branch.refresh(&document.operator).await?;
     assert_eq!(
-        document.answers("(select (?t :m/tag* ?g))").await?,
+        document.answers("(?t :m/tag* ?g)").await?,
         vec![r#"(x:7 :m/tag* "stacked")"#]
     );
     Ok(())
@@ -407,8 +410,8 @@ async fn it_answers_each_form_apart_so_one_failing_hides_no_other() -> Result<()
     let mut checked = check(
         &document.analyzer,
         r#"(assert (x:1 :k/lvl "a"))
-           (select (?t :k/lvl ?l))
-           (select (x:1 :k/lvl ?l))"#,
+           (?t :k/lvl ?l)
+           (x:1 :k/lvl ?l)"#,
     );
     let Some(dialog_notation::Step::Query(query)) = checked
         .steps_mut()
@@ -439,7 +442,7 @@ async fn it_answers_each_form_apart_so_one_failing_hides_no_other() -> Result<()
         panic!("{:?}", applied.answers.forms[1].answered);
     };
     assert_eq!(
-        rows.iter().map(ToString::to_string).collect::<Vec<_>>(),
+        rows.iter().map(row::value).collect::<Vec<_>>(),
         vec![r#"(x:1 :k/lvl "a")"#]
     );
     Ok(())
@@ -463,8 +466,8 @@ async fn it_answers_many_forms_each_its_own_in_the_order_written() -> Result<()>
     }
     for at in 0..ASKED {
         text.push_str(&match at % 3 {
-            0 => format!(" (select (x:{at} :x/line {{:html ?line}}))"),
-            _ => format!(" (select (x:{at} :m/tag* ?tag))"),
+            0 => format!(" (x:{at} :x/line {{:html ?line}})"),
+            _ => format!(" (x:{at} :m/tag* ?tag)"),
         });
     }
     let mut checked = check(&document.analyzer, &text);
@@ -507,7 +510,7 @@ async fn it_answers_many_forms_each_its_own_in_the_order_written() -> Result<()>
         let Ok(rows) = &form.answered else {
             panic!("{at}: {:?}", form.answered);
         };
-        let rows: Vec<String> = rows.iter().map(ToString::to_string).collect();
+        let rows: Vec<String> = rows.iter().map(row::value).collect();
         let expected = match at % 3 {
             0 => format!("(x:{at} :x/line {{:html [:li 1]}})"),
             _ => format!(r#"(x:{at} :m/tag* "t{at}")"#),

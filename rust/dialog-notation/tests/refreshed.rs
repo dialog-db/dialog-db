@@ -79,7 +79,7 @@ async fn it_gives_what_it_applied_where_the_branch_is_not_read_again() -> Result
         &analyzer,
         r#"(concept :todo/title :the app.todo/title :as text)
            (assert (todo:1 :todo/title "Buy milk"))
-           (select (?t :todo/title ?x))"#,
+           (?t :todo/title ?x)"#,
     );
     let applied = apply(&mut analyzer, &branch, &checked, &env).await?;
     assert!(
@@ -99,7 +99,7 @@ async fn it_gives_what_it_applied_where_the_branch_is_not_read_again() -> Result
 
     let elsewhere = repo.branch("main").open().perform(&operator).await?;
     assert_eq!(elsewhere.revision(), applied.revision);
-    let select = check(&analyzer, "(select (todo:1 :todo/title ?x))");
+    let select = check(&analyzer, "(todo:1 :todo/title ?x)");
     let read = apply(&mut analyzer, &elsewhere, &select, &operator).await?;
     assert!(read.refreshed.is_ok(), "{:?}", read.refreshed);
     assert!(

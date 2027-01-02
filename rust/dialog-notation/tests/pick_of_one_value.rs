@@ -42,7 +42,9 @@ fn forms(premise: &str) -> Vec<String> {
         format!("(rule (?x :k/s* _) @name :app.k/pick {premise} (assert (?x :o/m* ?v)))"),
         format!("(view/html (?x :o/page [:p ?v]) {premise})"),
         format!("(rule (deduce (?x :o/m* ?v)) {premise} (unless (?x :k/r ?v)))"),
-        format!("(select [?x ?v] (?x :k/s* _) {premise} (unless (?x :k/r ?v)))"),
+        format!(
+            "(query (deduce (my:row :my/row* [?x ?v])) (?x :k/s* _) {premise} (unless (?x :k/r ?v)))"
+        ),
     ]
 }
 
@@ -78,7 +80,7 @@ fn it_knows_no_pick_in_a_fact_that_is_read() -> Result<()> {
                 false => &["", " :in ?layer", " :in :session", " :in _"],
             };
             for layer in layers {
-                let asked = |word| format!("(select (?x {relation} ({word} ?v){layer}))");
+                let asked = |word| format!("(?x {relation} ({word} ?v){layer})");
                 let (errors, kept) = checked(&asked(word))?;
                 let (unknown, _) = checked(&asked("boo"))?;
                 let said = |errors: &[Error]| errors.first().map(ToString::to_string);
@@ -162,9 +164,9 @@ async fn it_runs_a_peers_rule_that_picks_of_a_relation_of_one_value() -> Result<
         .await?;
     ours.submit("(assert (p:1 :k/r 5))").await?;
     pulled(&mut ours, &theirs).await?;
-    let (rows, _) = ours.submit("(select (?x :o/m* ?v))").await?;
+    let (rows, _) = ours.submit("(?x :o/m* ?v)").await?;
     assert_eq!(rows, ["(p:1 :o/m* 5)"]);
-    let (rows, _) = ours.submit("(select (?x :k/r ?v))").await?;
+    let (rows, _) = ours.submit("(?x :k/r ?v)").await?;
     assert_eq!(rows, ["(p:1 :k/r 5)"]);
     Ok(())
 }
@@ -192,7 +194,7 @@ async fn it_elects_over_layers_in_a_head() -> Result<()> {
         ("(assert (p:1 :k/r 8 :in :session))", 8),
     ] {
         ours.submit(written).await?;
-        let (rows, _) = ours.submit("(select (?x :k/top {:v ?v}))").await?;
+        let (rows, _) = ours.submit("(?x :k/top {:v ?v})").await?;
         assert_eq!(rows, [format!("(p:1 :k/top {{:v {top}}})")], "{written}");
     }
     Ok(())
@@ -206,7 +208,7 @@ async fn it_reads_the_layer_a_pick_named_once_the_pick_is_taken_away() -> Result
     ours.submit(CLAIMS).await?;
     ours.submit("(assert (p:1 :k/r 9))").await?;
     ours.submit("(assert (p:1 :k/r 2 :in :session))").await?;
-    let (rows, _) = ours.submit("(select (?x :k/r ?v :in :session))").await?;
+    let (rows, _) = ours.submit("(?x :k/r ?v :in :session)").await?;
     assert_eq!(rows, ["(p:1 :k/r 2)"]);
     Ok(())
 }

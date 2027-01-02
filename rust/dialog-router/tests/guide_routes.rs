@@ -266,7 +266,7 @@ async fn it_holds_the_paths_as_facts() -> Result<()> {
         .await?;
     assert_eq!(app.branch.revision(), before, "the fact is there already");
 
-    let (mut rows, _) = app.submit("(select (?page :page/path ?path))").await?;
+    let (mut rows, _) = app.submit("(?page :page/path ?path)").await?;
     rows.sort();
     // The rows as this support prints a value: a variable and a form in one
     // are marked as held, where the chapter writes the notation.

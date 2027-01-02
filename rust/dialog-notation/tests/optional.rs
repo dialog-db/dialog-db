@@ -69,7 +69,7 @@ async fn named(premises: &str) -> Result<Vec<String>> {
     let mut notebook = accounts().await?;
     Ok(notebook
         .submit(&format!(
-            "(concept :account/named :the app.account/named :as text)\n(rule (deduce (?a :account/named ?n)) (?a :account/name ?n) {premises})\n(select (?a :account/named ?n))"
+            "(concept :account/named :the app.account/named :as text)\n(rule (deduce (?a :account/named ?n)) (?a :account/name ?n) {premises})\n(?a :account/named ?n)"
         ))
         .await?
         .0)
@@ -79,7 +79,7 @@ async fn named(premises: &str) -> Result<Vec<String>> {
 async fn it_writes_an_entity_without_its_optional_field_and_reads_it_absent() -> Result<()> {
     let mut notebook = accounts().await?;
     assert_eq!(
-        notebook.submit("(select (?a :account/record ?v))").await?.0,
+        notebook.submit("(?a :account/record ?v)").await?.0,
         vec![
             r#"(account:alice :account/record {:label "2026" :name "alice" :retired-at "2026"})"#,
             r#"(account:bob :account/record {:label "x" :name "bob"})"#,
@@ -95,7 +95,7 @@ async fn it_reads_a_concept_leaving_its_optional_fields_out() -> Result<()> {
     let mut notebook = accounts().await?;
     assert_eq!(
         notebook
-            .submit("(select (?a :account/record {:name ?n :label ?l}))")
+            .submit("(?a :account/record {:name ?n :label ?l ... ?rest})")
             .await?
             .0,
         vec![
@@ -214,7 +214,7 @@ async fn it_keeps_the_answer_of_a_concept_saying_an_absent_value() -> Result<()>
     let mut notebook = accounts().await?;
     assert_eq!(
         notebook
-            .submit(&format!("{RETIRED}\n(select (?a :app-account/retired ?v))"))
+            .submit(&format!("{RETIRED}\n(?a :app-account/retired ?v)"))
             .await?
             .0,
         vec![
@@ -229,7 +229,7 @@ async fn it_keeps_the_answer_of_a_concept_saying_an_absent_value() -> Result<()>
                  (rule (deduce (?a :account/same {:is ?r}))\n  \
                    (?a :account/retired-at (option ?r))\n  \
                    (?a :account/label ?r))\n\
-                 (select (?a :account/same ?v))"
+                 (?a :account/same ?v)"
             )
             .await?
             .0,
@@ -250,7 +250,7 @@ async fn it_matches_no_said_value_to_an_absent_answer_of_a_concept() -> Result<(
         notebook
             .submit(
                 "(concept :account/old :the app.account/old :as any) (rule (deduce (?a :account/old ?a)) (?a :app-account/retired {:is \"1999\"}))\n\
-                 (select (?a :account/old ?a))"
+                 (?a :account/old ?a)"
             )
             .await?
             .0,
@@ -260,7 +260,7 @@ async fn it_matches_no_said_value_to_an_absent_answer_of_a_concept() -> Result<(
         notebook
             .submit(
                 "(concept :account/then :the app.account/then :as any) (rule (deduce (?a :account/then ?a)) (?a :app-account/retired {:is \"2026\"}))\n\
-                 (select (?a :account/then ?a))"
+                 (?a :account/then ?a)"
             )
             .await?
             .0,
@@ -270,7 +270,7 @@ async fn it_matches_no_said_value_to_an_absent_answer_of_a_concept() -> Result<(
         notebook
             .submit(
                 "(concept :account/match :the app.account/match :as any) (rule (deduce (?a :account/match ?l)) (?a :account/label ?l) (?a :app-account/retired {:is (option ?l)}))\n\
-                 (select (?a :account/match ?l))"
+                 (?a :account/match ?l)"
             )
             .await?
             .0,
@@ -319,7 +319,7 @@ async fn it_leaves_out_only_the_element_showing_an_absent_field_a_handler_sends(
         .submit(&format!("{BLOCKS}\n{}", blocks(row)))
         .await?;
     assert!(said.is_empty(), "{said:?}");
-    let select = "(select (app:main :app/blocks {:html ?h}))";
+    let select = "(app:main :app/blocks {:html ?h})";
     let (answer, _) = notebook.submit(select).await?;
     assert_eq!(
         answer,
@@ -419,7 +419,7 @@ async fn it_leaves_out_a_row_whose_premises_need_an_absent_field() -> Result<()>
         ))
         .await?;
     assert!(said.is_empty(), "{said:?}");
-    let select = "(select (app:main :app/blocks {:html ?h}))";
+    let select = "(app:main :app/blocks {:html ?h})";
     let (answer, _) = notebook.submit(select).await?;
     assert_eq!(
         answer,

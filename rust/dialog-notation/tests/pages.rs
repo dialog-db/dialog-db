@@ -71,14 +71,14 @@ async fn rows(notebook: &mut Notebook, select: &str) -> Result<Vec<String>> {
 async fn it_counts_the_todos_of_a_list_still_to_do() -> Result<()> {
     let mut notebook = todos().await?;
     assert_eq!(
-        rows(&mut notebook, "(select (?l :list/remaining ?n))").await?,
+        rows(&mut notebook, "(?l :list/remaining ?n)").await?,
         ["(list:home :list/remaining {:count 2})"]
     );
     notebook
         .submit(&format!("(:todo/complete! {{:todo {MILK}}})"))
         .await?;
     assert_eq!(
-        rows(&mut notebook, "(select (?l :list/remaining ?n))").await?,
+        rows(&mut notebook, "(?l :list/remaining ?n)").await?,
         ["(list:home :list/remaining {:count 1})"]
     );
     notebook
@@ -86,7 +86,7 @@ async fn it_counts_the_todos_of_a_list_still_to_do() -> Result<()> {
         .await?;
     // A list with nothing left to do still has its count.
     assert_eq!(
-        rows(&mut notebook, "(select (?l :list/remaining ?n))").await?,
+        rows(&mut notebook, "(?l :list/remaining ?n)").await?,
         ["(list:home :list/remaining {:count 0})"]
     );
     Ok(())
@@ -107,7 +107,7 @@ async fn it_gathers_the_tags_of_a_todo_into_a_set() -> Result<()> {
         ))
         .await?;
     assert_eq!(
-        rows(&mut notebook, "(select (?t :todo/tagged ?c))").await?,
+        rows(&mut notebook, "(?t :todo/tagged ?c)").await?,
         [
             format!(r#"({MILK} :todo/tagged {{:tags #{{"cold" "dairy"}} :title "Buy milk"}})"#),
             format!(r#"({PLUMBER} :todo/tagged {{:tags #{{}} :title "Call the plumber"}})"#),
@@ -131,7 +131,7 @@ async fn it_answers_a_record_whose_member_may_be_missing() -> Result<()> {
         ))
         .await?;
     assert_eq!(
-        rows(&mut notebook, "(select (?t :todo/dated ?c))").await?,
+        rows(&mut notebook, "(?t :todo/dated ?c)").await?,
         [
             format!(r#"({MILK} :todo/dated {{:due "monday" :title "Buy milk"}})"#),
             format!(r#"({PLUMBER} :todo/dated {{:title "Call the plumber"}})"#),
@@ -154,7 +154,7 @@ async fn it_answers_the_card_with_and_without_a_due_date() -> Result<()> {
         ))
         .await?;
     assert_eq!(
-        rows(&mut notebook, "(select (?t :todo/card ?c))").await?,
+        rows(&mut notebook, "(?t :todo/card ?c)").await?,
         [
             format!(
                 r#"({MILK} :todo/card {{:due "monday" :status :todo :tags #{{"dairy"}} :title "Buy milk"}})"#
@@ -169,7 +169,8 @@ async fn it_answers_the_card_with_and_without_a_due_date() -> Result<()> {
 
 /// A read of a concept names the members it wants and the record holds
 /// the others: asked by fewer members than its answer has, a concept
-/// answers every subject, each with its whole record. A member asked
+/// answers every subject, each with its whole record where `... ?rest` asks
+/// for it. A member asked
 /// that an answer leaves out, the due date of a todo with none, is not
 /// in it.
 #[dialog_common::test]
@@ -179,18 +180,7 @@ async fn it_answers_a_concept_asked_by_fewer_members_than_its_record_holds() -> 
         .submit(&format!(r#"(assert ({MILK} :todo/due "monday"))"#))
         .await?;
     assert_eq!(
-        rows(&mut notebook, "(select (?t :todo/card {:title ?x}))").await?,
-        [
-            format!(
-                r#"({MILK} :todo/card {{:due "monday" :status :todo :tags #{{}} :title "Buy milk"}})"#
-            ),
-            format!(
-                r#"({PLUMBER} :todo/card {{:status :todo :tags #{{}} :title "Call the plumber"}})"#
-            ),
-        ]
-    );
-    assert_eq!(
-        rows(&mut notebook, "(select (?t :todo/card {:due (option ?d)}))").await?,
+        rows(&mut notebook, "(?t :todo/card {:title ?x ... ?rest})").await?,
         [
             format!(
                 r#"({MILK} :todo/card {{:due "monday" :status :todo :tags #{{}} :title "Buy milk"}})"#
@@ -203,7 +193,22 @@ async fn it_answers_a_concept_asked_by_fewer_members_than_its_record_holds() -> 
     assert_eq!(
         rows(
             &mut notebook,
-            "(select (?l :list/entry* {:todo ?t :title ?x}))"
+            "(?t :todo/card {:due (option ?d) ... ?rest})"
+        )
+        .await?,
+        [
+            format!(
+                r#"({MILK} :todo/card {{:due "monday" :status :todo :tags #{{}} :title "Buy milk"}})"#
+            ),
+            format!(
+                r#"({PLUMBER} :todo/card {{:status :todo :tags #{{}} :title "Call the plumber"}})"#
+            ),
+        ]
+    );
+    assert_eq!(
+        rows(
+            &mut notebook,
+            "(?l :list/entry* {:todo ?t :title ?x ... ?rest})"
         )
         .await?,
         [
@@ -221,7 +226,7 @@ async fn it_answers_a_concept_asked_by_fewer_members_than_its_record_holds() -> 
         )
         .await?;
     assert_eq!(
-        rows(&mut notebook, "(select (?t :todo/heading ?x))").await?,
+        rows(&mut notebook, "(?t :todo/heading ?x)").await?,
         [
             format!(r#"({MILK} :todo/heading "Buy milk")"#),
             format!(r#"({PLUMBER} :todo/heading "Call the plumber")"#),
@@ -292,7 +297,7 @@ async fn it_renders_a_page_and_completes_its_todo_through_the_handler() -> Resul
                             [:button {:onclick (:todo/complete! {:todo ?todo})} "Done"]]))"#,
         )
         .await?;
-    let select = format!("(select ({MILK} :todo/sheet {{:html ?v}}))");
+    let select = format!("({MILK} :todo/sheet {{:html ?v}})");
     assert_eq!(
         rows(&mut notebook, &select).await?,
         [todo_page("sheet", MILK, "Buy milk", "todo")]
@@ -303,7 +308,7 @@ async fn it_renders_a_page_and_completes_its_todo_through_the_handler() -> Resul
         [todo_page("sheet", MILK, "Buy milk", "done")]
     );
     assert_eq!(
-        rows(&mut notebook, "(select (?l :list/remaining ?n))").await?,
+        rows(&mut notebook, "(?l :list/remaining ?n)").await?,
         ["(list:home :list/remaining {:count 1})"]
     );
     Ok(())
@@ -354,7 +359,7 @@ fn list_page(list: &str, name: &str, todos: &[(&str, &str)]) -> String {
 async fn it_asks_the_list_page_its_rows_in_position_order() -> Result<()> {
     let mut notebook = todos().await?;
     assert_eq!(
-        rows(&mut notebook, "(select (?l :list/page {:html ?v}))").await?,
+        rows(&mut notebook, "(?l :list/page {:html ?v})").await?,
         [list_page(
             "list:home",
             "Home",
@@ -362,13 +367,13 @@ async fn it_asks_the_list_page_its_rows_in_position_order() -> Result<()> {
         )]
     );
     assert_eq!(
-        rows(&mut notebook, "(select (?l :list/remaining ?n))").await?,
+        rows(&mut notebook, "(?l :list/remaining ?n)").await?,
         ["(list:home :list/remaining {:count 2})"]
     );
     notebook
         .submit(r#"(:todo/create! {:list list:home :title "Water the plants" :position "aa"})"#)
         .await?;
-    let titles = rows(&mut notebook, "(select (?t :todo/title ?x))").await?;
+    let titles = rows(&mut notebook, "(?t :todo/title ?x)").await?;
     let plants = titles
         .iter()
         .find(|row| row.contains("Water the plants"))
@@ -376,7 +381,7 @@ async fn it_asks_the_list_page_its_rows_in_position_order() -> Result<()> {
         .ok_or_else(|| anyhow::anyhow!("{titles:?}"))?
         .to_string();
     assert_eq!(
-        rows(&mut notebook, "(select (?l :list/page {:html ?v}))").await?,
+        rows(&mut notebook, "(?l :list/page {:html ?v})").await?,
         [list_page(
             "list:home",
             "Home",
@@ -388,7 +393,7 @@ async fn it_asks_the_list_page_its_rows_in_position_order() -> Result<()> {
         )]
     );
     assert_eq!(
-        rows(&mut notebook, "(select (?l :list/remaining ?n))").await?,
+        rows(&mut notebook, "(?l :list/remaining ?n)").await?,
         ["(list:home :list/remaining {:count 3})"]
     );
     Ok(())
@@ -406,11 +411,11 @@ async fn it_omits_a_repeat_with_no_row() -> Result<()> {
         .submit(r#"(assert (list:work :list/name "Work"))"#)
         .await?;
     assert_eq!(
-        rows(&mut notebook, "(select (list:work :list/page {:html ?v}))").await?,
+        rows(&mut notebook, "(list:work :list/page {:html ?v})").await?,
         [list_page("list:work", "Work", &[])]
     );
     assert_eq!(
-        rows(&mut notebook, "(select (?l :list/remaining ?n))").await?,
+        rows(&mut notebook, "(?l :list/remaining ?n)").await?,
         ["(list:home :list/remaining {:count 2})"]
     );
     let analyzer = analyzer()?;
@@ -444,19 +449,15 @@ async fn it_omits_a_repeat_with_no_row() -> Result<()> {
 async fn it_asks_the_todo_page_as_written_and_completes_its_todo() -> Result<()> {
     let mut notebook = todos().await?;
     assert_eq!(
-        rows(&mut notebook, "(select (?t :todo/page {:html ?v}))").await?,
+        rows(&mut notebook, "(?t :todo/page {:html ?v})").await?,
         [
             todo_page("page", MILK, "Buy milk", "todo"),
             todo_page("page", PLUMBER, "Call the plumber", "todo"),
         ]
     );
-    click(
-        &mut notebook,
-        &format!("(select ({MILK} :todo/page {{:html ?v}}))"),
-    )
-    .await?;
+    click(&mut notebook, &format!("({MILK} :todo/page {{:html ?v}})")).await?;
     assert_eq!(
-        rows(&mut notebook, "(select (?t :todo/page {:html ?v}))").await?,
+        rows(&mut notebook, "(?t :todo/page {:html ?v})").await?,
         [
             todo_page("page", MILK, "Buy milk", "done"),
             todo_page("page", PLUMBER, "Call the plumber", "todo"),
@@ -502,11 +503,7 @@ async fn it_leaves_out_an_element_whose_optional_variable_has_no_value() -> Resu
         ))
         .await?;
     assert_eq!(
-        rows(
-            &mut notebook,
-            "(select (?s :site/card-due-page {:html ?v}))"
-        )
-        .await?,
+        rows(&mut notebook, "(?s :site/card-due-page {:html ?v})").await?,
         [
             r#"(site:1 :site/card-due-page {:html [:article [:h1 "Buy milk"] [:p "Due " "monday"]]})"#,
             r#"(site:2 :site/card-due-page {:html [:article [:h1 "Call the plumber"]]})"#,
@@ -514,14 +511,14 @@ async fn it_leaves_out_an_element_whose_optional_variable_has_no_value() -> Resu
         "read through the concept's record"
     );
     assert_eq!(
-        rows(&mut notebook, "(select (?s :site/due-page {:html ?v}))").await?,
+        rows(&mut notebook, "(?s :site/due-page {:html ?v})").await?,
         [
             r#"(site:1 :site/due-page {:html [:article [:h1 "Buy milk"] [:p "Due " "monday"]]})"#,
             r#"(site:2 :site/due-page {:html [:article [:h1 "Call the plumber"]]})"#,
         ]
     );
     assert_eq!(
-        rows(&mut notebook, "(select (?t :todo/due-page {:html ?v}))").await?,
+        rows(&mut notebook, "(?t :todo/due-page {:html ?v})").await?,
         [
             format!(
                 r#"({MILK} :todo/due-page {{:html [:article [:h1 "Buy milk"] [:p "Due " "monday"]]}})"#
@@ -565,7 +562,7 @@ async fn it_reads_an_optional_member_through_the_concept_that_holds_it() -> Resu
     assert_eq!(
         rows(
             &mut notebook,
-            "(select (?t :todo/card {:title ?title :due (option ?due)}))"
+            "(?t :todo/card {:title ?title :due (option ?due) ... ?rest})"
         )
         .await?,
         [
@@ -578,14 +575,14 @@ async fn it_reads_an_optional_member_through_the_concept_that_holds_it() -> Resu
         ]
     );
     assert_eq!(
-        rows(&mut notebook, "(select (?t :todo/brief ?b))").await?,
+        rows(&mut notebook, "(?t :todo/brief ?b)").await?,
         [
             format!(r#"({MILK} :todo/brief {{:due "monday" :title "Buy milk"}})"#),
             format!(r#"({PLUMBER} :todo/brief {{:title "Call the plumber"}})"#),
         ]
     );
     assert_eq!(
-        rows(&mut notebook, "(select (?t :todo/card-page {:html ?v}))").await?,
+        rows(&mut notebook, "(?t :todo/card-page {:html ?v})").await?,
         [
             format!(
                 r#"({MILK} :todo/card-page {{:html [:article [:h1 "Buy milk"] [:p "Due " "monday"]]}})"#
@@ -594,7 +591,7 @@ async fn it_reads_an_optional_member_through_the_concept_that_holds_it() -> Resu
         ]
     );
     assert_eq!(
-        rows(&mut notebook, "(select (?s :site/card-page {:html ?v}))").await?,
+        rows(&mut notebook, "(?s :site/card-page {:html ?v})").await?,
         [
             r#"(site:1 :site/card-page {:html [:article [:h1 "Buy milk"] [:p "Due " "monday"]]})"#,
             r#"(site:2 :site/card-page {:html [:article [:h1 "Call the plumber"]]})"#,
@@ -630,13 +627,13 @@ async fn it_lays_out_a_handler_in_a_repeat_and_a_repeat_inside_another() -> Resu
         ))
         .await?;
     assert_eq!(
-        rows(&mut notebook, "(select (?l :list/buttons {:html ?v}))").await?,
+        rows(&mut notebook, "(?l :list/buttons {:html ?v})").await?,
         [format!(
             r#"(list:home :list/buttons {{:html [:ul [:li [:button {{:onclick (:todo/complete! {{:todo {MILK}}})}} "Buy milk"]] [:li [:button {{:onclick (:todo/complete! {{:todo {PLUMBER}}})}} "Call the plumber"]]]}})"#
         )]
     );
     assert_eq!(
-        rows(&mut notebook, "(select (?l :list/nested {:html ?v}))").await?,
+        rows(&mut notebook, "(?l :list/nested {:html ?v})").await?,
         [
             r#"(list:home :list/nested {:html [:ul [:li "Buy milk" [:b "cold"] [:b "dairy"]] [:li "Call the plumber"]]})"#
         ]

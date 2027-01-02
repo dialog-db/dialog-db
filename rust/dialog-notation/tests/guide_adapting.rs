@@ -126,7 +126,7 @@ const FOOD_NAME_IS: &str = "deduce:1:7U3mRX3PAhhhxHHcT4g5QGiQgGW5CCAs27U9shic7BN
 const FOOD_SHOP_IS: &str = "deduce:1:82YqQiEFAfvT6v8vEwY1HNYsuTyuGVfGWU6nXYhYGptG";
 const NEED_IS: &str = "deduce:1:C4SVRGNbCDE4wDjndBQuqLPeW7VyAQSkejbaVxQmH25N";
 
-const LINES: &str = "(select (?item :grocery/item ?line))";
+const LINES: &str = "(?item :grocery/item ?line)";
 const BREAD: &str = r#"(item:3 :grocery/item {:done false :name "Rye bread" :shop "Bakery"})"#;
 
 async fn run(notebook: &mut Notebook, text: &str) -> Result<Vec<String>> {
@@ -171,11 +171,7 @@ fn all(done: [bool; 3]) -> Vec<(String, bool)> {
 
 /// The flour's item: the entity of the line named "Flour".
 async fn flour(notebook: &mut Notebook) -> Result<String> {
-    let rows = run(
-        notebook,
-        r#"(select (?item :grocery/item {:name "Flour"}))"#,
-    )
-    .await?;
+    let rows = run(notebook, r#"(?item :grocery/item {:name "Flour"})"#).await?;
     let [row] = rows.as_slice() else {
         anyhow::bail!("one flour: {rows:?}");
     };
@@ -216,7 +212,7 @@ async fn it_leaves_a_stale_tick_when_an_item_is_the_food() -> Result<()> {
     )
     .await?;
     assert_eq!(
-        run(&mut notebook, "(select (food:flour :grocery/done ?done))").await?,
+        run(&mut notebook, "(food:flour :grocery/done ?done)").await?,
         ["(food:flour :grocery/done true)"]
     );
     run(
@@ -258,7 +254,7 @@ async fn it_ticks_a_dinners_need_and_not_the_food() -> Result<()> {
     assert_eq!(needed(&mut notebook).await?, all([false, false, false]));
     assert_ne!(flour(&mut notebook).await?, first);
     assert_eq!(
-        run(&mut notebook, "(select (food:flour :grocery/done ?done))").await?,
+        run(&mut notebook, "(food:flour :grocery/done ?done)").await?,
         Vec::<String>::new()
     );
     Ok(())
@@ -379,11 +375,7 @@ async fn it_clears_a_need_that_is_got() -> Result<()> {
     assert!(rows.iter().any(|row| row.contains(r#":name "Eggs""#)));
     assert!(rows.iter().any(|row| row.contains(r#":name "Milk""#)));
     assert_eq!(
-        run(
-            &mut notebook,
-            &format!("(select ({item} :grocery/got ?got))")
-        )
-        .await?,
+        run(&mut notebook, &format!("({item} :grocery/got ?got)")).await?,
         [format!("({item} :grocery/got true)")]
     );
     Ok(())

@@ -82,13 +82,9 @@ async fn a_select_of_two_relations_named_alike_answers_each_its_own_value() -> R
         r#"(assert (x:1 :u/name "B"))"#,
     ])
     .await?;
-    let (rows, _) = notebook
-        .submit("(select (?x :t/name ?a :u/name ?b))")
-        .await?;
+    let (rows, _) = notebook.submit("(?x :t/name ?a :u/name ?b)").await?;
     assert_eq!(rows, vec![r#"(x:1 :t/name "A" :u/name "B")"#]);
-    let (rows, _) = notebook
-        .submit("(select (?x :u/name ?b :t/name ?a))")
-        .await?;
+    let (rows, _) = notebook.submit("(?x :u/name ?b :t/name ?a)").await?;
     assert_eq!(rows, vec![r#"(x:1 :u/name "B" :t/name "A")"#]);
     Ok(())
 }
@@ -110,13 +106,10 @@ async fn a_select_of_several_relations_never_answers_in_the_label_form() -> Resu
     .await?;
     for (select, expected) in [
         (
-            "(select (?x :t/name ?a :t/rec {:a 1 ...}))",
-            r#"(x:1 :t/name "A" :t/rec {:a 1 :b "b"})"#,
+            "(?x :t/name ?a :t/rec {:a 1 ... _})",
+            r#"(x:1 :t/name "A" :t/rec {:a 1})"#,
         ),
-        (
-            "(select (?x :t/name ?a :t/num _))",
-            r#"(x:1 :t/name "A" :t/num 1)"#,
-        ),
+        ("(?x :t/name ?a :t/num _)", r#"(x:1 :t/name "A" :t/num 1)"#),
     ] {
         let (rows, _) = notebook.submit(select).await?;
         assert_eq!(rows, vec![expected], "{select}");
@@ -144,13 +137,13 @@ async fn what_a_select_answers_reads_back_as_the_same_tree_and_fact() -> Result<
     ];
     let notebook = holding(&writes).await?;
     for select in [
-        "(select (?x :t/rec ?v))",
-        "(select (?x :t/rec {:a ?a :b ?b ...}))",
-        "(select (?x :t/nest ?v))",
-        "(select (?x :t/at* {?k ?v}))",
-        "(select (?x :t/ref ?v))",
-        "(select (?x :t/text ?v))",
-        "(select (?x :t/real ?v))",
+        "(?x :t/rec ?v)",
+        "(?x :t/rec {:a ?a :b ?b ...})",
+        "(?x :t/nest ?v)",
+        "(?x :t/at* {?k ?v})",
+        "(?x :t/ref ?v)",
+        "(?x :t/text ?v)",
+        "(?x :t/real ?v)",
     ] {
         let answered = rows(&notebook, &format!("{CLAIMS} {select}")).await?;
         assert!(!answered.is_empty(), "{select}: answers");

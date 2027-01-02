@@ -10,6 +10,9 @@
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
+#[path = "support/row.rs"]
+mod row;
+
 use std::collections::BTreeSet;
 
 use anyhow::Result;
@@ -65,7 +68,7 @@ async fn answered(rules: &str, select: &str, count: usize) -> Result<BTreeSet<St
     for facts in ["", &numbers, &marks] {
         notebook.submit(facts).await?;
         if let Some(rows) = kept.poll(&notebook.operator).await? {
-            held = rows.iter().map(|row| row.to_string()).collect();
+            held = rows.iter().map(row::value).collect();
         }
     }
     let fresh: BTreeSet<String> = notebook.submit(select).await?.0.into_iter().collect();
@@ -110,7 +113,7 @@ async fn it_drops_what_a_rule_reading_every_layer_deduces() -> Result<()> {
         "{MARKED} (concept :k/row :the demo.k/row :as {{:v natural}})
                   (rule (deduce (?x :k/row* {{:v ?v}})) (?x :g/a ?v) (unless (?x :d/marked* _)))"
     );
-    answers(&rules, "(select (?x :k/row* ?r))", shown, |at| at % 3 == 2).await
+    answers(&rules, "(?x :k/row* ?r)", shown, |at| at % 3 == 2).await
 }
 
 /// Below a second `unless`, a row that is not dropped where it should be
@@ -122,7 +125,7 @@ async fn it_keeps_what_an_unless_below_another_drops() -> Result<()> {
            (concept :k/row :the demo.k/row :as {{:v natural}})
            (rule (deduce (?x :k/row* {{:v ?v}})) (?x :g/a ?v) (unless (?x :d/plain* _)))"#
     );
-    answers(&rules, "(select (?x :k/row* ?r))", shown, |at| at % 3 != 2).await
+    answers(&rules, "(?x :k/row* ?r)", shown, |at| at % 3 != 2).await
 }
 
 /// What a rule that reads itself reaches through every layer.
@@ -132,7 +135,7 @@ async fn it_drops_what_a_recursive_rule_reaches() -> Result<()> {
                  (rule (deduce (?x :d/reach* ?z)) (?x :d/reach* ?y) (?y :g/next* ?z :in _))
                  (concept :k/row :the demo.k/row :as {:v natural})
                  (rule (deduce (?x :k/row* {:v ?v})) (?x :g/a ?v) (unless (?x :d/reach* _)))";
-    answers(rules, "(select (?x :k/row* ?r))", shown, |at| at % 3 == 2).await
+    answers(rules, "(?x :k/row* ?r)", shown, |at| at % 3 == 2).await
 }
 
 /// An `unless` that reads in the layer each row was read in drops a row
@@ -142,9 +145,9 @@ async fn it_drops_what_a_recursive_rule_reaches() -> Result<()> {
 /// its rows is kept.
 #[dialog_common::test]
 async fn it_drops_in_the_layer_each_row_is_read_in() -> Result<()> {
-    let stored = "(select [?x ?v] (?x :g/a ?v :in ?l) (unless (?x :g/mark _ :in ?l)))";
+    let stored = "(query (deduce (my:row :my/row* [?x ?v])) (?x :g/a ?v :in ?l) (unless (?x :g/mark _ :in ?l)))";
     answers("", stored, numbered, |at| at % 3 != 1).await?;
-    let deduced = "(select [?x ?v] (?x :g/a ?v :in ?l) (unless (?x :d/marked* _ :in ?l)))";
+    let deduced = "(query (deduce (my:row :my/row* [?x ?v])) (?x :g/a ?v :in ?l) (unless (?x :d/marked* _ :in ?l)))";
     answers(MARKED, deduced, numbered, |_| true).await
 }
 
@@ -152,9 +155,9 @@ async fn it_drops_in_the_layer_each_row_is_read_in() -> Result<()> {
 /// in every row: the `unless` drops no row for it.
 #[dialog_common::test]
 async fn it_drops_nothing_for_a_value_absent_in_every_row() -> Result<()> {
-    let absent = "(select [?x ?v] (?x :g/a ?v) (?x :g/none (option ?o)) (unless (?x :g/mark ?o)))";
+    let absent = "(query (deduce (my:row :my/row* [?x ?v])) (?x :g/a ?v) (?x :g/none (option ?o)) (unless (?x :g/mark ?o)))";
     answers("", absent, numbered, |_| true).await?;
-    let absent = "(select [?x ?v] (?x :g/a ?v) (?x :g/none (option ?o)) (unless (?x :g/mark ?o :in :session)))";
+    let absent = "(query (deduce (my:row :my/row* [?x ?v])) (?x :g/a ?v) (?x :g/none (option ?o)) (unless (?x :g/mark ?o :in :session)))";
     answers("", absent, numbered, |_| true).await
 }
 
@@ -164,7 +167,9 @@ async fn it_drops_nothing_for_a_value_absent_in_every_row() -> Result<()> {
 async fn it_drops_a_number_read_as_another_type() -> Result<()> {
     let row = |at: usize| format!("[e:{at} {at}]");
     for kind in ["?v", "(natural ?v)", "(integer ?v)", "(float ?v)"] {
-        let read = format!("(select [?x ?v] (?x :g/one ?v) (unless (?x :g/two {kind})))");
+        let read = format!(
+            "(query (deduce (my:row :my/row* [?x ?v])) (?x :g/one ?v) (unless (?x :g/two {kind})))"
+        );
         answers("", &read, row, |at| at % 3 == 2).await?;
     }
     Ok(())
@@ -228,8 +233,9 @@ async fn it_drops_the_same_of_every_two_number_types() -> Result<()> {
                     notebook.submit(&facts).await?;
                     let mut answered = Vec::new();
                     for read in &reads {
-                        let select =
-                            format!("(select [?x ?v] (?x :u/n{many} ?v) (unless (?x {read})))");
+                        let select = format!(
+                            "(query (deduce (my:row :my/row* [?x ?v])) (?x :u/n{many} ?v) (unless (?x {read})))"
+                        );
                         // A type that reads none of what is held is refused.
                         let Ok((rows, ..)) = notebook.submit(&select).await else {
                             answered.push(BTreeSet::new());
@@ -335,9 +341,9 @@ fn random_facts(rng: &mut Rng, things: usize) -> String {
 
 /// The premises of a program: those that hold, and one or two `unless`
 /// asked of the rows they give, and what a concept over them shows. An
-/// `unless` of a record or of a key is of several premises, which a select
-/// takes and a rule refuses: `selects` says whether to write them.
-fn random_premises(rng: &mut Rng, selects: bool) -> (String, String, String) {
+/// `unless` of a record or of a key is the `unless` of a rule that takes it
+/// apart, which the last text defines: `apart` says whether to write them.
+fn random_premises(rng: &mut Rng, apart: bool) -> (String, String, String, String) {
     let layer = rng.one(&["", "", " :in _", " :in ?l", " :in ?l", " :in :session"]);
     let layered = layer == " :in ?l";
     let mut premises = vec![format!("(?x :h/n ?v{layer})")];
@@ -368,6 +374,7 @@ fn random_premises(rng: &mut Rng, selects: bool) -> (String, String, String) {
         premises.push(format!("(?v = {})", rng.one(&["3", "3", "1.0", "-1"])));
     }
     let mut dropping = Vec::new();
+    let mut rules = String::new();
     for _ in 0..1 + rng.below(2) {
         let (is, other) = (rng.one(&terms), rng.one(&terms));
         let layer = match layered {
@@ -380,19 +387,49 @@ fn random_premises(rng: &mut Rng, selects: bool) -> (String, String, String) {
         } else {
             layer
         };
-        let read = match rng.below(if selects { 12 } else { 6 }) {
+        // What a rule concludes of it says one variable.
+        let mut words = is.split([' ', '(', ')']);
+        let said = words.find(|word| word.starts_with('?'));
+        let other = match said {
+            Some(_) if other.contains('?') => "_",
+            _ => other,
+        };
+        let said = (said.or(other
+            .split([' ', '(', ')'])
+            .find(|word| word.starts_with('?'))))
+        .into_iter();
+        let said: Vec<&str> = ["?x"].into_iter().chain(said).collect();
+        let read = match rng.below(if apart { 12 } else { 6 }) {
             0 | 1 => format!("(?x :h/m* {is}{layer})"),
             2 => format!("(?x :h/d* {is}{layer})"),
             3 => format!("(?x :h/e* {is})"),
             4 => format!("(_ :h/m* {is}{layer})"),
             5 => format!("(?x :h/p {is}{named})"),
             6 | 7 => format!("(?x :h/pair {{:a {is} :b {other}}})"),
+            // A rule reads what may be missing as such, and says no variable of it.
+            8 | 9 if other.contains('?') => format!("(?x :h/part {{:a {is}}})"),
             8 | 9 => format!("(?x :h/part {{:a {is} :b {other}}})"),
-            _ => format!("(?x :h/log* {{\"k\" {is}}}{layer})"),
+            _ => format!(
+                "(?x :h/log* {{\"k\" {is}}}{})",
+                if layer.contains('?') { "" } else { layer }
+            ),
         };
-        dropping.push(format!("(unless {read})"));
+        let said: Vec<&str> = said
+            .into_iter()
+            .filter(|name| read.contains(name))
+            .collect();
+        let (rule, unless) = asking::unless(&read, &said);
+        if !rules.contains(&rule) {
+            rules += &rule;
+        }
+        dropping.push(unless);
     }
-    (premises.join(" "), dropping.join(" "), shows.join(" "))
+    (
+        premises.join(" "),
+        dropping.join(" "),
+        shows.join(" "),
+        rules,
+    )
 }
 
 /// Random programs over random facts: what the rows are asked together, the
@@ -408,7 +445,8 @@ async fn it_drops_the_same_of_random_rows_asked_at_once_and_one_by_one() -> Resu
         notebook.submit(&random_facts(&mut rng, things)).await?;
         for nth in 0..8 {
             let selects = nth % 2 == 0;
-            let (premises, unless, shows) = random_premises(&mut rng, selects);
+            let (premises, unless, shows, rules) = random_premises(&mut rng, selects);
+            notebook.submit(&rules).await?;
             let mut ask = format!("{premises} {unless}");
             let mut all = premises.clone();
             if !selects {
@@ -489,7 +527,9 @@ async fn it_keeps_a_row_the_unless_cannot_be_read_by_beside_any_others() -> Resu
     let mut wrong = Vec::new();
     for (relation, kept) in &asked {
         for negated in [":b/stored", ":b/ruled", ":b/twice"] {
-            let select = format!("(select [?p ?v] (?p {relation} ?v) (unless (?v {negated} _)))");
+            let select = format!(
+                "(query (deduce (my:row :my/row* [?p ?v])) (?p {relation} ?v) (unless (?v {negated} _)))"
+            );
             let found: BTreeSet<String> = notebook.submit(&select).await?.0.into_iter().collect();
             if found != *kept {
                 wrong.push(format!("{select}: {found:?}, not {kept:?}"));

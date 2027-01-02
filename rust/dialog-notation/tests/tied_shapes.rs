@@ -96,7 +96,7 @@ async fn it_reads_a_value_within_another_as_it_reads_the_value() -> Result<()> {
                             .await;
                         for (form, read) in [
                             ("select", asking(&body)),
-                            ("rule", format!("(select (?x :o/r{at}* ?v))")),
+                            ("rule", format!("(?x :o/r{at}* ?v)")),
                         ] {
                             if form == "select" && (!selects || body.contains("unless")) {
                                 continue;
@@ -215,10 +215,7 @@ async fn it_reads_alike_under_unless_where_another_premise_types_the_value() -> 
             notebook.submit(&holding(write, held)).await?;
         }
         for (read, holds) in [(":o/r*", true), (":o/n*", false)] {
-            let rows = notebook
-                .submit(&format!("(select (?x {read} ?v))"))
-                .await?
-                .0;
+            let rows = notebook.submit(&format!("(?x {read} ?v)")).await?.0;
             assert_eq!(!rows.is_empty(), holds, "{held:?} {read}: {rows:?}");
         }
     }

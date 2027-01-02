@@ -92,24 +92,12 @@ async fn writes_into_a_named_layer_and_reads_the_layer_back<E: Writer>(
     .await?;
 
     assert_eq!(
-        answers(
-            &mut analyzer,
-            branch,
-            operator,
-            "(select (?t :note/text ?x))"
-        )
-        .await?,
+        answers(&mut analyzer, branch, operator, "(?t :note/text ?x)").await?,
         vec![r#"(x:1 :note/text "kept")"#],
         "the primary holds the note written with no layer, and not the session's"
     );
     assert_eq!(
-        answers(
-            &mut analyzer,
-            branch,
-            operator,
-            "(select (?t :draft/text ?x))"
-        )
-        .await?,
+        answers(&mut analyzer, branch, operator, "(?t :draft/text ?x)").await?,
         Vec::<String>::new(),
         "a draft written into the session writes nothing into the primary"
     );
@@ -134,13 +122,7 @@ async fn writes_into_a_named_layer_and_reads_the_layer_back<E: Writer>(
     )
     .await?;
     assert_eq!(
-        answers(
-            &mut analyzer,
-            branch,
-            operator,
-            "(select (?t :seen/in* ?l))"
-        )
-        .await?,
+        answers(&mut analyzer, branch, operator, "(?t :seen/in* ?l)").await?,
         vec![
             "(x:1 :seen/in* :memory)".to_string(),
             "(x:2 :seen/in* :session)".to_string(),
@@ -213,14 +195,14 @@ where
             &mut analyzer,
             branch,
             operator,
-            "(select (?d :draft/text ?x :in :memory))",
+            "(?d :draft/text ?x :in :memory)",
         )
         .await?,
         Vec::<String>::new(),
         "the primary holds no draft"
     );
 
-    let text = format!("{CONCEPTS}{DRAFT_VIEW}\n(select (?d :draft/line {{:html ?line}}))");
+    let text = format!("{CONCEPTS}{DRAFT_VIEW}\n(?d :draft/line {{:html ?line}})");
     let checked = check(
         &Analyzer::new()?.with_policies(dialog_html::policies()),
         &text,
@@ -342,13 +324,7 @@ async fn writes_back_into_the_layer_it_read<E: Writer>(
         "the flipped state is written into the layer it was read from"
     );
     assert_eq!(
-        answers(
-            &mut analyzer,
-            branch,
-            operator,
-            "(select (?i :grocery/done ?d))"
-        )
-        .await?,
+        answers(&mut analyzer, branch, operator, "(?i :grocery/done ?d)").await?,
         Vec::<String>::new(),
         "and the primary holds no state of the item"
     );
@@ -446,7 +422,7 @@ async fn in_primary<E: Writer>(
         analyzer,
         branch,
         operator,
-        &format!("(select ({of} :note/{name} ?x :in :memory))"),
+        &format!("({of} :note/{name} ?x :in :memory)"),
     )
     .await
 }

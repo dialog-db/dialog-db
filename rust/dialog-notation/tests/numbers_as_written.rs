@@ -84,11 +84,11 @@ async fn it_stores_every_digit_and_reads_it_through_a_type() -> Result<()> {
             format!("(rule (deduce (x:1 :s/v ?n)) (?n = {written}))"),
         ] {
             let write = [write.as_str()];
-            assert_eq!(after(&write, "(select (?p :s/v ?v))").await?, [&*stored]);
-            let read = after(&write, "(select (?p :s/f ?v))").await?;
+            assert_eq!(after(&write, "(?p :s/v ?v)").await?, [&*stored]);
+            let read = after(&write, "(?p :s/f ?v)").await?;
             let near: f64 = float.parse()?;
             assert_eq!(read, [format!("(x:1 :s/f {near:?})")], "{written}");
-            let read = after(&write, "(select (?p :s/n ?v))").await?;
+            let read = after(&write, "(?p :s/n ?v)").await?;
             let whole: Vec<String> = natural
                 .map(|n| format!("(x:1 :s/n {n})"))
                 .into_iter()
@@ -124,7 +124,7 @@ async fn it_finds_the_number_a_premise_writes() -> Result<()> {
                 format!("(rule (deduce (?p :o/v 1)) {body})"),
                 format!("(deduce {{:when #{{{body}}} :assert #{{(?p :o/v 1)}}}})"),
             ] {
-                let rows = after(&[&facts, &rule], "(select (?p :o/v ?v))").await?;
+                let rows = after(&[&facts, &rule], "(?p :o/v ?v)").await?;
                 assert_eq!(rows, ["(x:1 :o/v 1)"], "{rule}");
             }
         }
@@ -143,7 +143,7 @@ async fn it_concludes_the_number_a_rule_writes() -> Result<()> {
                 "(deduce {{:when #{{(?p :s/v ?x) (?n = {written})}} :assert #{{(?p :o/v ?n)}}}})"
             ),
         ] {
-            let rows = after(&["(assert (x:1 :s/v 1))", &rule], "(select (?p :o/v ?v))").await?;
+            let rows = after(&["(assert (x:1 :s/v 1))", &rule], "(?p :o/v ?v)").await?;
             assert_eq!(rows, [format!("(x:1 :o/v {written})")], "{rule}");
         }
     }
@@ -158,7 +158,7 @@ async fn it_writes_the_number_a_claim_takes() -> Result<()> {
     for (written, float, _) in LONG {
         let near: f64 = float.parse()?;
         let write = format!("(assert (x:1 :w/f {written}))");
-        let rows = after(&[&write], "(select (?p :w/f ?v))").await?;
+        let rows = after(&[&write], "(?p :w/f ?v)").await?;
         assert_eq!(rows, [format!("(x:1 :w/f {near:?})")], "{written}");
     }
     for (claim, number) in [
@@ -169,7 +169,7 @@ async fn it_writes_the_number_a_claim_takes() -> Result<()> {
     ] {
         for written in [number.to_string(), format!("{number}.0")] {
             let write = format!("(assert (x:1 :{claim} {written}))");
-            let rows = after(&[&write], &format!("(select (?p :{claim} ?v))")).await?;
+            let rows = after(&[&write], &format!("(?p :{claim} ?v)")).await?;
             assert_eq!(rows, [format!("(x:1 :{claim} {number})")], "{written}");
         }
     }
@@ -195,13 +195,10 @@ async fn it_writes_the_number_a_claim_takes() -> Result<()> {
 async fn it_hides_a_number_past_a_floats_range_from_a_float_read() -> Result<()> {
     let write = ["(assert (x:1 :s/v 1e400))\n(assert (x:2 :s/v -1e400))\n(assert (x:3 :s/v 2.5))"];
     assert_eq!(
-        after(&write, "(select (?p :s/v ?v))").await?,
+        after(&write, "(?p :s/v ?v)").await?,
         ["(x:1 :s/v 1e400)", "(x:2 :s/v -1e400)", "(x:3 :s/v 2.5)"]
     );
-    assert_eq!(
-        after(&write, "(select (?p :s/f ?v))").await?,
-        ["(x:3 :s/f 2.5)"]
-    );
+    assert_eq!(after(&write, "(?p :s/f ?v)").await?, ["(x:3 :s/f 2.5)"]);
     Ok(())
 }
 
@@ -238,7 +235,7 @@ async fn it_computes_with_a_long_fraction_as_a_float() -> Result<()> {
             format!("(rule (deduce (?p :o/v 1)) {body})"),
             format!("(deduce {{:when #{{{body}}} :assert #{{(?p :o/v 1)}}}})"),
         ] {
-            let rows = after(&[facts, &rule], "(select (?p :o/v ?v))").await?;
+            let rows = after(&[facts, &rule], "(?p :o/v ?v)").await?;
             assert_eq!(rows, [format!("({found} :o/v 1)")], "{rule}");
         }
     }
@@ -256,9 +253,9 @@ async fn it_keeps_the_digits_inside_a_value() -> Result<()> {
             format!("'(f {written})"),
         ] {
             let write = format!("(assert (x:1 :s/v {held}))");
-            let rows = after(&[&write], "(select (?p :s/v ?v))").await?;
+            let rows = after(&[&write], "(?p :s/v ?v)").await?;
             assert_eq!(rows, [format!("(x:1 :s/v {held})")], "{held}");
-            let rows = after(&[&write], &format!("(select (?p :s/v {held}))")).await?;
+            let rows = after(&[&write], &format!("(?p :s/v {held})")).await?;
             assert_eq!(rows.len(), 1, "{held}: {rows:?}");
         }
     }
@@ -295,14 +292,10 @@ async fn it_meets_what_a_fold_picks_of_a_number_past_64_bits() -> Result<()> {
             Cardinality::One,
         );
         arrive(&notebook.branch, &notebook.operator, changes).await?;
-        let (rows, _) = notebook
-            .submit(&format!("(select (?x :s/v {number}))"))
-            .await?;
+        let (rows, _) = notebook.submit(&format!("(?x :s/v {number})")).await?;
         assert_eq!(rows.len(), 2, "both hold the number: {rows:?}");
         for picked in ["o/most", "o/least"] {
-            let (rows, _) = notebook
-                .submit(&format!("(select (g:1 :{picked} ?m))"))
-                .await?;
+            let (rows, _) = notebook.submit(&format!("(g:1 :{picked} ?m)")).await?;
             assert_eq!(rows, [format!("(g:1 :{picked} {number})")]);
             for body in [
                 format!("(?g :{picked} ?m) (?m = {number})"),
@@ -325,7 +318,7 @@ async fn it_meets_what_a_fold_picks_of_a_number_past_64_bits() -> Result<()> {
                          (rule (deduce (?g :{met} 1)) {body})"
                     ))
                     .await?;
-                let (rows, _) = notebook.submit(&format!("(select (?g :{met} ?v))")).await?;
+                let (rows, _) = notebook.submit(&format!("(?g :{met} ?v)")).await?;
                 assert_eq!(rows, [format!("(g:1 :{met} 1)")], "{body}");
             }
         }
@@ -398,7 +391,7 @@ async fn it_parts_the_rows_under_unless() -> Result<()> {
                             None => (vec![facts.as_str()], asking(&body)),
                             Some(rule) => (
                                 vec![facts.as_str(), rule.as_str()],
-                                "(select (?p :o/v ?v))".to_string(),
+                                "(?p :o/v ?v)".to_string(),
                             ),
                         };
                         let rows = after(&steps, &ask).await.map_err(|error| error.to_string());
@@ -455,7 +448,7 @@ async fn it_takes_a_big_number_inside_a_value_in_a_rule() -> Result<()> {
                     format!("(rule (deduce (?p :o/v {concluded})) {premise})"),
                     format!("(deduce {{:when #{{{premise}}} :assert #{{(?p :o/v {concluded})}}}})"),
                 ] {
-                    let rows = after(&[&facts, &rule], "(select (?p :o/v ?v))")
+                    let rows = after(&[&facts, &rule], "(?p :o/v ?v)")
                         .await
                         .map_err(|error| error.to_string());
                     let same = matches!(&rows, Ok(rows) if matches!(rows.as_slice(), [row]
@@ -561,14 +554,14 @@ async fn it_computes_with_a_big_number_over_a_float() -> Result<()> {
                             "(concept :{made} :the xyz.{made} :as any) \
                              (rule (deduce (?p :{made} 1)) {body})"
                         )),
-                        format!("(select (?p :{made} ?v))"),
+                        format!("(?p :{made} ?v)"),
                     ),
                     (
                         Some(format!(
                             "(concept :{map} :the xyz.{map} :as any) \
                              (deduce {{:when #{{{body}}} :assert #{{(?p :{map} 1)}}}})"
                         )),
-                        format!("(select (?p :{map} ?v))"),
+                        format!("(?p :{map} ?v)"),
                     ),
                 ] {
                     if let Some(step) = step
@@ -630,8 +623,7 @@ async fn it_parts_the_rows_of_a_tied_operand_past_2_to_the_53() -> Result<()> {
                         format!("(rule (deduce (?p :o/v 1)) {body})"),
                         format!("(deduce {{:when #{{{body}}} :assert #{{(?p :o/v 1)}}}})"),
                     ] {
-                        let rows =
-                            after(&[&facts.join("\n"), &rule], "(select (?p :o/v ?v))").await?;
+                        let rows = after(&[&facts.join("\n"), &rule], "(?p :o/v ?v)").await?;
                         let right = match premise.contains("unless") {
                             false => rows == [format!("({found} :o/v 1)")],
                             true => {

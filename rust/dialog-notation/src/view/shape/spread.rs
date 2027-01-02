@@ -387,7 +387,9 @@ pub(super) fn as_repeat(operator: &Syntax) -> Syntax {
 /// What a field gathers of the rows of its own level, written `(distinct
 /// ?x)` or `(count ?x)` where a value stands
 /// (`design/views/differential-subscriptions.md`, §3.6): the set of the
-/// values `?x` takes across the rows, or how many there are. Its rows
+/// values `?x` takes across the rows, or how many there are. A field of the
+/// record a rule concludes gathers by `(max ?x)` and `(min ?x)` too, one
+/// that is drawn does not. Its rows
 /// are a level, as a spread's are, and none is placed: the value of the
 /// field is one value of the row above, replaced whole.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -396,14 +398,22 @@ pub enum Gather {
     Distinct,
     /// `(count ?x)`: how many distinct values, 0 for none.
     Count,
+    /// `(max ?x)`: the greatest value, and no row above for none.
+    Max,
+    /// `(min ?x)`: the least value, and no row above for none.
+    Min,
 }
 
 impl Gather {
+    const ALL: [Gather; 4] = [Gather::Distinct, Gather::Count, Gather::Max, Gather::Min];
+
     /// The word an author writes it with.
     pub fn word(self) -> &'static str {
         match self {
             Gather::Distinct => "distinct",
             Gather::Count => "count",
+            Gather::Max => "max",
+            Gather::Min => "min",
         }
     }
 
@@ -412,6 +422,8 @@ impl Gather {
         match self {
             Gather::Distinct => "gather distinct",
             Gather::Count => "gather count",
+            Gather::Max => "gather max",
+            Gather::Min => "gather min",
         }
     }
 
@@ -423,22 +435,36 @@ impl Gather {
         let Syntax::Reference(name) = &**operator else {
             return None;
         };
-        [Gather::Distinct, Gather::Count]
-            .into_iter()
-            .find(|gather| gather.operator() == name)
+        (Gather::ALL.into_iter()).find(|gather| gather.operator() == name)
+    }
+
+    /// Whether it is one of what it gathers, and none of nothing.
+    pub(crate) fn elects(self) -> bool {
+        matches!(self, Gather::Max | Gather::Min)
     }
 
     /// The node of `(word ?x)` written where a value stands, where `tree`
-    /// is one.
+    /// is one: of a word a view gathers by too.
     pub(crate) fn written(tree: &Syntax) -> Option<Syntax> {
+        Self::node_of(tree, |gather| !gather.elects())
+    }
+
+    /// The node of `(max ?x)` or `(min ?x)` in a field of the record a rule
+    /// concludes, where `tree` is one.
+    pub(crate) fn elected(tree: &Syntax) -> Option<Syntax> {
+        Self::node_of(tree, Self::elects)
+    }
+
+    fn node_of(tree: &Syntax, takes: impl Fn(Gather) -> bool) -> Option<Syntax> {
         let Syntax::Application(operator, operand) = tree else {
             return None;
         };
-        let gather = match &**operator {
-            Syntax::Reference(word) if word == "distinct" => Gather::Distinct,
-            Syntax::Reference(word) if word == "count" => Gather::Count,
-            _ => return None,
+        let Syntax::Reference(word) = &**operator else {
+            return None;
         };
+        let gather = (Gather::ALL.into_iter())
+            .find(|gather| gather.word() == word)
+            .filter(|gather| takes(*gather))?;
         match (operand.items.as_slice(), operand.terms.is_empty()) {
             ([Syntax::Variable(_)], true) => Some(Syntax::Application(
                 Box::new(Syntax::Reference(gather.operator().into())),
@@ -466,8 +492,7 @@ fn rows(tree: &Syntax) -> bool {
     matches!(tree, Syntax::Reference(name) if name == ROWS
         || name == ELEMENT
         || name == PART
-        || name == Gather::Distinct.operator()
-        || name == Gather::Count.operator())
+        || Gather::ALL.iter().any(|gather| name == gather.operator()))
 }
 
 /// Whether `tree` is a repeat node.

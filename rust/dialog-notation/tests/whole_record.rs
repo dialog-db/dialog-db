@@ -46,7 +46,7 @@ async fn refused(rule: &str) -> Result<()> {
              (assert (c:1 :in/kind* {:a 1})) (assert (c:1 :in/t \"t\"))",
         )
         .await?;
-    let (rows, _) = notebook.submit("(select (?t :out/r* ?v))").await?;
+    let (rows, _) = notebook.submit("(?t :out/r* ?v)").await?;
     assert!(rows.is_empty(), "{rule}: {rows:?}");
     Ok(())
 }
@@ -134,10 +134,7 @@ async fn concluded(program: &str, out: &str) -> Result<Vec<String>> {
              (assert (c:1 :in/list {:a :y}))",
         )
         .await?;
-    Ok(notebook
-        .submit(&format!("(select (?x :{out} ?v))"))
-        .await?
-        .0)
+    Ok(notebook.submit(&format!("(?x :{out} ?v)")).await?.0)
 }
 
 /// What a refusal says to write is taken, and concludes the records the
@@ -279,7 +276,7 @@ async fn it_narrows_a_whole_record_to_the_claim_it_is_written_into() -> Result<(
                 if kind != "deduce" {
                     notebook.submit("(assert (d:1 :do/go! {:on c:1}))").await?;
                 }
-                let (rows, _) = notebook.submit(&format!("(select (?x :{all} ?v))")).await?;
+                let (rows, _) = notebook.submit(&format!("(?x :{all} ?v)")).await?;
                 let expected: Vec<String> = expected
                     .iter()
                     .map(|value| format!("(c:1 :{all} {value})"))
@@ -568,12 +565,12 @@ async fn it_takes_back_a_record_through_the_claim_it_is_retracted_from() -> Resu
             )
             .await?;
         notebook.submit(&rule).await?;
-        let stored = notebook.submit("(select (?t :raw/r* ?v))").await?.0;
+        let stored = notebook.submit("(?t :raw/r* ?v)").await?.0;
         assert_eq!(stored.len(), 2, "{stored:?}");
         notebook
             .submit("(assert (d:1 :do/clean! {:on c:1}))")
             .await?;
-        let left = notebook.submit("(select (?t :raw/r* ?v))").await?.0;
+        let left = notebook.submit("(?t :raw/r* ?v)").await?.0;
         assert_eq!(left, ["(c:1 :raw/r* {:b 1})"], "{rule}");
         notebook
             .submit(
@@ -585,7 +582,7 @@ async fn it_takes_back_a_record_through_the_claim_it_is_retracted_from() -> Resu
         notebook
             .submit("(assert (d:2 :do/clean! {:on c:1}))")
             .await?;
-        let left = notebook.submit("(select (?t :raw/r* ?v))").await?.0;
+        let left = notebook.submit("(?t :raw/r* ?v)").await?.0;
         assert_eq!(left, Vec::<String>::new(), "{rule}");
     }
     Ok(())
@@ -760,9 +757,7 @@ async fn it_takes_a_whole_record_its_claim_describes() -> Result<()> {
                 "(rule (deduce (?t :{into} ?v)) (?t :{source} ?v)) (assert (c:1 :{source} {record}))"
             ))
             .await?;
-        let (rows, _) = notebook
-            .submit(&format!("(select (?t :{into} ?v))"))
-            .await?;
+        let (rows, _) = notebook.submit(&format!("(?t :{into} ?v)")).await?;
         assert_eq!(rows.len(), 1, "{source} into {into}: {rows:?}");
     }
     Ok(())
@@ -794,7 +789,7 @@ async fn it_judges_no_write_into_a_relation_claimed_as_any() -> Result<()> {
         notebook
             .submit("(assert (c:1 :in/t \"t\")) (assert (c:1 :in/r* {:b 1}))")
             .await?;
-        let (rows, _) = notebook.submit("(select (?t :k/w* ?v))").await?;
+        let (rows, _) = notebook.submit("(?t :k/w* ?v)").await?;
         assert_eq!(rows.len(), expected, "{definitions}: {rows:?}");
     }
     Ok(())

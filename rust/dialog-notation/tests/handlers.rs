@@ -148,10 +148,7 @@ async fn it_fires_a_handler_a_view_holds_wherever_it_writes_its_markup() -> Resu
                 .await?;
             assert!(said.is_empty(), "{view}: {said:?}");
             let mut page = notebook
-                .page(
-                    "(select (app:main :app/button {:html ?h}))",
-                    StringHost::default(),
-                )
+                .page("(app:main :app/button {:html ?h})", StringHost::default())
                 .await?;
             notebook.frame(&mut page).await?;
             let command = page.html.fired(&Fired {
