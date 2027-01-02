@@ -998,12 +998,12 @@ fn left_out(analyzer: &Analyzer, trees: &[Syntax], about: &[usize]) -> Vec<(usiz
     if !retired.is_empty() {
         return retired;
     }
-    let headless: Vec<(usize, Error)> = about
+    let selects: Vec<(usize, Error)> = about
         .iter()
-        .filter_map(|at| Some((*at, lower::template_headless(trees.get(*at)?)?)))
+        .filter_map(|at| Some((*at, lower::template_selects(trees.get(*at)?)?)))
         .collect();
-    if !headless.is_empty() {
-        return headless;
+    if !selects.is_empty() {
+        return selects;
     }
     let mut marked = Vec::new();
     let mut words = None;
@@ -1295,17 +1295,6 @@ fn compiled(
                     ..one
                 }));
                 for (nth, form) in expanded.forms.into_iter().enumerate() {
-                    let headless = (!as_written)
-                        .then(|| phase::answer::written_headless(&form))
-                        .flatten();
-                    if let Some(error) = headless {
-                        said.push(Diagnostic::refused(
-                            Some(trees[*at].clone()),
-                            place(),
-                            error,
-                        ));
-                        continue;
-                    }
                     let form = if as_written {
                         trees[*at].clone()
                     } else if let Some(name) = phase::expand::named(&form) {

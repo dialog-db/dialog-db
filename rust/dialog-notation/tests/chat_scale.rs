@@ -168,10 +168,7 @@ async fn it_answers_a_window_of_fifty_in_key_order_at_512_and_10_000() -> Result
 
     scroll(&mut notebook, "page:empty", 0, 99_999).await?;
     assert_eq!(
-        notebook
-            .submit("(page:empty :chat/visible* ?v)")
-            .await?
-            .0,
+        notebook.submit("(page:empty :chat/visible* ?v)").await?.0,
         Vec::<String>::new()
     );
     let (_, said) = notebook
@@ -182,10 +179,7 @@ async fn it_answers_a_window_of_fifty_in_key_order_at_512_and_10_000() -> Result
         .await?;
     ensure!(said.is_empty(), "{said:?}");
     assert_eq!(
-        notebook
-            .submit("(page:empty :chat/visible* ?v)")
-            .await?
-            .0,
+        notebook.submit("(page:empty :chat/visible* ?v)").await?.0,
         [r#"(page:empty :chat/visible* {:author "ada" :key "n00000" :text "first"})"#]
     );
     Ok(())

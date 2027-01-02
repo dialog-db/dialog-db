@@ -121,9 +121,7 @@ async fn it_keeps_a_rule_stored_of_a_relation_nothing_declares() -> Result<()> {
     notebook.submit(CLAIMS).await?;
     notebook.submit(core).await?;
     notebook.reopen(&[])?;
-    let (printed, _) = notebook
-        .submit("(?r :syntax `(deduce ?m))")
-        .await?;
+    let (printed, _) = notebook.submit("(?r :syntax `(deduce ?m))").await?;
     let [printed] = printed.as_slice() else {
         panic!("{printed:?}");
     };
@@ -136,9 +134,7 @@ async fn it_keeps_a_rule_stored_of_a_relation_nothing_declares() -> Result<()> {
         .map(|(_, form)| form.strip_suffix(')').unwrap_or(form))
         .expect("a quoted form");
     notebook.submit(form).await?;
-    let (rules, _) = notebook
-        .submit("(?r :syntax `(deduce ?m))")
-        .await?;
+    let (rules, _) = notebook.submit("(?r :syntax `(deduce ?m))").await?;
     assert_eq!(rules.as_slice(), std::slice::from_ref(printed));
 
     notebook

@@ -91,8 +91,16 @@ async fn it_elects_among_the_values_of_the_constants_kind_in_every_form() -> Res
                     for (form, select) in [
                         ("rule", "(?t :out/rule* ?v)".to_string()),
                         ("concept", "(?t :k/v {:v ?v})".to_string()),
-                        ("select", format!("(query (deduce (my:row :my/row* [?t ?v])) (?t :c/v ?v) {tie})")),
-                        ("written", format!("(query (deduce (my:row :my/row* [?t])) (?t :c/v {constant}))")),
+                        (
+                            "select",
+                            format!(
+                                "(query (deduce (my:row :my/row* [?t ?v])) (?t :c/v ?v) {tie})"
+                            ),
+                        ),
+                        (
+                            "written",
+                            format!("(query (deduce (my:row :my/row* [?t])) (?t :c/v {constant}))"),
+                        ),
                         ("effect", "(?t :out/effect* ?v)".to_string()),
                         ("induce", "(?t :out/induce* ?v)".to_string()),
                     ] {
@@ -460,17 +468,13 @@ async fn it_finds_a_number_written_or_tied_as_its_claim_reads_it() -> Result<()>
         }
         for (form, select) in [
             ("deduce, tied", "(?p :p/tied* ?is)".to_string()),
-            (
-                "concept, tied",
-                "(?p :p/lifted {:n ?n})".to_string(),
-            ),
-            (
-                "concept, written",
-                "(?p :p/written {:is ?is})".to_string(),
-            ),
+            ("concept, tied", "(?p :p/lifted {:n ?n})".to_string()),
+            ("concept, written", "(?p :p/written {:is ?is})".to_string()),
             (
                 "select, tied",
-                format!("(query (deduce (my:row :my/row* [?p ?n])) (?p :p/score ?n) (?n = {asked}))"),
+                format!(
+                    "(query (deduce (my:row :my/row* [?p ?n])) (?p :p/score ?n) (?n = {asked}))"
+                ),
             ),
             ("select, written", format!("(?p :p/score {asked})")),
         ] {
@@ -620,7 +624,9 @@ async fn it_leaves_out_what_holds_the_constant_among_its_kind() -> Result<()> {
                     notebook.submit(&line).await?;
                 }
                 for select in [
-                    format!("(query (deduce (my:row :my/row* [?t])) (?t :c/w _) (unless (?t :c/v {constant})))"),
+                    format!(
+                        "(query (deduce (my:row :my/row* [?t])) (?t :c/w _) (unless (?t :c/v {constant})))"
+                    ),
                     "(?t :out/rule _)".to_string(),
                 ] {
                     if holds(&mut notebook, &select).await? == holding {

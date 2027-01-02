@@ -152,10 +152,7 @@ async fn it_reads_a_record_stored_with_such_members() -> Result<()> {
     let stored = r#"(assert (x:1 :t/a {"Bad" "x" "tags*" "y"})) (assert (x:1 :t/x "beside"))"#;
     notebook.submit(&format!("{CLAIMS} {stored}")).await?;
     for (select, row) in [
-        (
-            "(?i :t/a ?a)",
-            r#"(x:1 :t/a {"Bad" "x" "tags*" "y"})"#,
-        ),
+        ("(?i :t/a ?a)", r#"(x:1 :t/a {"Bad" "x" "tags*" "y"})"#),
         (
             "(?i :t/a {:Bad ?a})",
             r#"(x:1 :t/a {"Bad" "x" "tags*" "y"})"#,
@@ -186,9 +183,7 @@ async fn it_expands_by_a_relation_kept_under_an_attribute_no_claim_is_named_by()
         ))
         .await?;
     notebook.submit("(app/one x:2)").await?;
-    let (rows, _) = notebook
-        .submit(&format!("{CLAIMS} (?i :app/z ?z)"))
-        .await?;
+    let (rows, _) = notebook.submit(&format!("{CLAIMS} (?i :app/z ?z)")).await?;
     assert_eq!(rows, ["(x:1 :app/z 1)", "(x:2 :app/z 1)"]);
     Ok(())
 }

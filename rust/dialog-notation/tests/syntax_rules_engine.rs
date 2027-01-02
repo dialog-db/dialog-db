@@ -1366,7 +1366,9 @@ async fn a_core_form_and_a_select_are_looked_into() -> Result<()> {
         "(query (deduce (my:row :my/row* {:t ?t :x ?x})) (?t :todo/title ?x) (app/open ?t))",
     )
     .await?;
-    let expected = tree("(query (deduce (my:row :my/row* {:t ?t :x ?x})) (?t :todo/title ?x) (?t :todo/done false))")?;
+    let expected = tree(
+        "(query (deduce (my:row :my/row* {:t ?t :x ?x})) (?t :todo/title ?x) (?t :todo/done false))",
+    )?;
     assert_eq!(asked, expected);
 
     let left = "(uninstall (rule :todo/toggle! :name :app.todo/flip))";

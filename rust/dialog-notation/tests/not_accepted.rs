@@ -81,10 +81,7 @@ async fn it_refuses_the_older_concept_head_and_its_reads_and_writes() -> Result<
             "(query (deduce (my:row :my/row* {:t ?t :x ?x})) (?t :todo/title ?x) (todo {:of ?t :title ?x}))",
             "(todo {:of ?t :title ?x})",
         ),
-        (
-            "(todo {:of ?t :title ?x})",
-            "(todo {:of ?t :title ?x})",
-        ),
+        ("(todo {:of ?t :title ?x})", "(todo {:of ?t :title ?x})"),
         (
             r#"(assert (todo {:of todo:1 :title "x"}))"#,
             r#"(assert (todo {:of todo:1 :title "x"}))"#,
@@ -256,7 +253,9 @@ async fn it_refuses_prefix_formulas_and_unequal() -> Result<()> {
         "(+ ?n 1)",
         r#"(text-concatenate ?x "!" {:is ?y})"#,
     ] {
-        let case = format!("(query (deduce (my:row :my/row* [?t ?n])) (?t :todo/count ?n) (?t :todo/title ?x) {formula})");
+        let case = format!(
+            "(query (deduce (my:row :my/row* [?t ?n])) (?t :todo/count ?n) (?t :todo/title ?x) {formula})"
+        );
         let refusal = refused(&case, TITLES).await?;
         assert!(
             matches!(&refusal, Error::Unknown(form) if form == formula),
@@ -265,7 +264,8 @@ async fn it_refuses_prefix_formulas_and_unequal() -> Result<()> {
     }
     // An operator where a term stands is no formula, as any call is not.
     for (operator, call) in [("+", "(+ ?n 1)"), ("frob", "(frob ?n)")] {
-        let case = format!("(query (deduce (my:row :my/row* [?t ?n])) (?t :todo/count ?n) (?m = {call}))");
+        let case =
+            format!("(query (deduce (my:row :my/row* [?t ?n])) (?t :todo/count ?n) (?m = {call}))");
         let refusal = refused(&case, TITLES).await?;
         assert!(
             matches!(&refusal, Error::Refused(why)
@@ -276,7 +276,9 @@ async fn it_refuses_prefix_formulas_and_unequal() -> Result<()> {
     }
     // `!=` is a formula the notation does not have, as `frob` is not.
     for operator in ["!=", "frob"] {
-        let case = format!("(query (deduce (my:row :my/row* [?t ?n])) (?t :todo/count ?n) (?n {operator} 1))");
+        let case = format!(
+            "(query (deduce (my:row :my/row* [?t ?n])) (?t :todo/count ?n) (?n {operator} 1))"
+        );
         let refusal = refused(&case, TITLES).await?;
         assert!(
             matches!(&refusal, Error::UnknownFormula(form, name, instead)
@@ -474,28 +476,22 @@ async fn it_refuses_the_removed_forms_as_unknown() -> Result<()> {
     Ok(())
 }
 
-/// L19: a bare fact at the top level is no form: an assert is written
-/// `(assert FACT)`, and only a command, `(:todo/add! {…})`, is sent on its
-/// own.
+/// A fact at the top level asks, and stores nothing: an assert is written
+/// `(assert FACT)`.
 #[dialog_common::test]
-async fn it_refuses_a_bare_fact_at_the_top_level() -> Result<()> {
-    // An `assert` of one that names no entity is refused too.
+async fn it_asks_by_a_fact_at_the_top_level() -> Result<()> {
+    // One that names no entity is refused.
     let refusal = refused(r#"(:todo/title "milk")"#, TITLES).await?;
     assert!(
         matches!(&refusal, Error::PlaceUnsaid(_, relation) if relation == ":todo/title"),
         "{refusal:?}"
     );
-    let case = r#"(todo:1 :todo/title "milk")"#;
-    let refusal = refused(case, TITLES).await?;
-    assert!(
-        matches!(&refusal, Error::Bare(form, _) if form == case),
-        "{refusal:?}"
-    );
-    assert!(
-        refusal
-            .to_string()
-            .contains(&format!("say `(assert {case})`")),
-        "{refusal}"
-    );
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(CLAIMS).await?;
+    let asked = r#"(todo:1 :todo/title "milk")"#;
+    assert!(notebook.submit(asked).await?.0.is_empty());
+    assert!(notebook.submit("(?t :todo/title _)").await?.0.is_empty());
+    notebook.submit(&format!("(assert {asked})")).await?;
+    assert_eq!(notebook.submit(asked).await?.0, [asked]);
     Ok(())
 }

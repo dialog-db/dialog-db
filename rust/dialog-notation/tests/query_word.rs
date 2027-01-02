@@ -1,8 +1,7 @@
-//! `query` is no word of the notation (`track-concept.md` C7): a
-//! document writing `(query …)` with no macro of that name fails as any
-//! form nothing defines does, `(frobnicate …)`. A document's own query
-//! macro is named under a namespace, `app/query`: a macro word without
-//! one is the dialog core's (D2), and is refused at the check.
+//! `query` is a word of Dialog's own, a rule asked once (`query_rules.rs`). A
+//! document's own query macro is named under a namespace, `app/query`: a
+//! macro word without one is the dialog core's (D2), and is refused at the
+//! check.
 //!
 //! A macro word is defined by the rules that take a form of it, and each has
 //! its say. A refused clause is no clause, and the word's other clauses are
@@ -39,24 +38,14 @@ fn refusal(text: &str) -> Error {
     }
 }
 
-/// `(query …)` fails exactly as `(frobnicate …)` does: the same
-/// variant, and a message that differs only by the word written.
+/// A `(query …)` that concludes nothing is refused, saying to conclude.
 #[dialog_common::test]
-fn a_query_form_fails_as_any_undefined_form_does() {
-    let form = |word: &str| {
-        format!("{CARDS}({word} (?c :card/heading {{:title ?t}}) (?c :card/title ?t))")
-    };
-    let query = refusal(&form("query"));
-    let frobnicate = refusal(&form("frobnicate"));
-    assert_eq!(
-        std::mem::discriminant(&query),
-        std::mem::discriminant(&frobnicate),
-        "{query:?} against {frobnicate:?}"
-    );
-    assert_eq!(
-        query.to_string().replace("query", "frobnicate"),
-        frobnicate.to_string(),
-    );
+fn a_query_that_concludes_nothing_is_refused() {
+    let why = refusal(&format!(
+        "{CARDS}(query (?c :card/title ?t) (?t = \"one\"))"
+    ));
+    assert!(matches!(why, Error::Refused(_)), "{why:?}");
+    assert!(why.to_string().contains("(deduce "), "{why}");
 }
 
 /// A document may define its own query macro under a namespace,
@@ -137,10 +126,7 @@ async fn a_rule_for_a_word_of_dialogs_is_refused_as_the_cores() -> Result<()> {
 
 /// The titles `notebook` holds of the card.
 async fn titles(notebook: &mut Notebook) -> Result<Vec<String>> {
-    Ok(notebook
-        .submit("(card:a :card/title* ?t)")
-        .await?
-        .0)
+    Ok(notebook.submit("(card:a :card/title* ?t)").await?.0)
 }
 
 /// `titles` as a select answers them.
@@ -389,9 +375,7 @@ async fn the_definition_in_force_written_again_is_taken() -> Result<()> {
     let definition = titling("app/title", "app/title", "one");
     notebook.submit(&format!("{CARDS}{definition}")).await?;
     let (report, diagnostics) = notebook
-        .submit(&format!(
-            "{definition}(app/title)\n(card:a :card/title ?t)"
-        ))
+        .submit(&format!("{definition}(app/title)\n(card:a :card/title ?t)"))
         .await?;
     assert!(
         diagnostics.iter().all(|said| said.refusal.is_none()),

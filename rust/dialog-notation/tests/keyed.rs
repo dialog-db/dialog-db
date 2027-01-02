@@ -202,9 +202,7 @@ async fn it_repeats_an_unkeyed_line_beside_each_keyed_row() -> Result<()> {
         assert_eq!(
             report(
                 &mut notebook,
-                &format!(
-                    r#"(o:1 :panel/owned* {{:variant "{variant}" :markup ?m :owner ?o}})"#
-                )
+                &format!(r#"(o:1 :panel/owned* {{:variant "{variant}" :markup ?m :owner ?o}})"#)
             )
             .await?,
             vec![format!(
@@ -234,11 +232,7 @@ async fn it_tells_two_rules_for_one_entity_apart_by_their_key() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     notebook.submit(DISPLAY).await?;
     assert_eq!(
-        report(
-            &mut notebook,
-            r#"(thing:a :display/markup {"tui" ?m})"#
-        )
-        .await?,
+        report(&mut notebook, r#"(thing:a :display/markup {"tui" ?m})"#).await?,
         vec![r#"(thing:a :display/markup {"tui" "A"})"#]
     );
     assert_eq!(
@@ -267,11 +261,7 @@ async fn it_threads_a_key_through_a_concept() -> Result<()> {
     let mut notebook = blocks().await?;
     notebook.submit(CARDS).await?;
     assert_eq!(
-        report(
-            &mut notebook,
-            r#"(nb:1 :nb/card* {:key "N1" :block ?b})"#
-        )
-        .await?,
+        report(&mut notebook, r#"(nb:1 :nb/card* {:key "N1" :block ?b})"#).await?,
         vec![r#"(nb:1 :nb/card* {:block block:a :key "N1"})"#]
     );
     assert_eq!(
@@ -628,11 +618,7 @@ async fn it_writes_an_induce_keyed_by_a_constant_its_listing_holds() -> Result<(
                 .submit("(assert (e:1 :e/add! {:item t:1}))")
                 .await?;
             assert_eq!(
-                report(
-                    &mut notebook,
-                    &format!("(l:1 {listing} {{?k ?t}})")
-                )
-                .await?,
+                report(&mut notebook, &format!("(l:1 {listing} {{?k ?t}})")).await?,
                 [format!("(l:1 {listing} {{{key:?} t:1}})")],
                 "{written} {tie}"
             );
@@ -672,11 +658,7 @@ async fn it_reports_a_match_keyed_by_a_text_its_listing_cannot_hold() -> Result<
                 .submit("(assert (e:1 :e/add! {:item t:1})) (assert (e:2 :e/add! {:item t:2}))")
                 .await?;
             assert_eq!(
-                report(
-                    &mut notebook,
-                    &format!("(l:1 {listing} {{?k ?t}})")
-                )
-                .await?,
+                report(&mut notebook, &format!("(l:1 {listing} {{?k ?t}})")).await?,
                 [format!("(l:1 {listing} {{{good:?} t:2}})")],
                 "{read}"
             );
@@ -685,11 +667,7 @@ async fn it_reports_a_match_keyed_by_a_text_its_listing_cannot_hold() -> Result<
                 ["(l:1 :l/seen* t:2)"],
                 "{read}: a match is written whole or not at all"
             );
-            let aside = report(
-                &mut notebook,
-                "(?r :rule/aside* ?why :in :session)",
-            )
-            .await?;
+            let aside = report(&mut notebook, "(?r :rule/aside* ?why :in :session)").await?;
             assert_eq!(aside.len(), 1, "{read}: {aside:?}");
             assert!(
                 aside[0].contains(bad) && aside[0].contains("a key its collection cannot hold"),
@@ -721,10 +699,7 @@ async fn it_refuses_a_command_that_gives_a_key_its_listing_cannot_hold() -> Resu
                 ))
                 .await?;
             let put = |key: &str| format!("(assert (e:1 :e/put! {{:item t:1 :key {key:?}}}))");
-            let (entries, seen) = (
-                format!("(l:1 {listing} {{?k ?t}})"),
-                "(l:1 :l/seen* ?t)",
-            );
+            let (entries, seen) = (format!("(l:1 {listing} {{?k ?t}})"), "(l:1 :l/seen* ?t)");
             let error = notebook.submit(&put(bad)).await.expect_err("the command");
             let Some(ApplyError::Unanswered { rule, reason }) = error.downcast_ref() else {
                 panic!("{listing} {tie}: {error:?}");

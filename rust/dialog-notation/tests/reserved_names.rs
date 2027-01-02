@@ -69,10 +69,7 @@ async fn held(notebook: &mut Notebook, attribute: &str) -> Result<(Vec<String>, 
     let claims =
         format!("(concept :t/n :the xyz.t/n :as text) (concept :kept/v :the {attribute} :as text)");
     Ok((
-        notebook
-            .submit(&format!("{claims} (?t :t/n ?n)"))
-            .await?
-            .0,
+        notebook.submit(&format!("{claims} (?t :t/n ?n)")).await?.0,
         notebook
             .submit(&format!("{claims} (?t :kept/v ?n)"))
             .await?

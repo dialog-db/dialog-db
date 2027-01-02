@@ -175,11 +175,7 @@ async fn no_select_with_an_unbound_relation_answers_a_peers_report_fact() -> Res
     let relations = reported(&format!("{CLAIMS} {report}"))?;
     forge(&notebook, &["x:9"], &relations).await?;
     let mut leaked = Vec::new();
-    for select in [
-        "(x:9 ?a ?v)",
-        "(?x ?a \"Z\")",
-        "(x:9 ?a _)",
-    ] {
+    for select in ["(x:9 ?a ?v)", "(?x ?a \"Z\")", "(x:9 ?a _)"] {
         if let Ok((rows, _)) = notebook.submitted(select).await
             && rows.iter().any(|row| row.contains("dialog.n"))
         {

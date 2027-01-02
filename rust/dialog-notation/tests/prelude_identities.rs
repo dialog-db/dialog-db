@@ -376,14 +376,7 @@ async fn it_answers_through_the_rules_an_older_build_stored() -> Result<()> {
         notebook.submit("(?t :n/out ?x)").await?.0,
         [r#"(n:1 :n/out "one")"#]
     );
-    assert_eq!(
-        notebook
-            .submit("(?t :n/note {:x ?x})")
-            .await?
-            .0
-            .len(),
-        3
-    );
+    assert_eq!(notebook.submit("(?t :n/note {:x ?x})").await?.0.len(), 3);
     notebook.submit(r#"(assert (:n/go! {:x "one"}))"#).await?;
     assert_eq!(
         notebook.submit("(?t :n/more ?x)").await?.0,

@@ -191,10 +191,7 @@ async fn it_takes_a_form_apart() -> Result<()> {
             "(?x :t/word _)",
             vec!["(x:1 :t/word 'app/greet)", "(x:2 :t/word 'app/leave)"],
         ),
-        (
-            "(?x :t/word 'app/leave)",
-            vec!["(x:2 :t/word 'app/leave)"],
-        ),
+        ("(?x :t/word 'app/leave)", vec!["(x:2 :t/word 'app/leave)"]),
         (
             "(?x :t/rest _)",
             vec![
@@ -317,10 +314,7 @@ async fn it_refuses_a_form_that_is_no_value() -> Result<()> {
         let error = refusal(&mut notebook, document).await?;
         assert!(matches!(&error, Error::Refused(_)), "{document}: {error:?}");
     }
-    for document in [
-        "(?x :t/form `(f {?k 1}))",
-        "(?x :t/form `(f `(g ?x)))",
-    ] {
+    for document in ["(?x :t/form `(f {?k 1}))", "(?x :t/form `(f `(g ?x)))"] {
         let error = refusal(&mut notebook, document).await?;
         assert!(
             matches!(&error, Error::Unsupported(_)),
@@ -660,11 +654,7 @@ async fn it_keeps_the_map_an_earlier_build_wrote() -> Result<()> {
     let rows = answers(&mut here, "(?x :t/word _)").await?;
     assert_eq!(rows, ["(x:1 :t/word 1)"]);
     // The fact as it is answered names what is retracted.
-    let kept = answers(
-        &mut peer,
-        "(?x :t/form {:type :application ... _})",
-    )
-    .await?;
+    let kept = answers(&mut peer, "(?x :t/form {:type :application ... _})").await?;
     peer.submit(&format!("(retract {})", kept[0])).await?;
     let rows = answers(&mut peer, "(?x :t/form _)").await?;
     assert_eq!(rows, ["(x:1 :t/form '(greet 1))"]);

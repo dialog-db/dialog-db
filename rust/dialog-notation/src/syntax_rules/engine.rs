@@ -2890,32 +2890,10 @@ impl Rules {
     /// the premises, and of two rules each would count its own. So is
     /// one a premise names, `(?n = (count ?t))`.
     ///
-    /// Of a `select` it is told by where it is written: after the head,
-    /// or in an `unless` there.
+    /// A fact asked by itself has no premise.
     fn premise(&self, form: &Syntax, path: &[Segment]) -> Result<bool, String> {
         if form.applies() == Some(SELECT) {
-            let around = path
-                .split_last()
-                .and_then(|(_, around)| phase::node_at(form, around));
-            return match path {
-                [Segment::Item(0), ..] => Err(
-                    "it is what the select answers, or a part of it, where one form \
-                     stands"
-                        .into(),
-                ),
-                [Segment::Item(_)] if phase::answer::gathers(form) => Err(
-                    "the select around it gathers its rows in its head, which would be over \
-                     the rows of each expansion apart"
-                        .into(),
-                ),
-                [Segment::Item(_)] => Ok(false),
-                [Segment::Item(_), Segment::Item(_)]
-                    if around.and_then(Syntax::applies) == Some("unless") =>
-                {
-                    Ok(true)
-                }
-                _ => Err("one form stands in its place, which is no premise of a select".into()),
-            };
+            return Err("it is what is asked, or a part of it, where one form stands".into());
         }
         let mut marked = as_kept(form).into_owned();
         let node = part_mut(&mut marked, path).expect("a site is a part of its form");

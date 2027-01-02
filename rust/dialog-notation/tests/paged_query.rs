@@ -170,10 +170,7 @@ async fn it_draws_each_row_by_the_view_its_list_names() -> Result<()> {
 async fn it_moves_the_window_the_renderer_keeps_and_stays_live() -> Result<()> {
     let mut notebook = opened().await?;
     let mut page = notebook
-        .page(
-            "(window:1 :list/page {:html ?p})",
-            StringHost::default(),
-        )
+        .page("(window:1 :list/page {:html ?p})", StringHost::default())
         .await?;
     notebook.frame(&mut page).await?;
     let keys = |page: &session::Page<StringHost>| {
@@ -241,9 +238,7 @@ async fn it_takes_bounds_from_the_windows_session_facts() -> Result<()> {
              (?k < ?hi))"#,
     )
     .await?;
-    let (span, diagnostics) = notebook
-        .submit("(?w :list/span* {:key ?k})")
-        .await?;
+    let (span, diagnostics) = notebook.submit("(?w :list/span* {:key ?k})").await?;
     anyhow::ensure!(diagnostics.is_empty(), "{diagnostics:?}");
     assert_eq!(
         span,
@@ -260,9 +255,7 @@ async fn it_takes_bounds_from_the_windows_session_facts() -> Result<()> {
         r#"(assert (window:1 :window/list list:todos :in :session)) (assert (window:1 :window/from "c" :in :session)) (assert (window:1 :window/to "e" :in :session))"#,
     )
     .await?;
-    let (span, diagnostics) = notebook
-        .submit("(window:1 :list/span* {:key ?k})")
-        .await?;
+    let (span, diagnostics) = notebook.submit("(window:1 :list/span* {:key ?k})").await?;
     anyhow::ensure!(diagnostics.is_empty(), "{diagnostics:?}");
     assert_eq!(
         span,

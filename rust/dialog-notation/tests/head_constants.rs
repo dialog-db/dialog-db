@@ -159,11 +159,7 @@ async fn it_answers_a_concepts_head_constant_however_it_is_read() -> Result<()> 
         vec![small]
     );
     assert_eq!(
-        report(
-            &mut notebook,
-            "(?x :thing/label* {:display ?d :label ?l})"
-        )
-        .await?,
+        report(&mut notebook, "(?x :thing/label* {:display ?d :label ?l})").await?,
         vec![small]
     );
     assert_eq!(
@@ -200,27 +196,15 @@ async fn asks_both(notebook: &mut Notebook) -> Result<()> {
         "(thing:b :thing/label* {:display :gui :label :sized})",
     ];
     assert_eq!(
-        report(
-            notebook,
-            "(?x :thing/label* {:display :tui :label ?l})"
-        )
-        .await?,
+        report(notebook, "(?x :thing/label* {:display :tui :label ?l})").await?,
         vec![small]
     );
     assert_eq!(
-        report(
-            notebook,
-            "(?x :thing/label* {:display :gui :label ?l})"
-        )
-        .await?,
+        report(notebook, "(?x :thing/label* {:display :gui :label ?l})").await?,
         sized
     );
     assert_eq!(
-        report(
-            notebook,
-            "(?x :thing/label* {:display ?d :label ?l})"
-        )
-        .await?,
+        report(notebook, "(?x :thing/label* {:display ?d :label ?l})").await?,
         vec![sized[0], small, sized[1]]
     );
     Ok(())
@@ -285,27 +269,15 @@ async fn it_threads_a_head_constant_through_a_call() -> Result<()> {
     let mut notebook = holding(&format!("{KIND}{TUI}{CARD}")).await?;
     let small = "(thing:a :thing/card* {:card {:label :small} :display :tui})";
     assert_eq!(
-        report(
-            &mut notebook,
-            "(?x :thing/card* {:display ?d :card ?c})"
-        )
-        .await?,
+        report(&mut notebook, "(?x :thing/card* {:display ?d :card ?c})").await?,
         vec![small]
     );
     assert_eq!(
-        report(
-            &mut notebook,
-            "(?x :thing/card* {:display :tui :card ?c})"
-        )
-        .await?,
+        report(&mut notebook, "(?x :thing/card* {:display :tui :card ?c})").await?,
         vec![small]
     );
     assert_eq!(
-        report(
-            &mut notebook,
-            "(?x :thing/card* {:display :gui :card ?c})"
-        )
-        .await?,
+        report(&mut notebook, "(?x :thing/card* {:display :gui :card ?c})").await?,
         Vec::<String>::new()
     );
     Ok(())
@@ -360,16 +332,8 @@ async fn it_selects_a_views_rows_by_an_asks_constant_on_a_label() -> Result<()> 
         "#,
     )
     .await?;
-    let two = report(
-        &mut notebook,
-        "(window:2 :window/shown {:html ?v})",
-    )
-    .await?;
-    let one = report(
-        &mut notebook,
-        "(window:1 :window/shown {:html ?v})",
-    )
-    .await?;
+    let two = report(&mut notebook, "(window:2 :window/shown {:html ?v})").await?;
+    let one = report(&mut notebook, "(window:1 :window/shown {:html ?v})").await?;
     assert_ne!(two, one);
     assert_eq!(two.len(), 1, "{two:?}");
     assert!(two[0].contains('2') && !two[0].contains('1'), "{two:?}");
@@ -383,11 +347,7 @@ async fn it_keeps_a_definition_written_twice_once() -> Result<()> {
     let mut notebook = holding(&format!("{KIND}{TUI}")).await?;
     notebook.submit(TUI).await?;
     assert_eq!(
-        report(
-            &mut notebook,
-            "(?x :thing/label* {:display ?d :label ?l})"
-        )
-        .await?,
+        report(&mut notebook, "(?x :thing/label* {:display ?d :label ?l})").await?,
         vec!["(thing:a :thing/label* {:display :tui :label :small})"]
     );
     Ok(())

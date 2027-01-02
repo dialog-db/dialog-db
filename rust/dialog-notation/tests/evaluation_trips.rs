@@ -196,9 +196,8 @@ fn primitives() -> Vec<(&'static str, String)> {
     let write = |at: usize| {
         format!("(assert (:memory claim-one {{:the :app.k{at}/v :of new:{at} :is \"new\"}}))\n")
     };
-    let read = |at: usize| {
-        format!("(:memory claim-one {{:the :app.k{at}/v :of id:{at}-3 :is ?x}})\n")
-    };
+    let read =
+        |at: usize| format!("(:memory claim-one {{:the :app.k{at}/v :of id:{at}-3 :is ?x}})\n");
     vec![
         ("one relation written", write(7)),
         (
@@ -1457,14 +1456,8 @@ async fn it_applies_plain_claims_offline_and_saves_them_with_the_next_write() ->
     assert!(applied.saved.is_ok());
     let saved: Vec<_> = applied.report.saved.iter().map(|one| &*one.name).collect();
     assert_eq!(saved, ["k500/v", "k501/v"]);
-    assert_eq!(
-        answered_anew(&device, "(new:7 :k500/v ?x)").await?,
-        1
-    );
-    assert_eq!(
-        answered_anew(&device, "(new:7 :k501/v ?x)").await?,
-        0
-    );
+    assert_eq!(answered_anew(&device, "(new:7 :k500/v ?x)").await?, 1);
+    assert_eq!(answered_anew(&device, "(new:7 :k501/v ?x)").await?, 0);
 
     // They are owed no more.
     let write = check_on(
@@ -1513,10 +1506,7 @@ async fn it_owes_plain_claims_through_a_stack() -> Result<()> {
     analyzer.saved(&report);
     assert_eq!(report.saved.len(), 1);
     branch.refresh(session).await?;
-    assert_eq!(
-        answered_anew(&device, "(new:7 :k500/v ?x)").await?,
-        1
-    );
+    assert_eq!(answered_anew(&device, "(new:7 :k500/v ?x)").await?, 1);
     let write = check_on(
         &analyzer,
         &stack,

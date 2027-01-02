@@ -95,7 +95,9 @@ async fn it_compares_a_float_read_under_unless_with_the_nearest_float() -> Resul
     ])
     .await?;
     let (rows, _) = notebook
-        .submit("(query (deduce (my:row :my/row* [?p ?v])) (?p :dst/f2 ?v) (?v = 9007199254740993))")
+        .submit(
+            "(query (deduce (my:row :my/row* [?p ?v])) (?p :dst/f2 ?v) (?v = 9007199254740993))",
+        )
         .await?;
     assert_eq!(subjects(&rows), ["x:1"]);
     let mut wrong = Vec::new();
@@ -211,8 +213,14 @@ async fn it_reads_a_peers_float_under_a_float_claim_one_way() -> Result<()> {
     let mut wrong = Vec::new();
     for (read, answer) in [
         ("(?p :dst/f2 0.1)", vec!["x:1"]),
-        ("(query (deduce (my:row :my/row* [?p ?v])) (?p :dst/f2 ?v) (?v = 0.1))", vec!["x:1"]),
-        ("(query (deduce (my:row :my/row* [?p ?v])) (?p :dst/f2 ?v) (?v <= 0.1))", vec!["x:1"]),
+        (
+            "(query (deduce (my:row :my/row* [?p ?v])) (?p :dst/f2 ?v) (?v = 0.1))",
+            vec!["x:1"],
+        ),
+        (
+            "(query (deduce (my:row :my/row* [?p ?v])) (?p :dst/f2 ?v) (?v <= 0.1))",
+            vec!["x:1"],
+        ),
         (
             "(query (deduce (my:row :my/row* [?p ?v])) (?p :dst/f2 ?v) (?v >= 0.1))",
             vec!["x:1", "x:3"],

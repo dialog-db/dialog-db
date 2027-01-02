@@ -214,11 +214,31 @@ async fn within(reads: &[(&str, usize, u128)], count: usize, aheads: &[bool]) ->
 async fn it_joins_two_written_numbers_in_few_trips() -> Result<()> {
     let joins = |most| {
         [
-            ("(query (deduce (my:row :my/row* {:p ?p})) (?p :a/any* 505) (?p :n/i* 4))", 0, most),
-            ("(query (deduce (my:row :my/row* {:p ?p})) (?p :a/any* 505) (?p :n/any* 4))", 0, most),
-            ("(query (deduce (my:row :my/row* {:p ?p})) (?p :a/any* 90005) (?p :n/i* 4))", 0, most),
-            ("(query (deduce (my:row :my/row* {:p ?p})) (?p :a/any* 505) (?p :n/i* 3))", 0, most),
-            ("(query (deduce (my:row :my/row* {:p ?p})) (?p :a/any* 116) (?p :n/i* 4))", 1, most),
+            (
+                "(query (deduce (my:row :my/row* {:p ?p})) (?p :a/any* 505) (?p :n/i* 4))",
+                0,
+                most,
+            ),
+            (
+                "(query (deduce (my:row :my/row* {:p ?p})) (?p :a/any* 505) (?p :n/any* 4))",
+                0,
+                most,
+            ),
+            (
+                "(query (deduce (my:row :my/row* {:p ?p})) (?p :a/any* 90005) (?p :n/i* 4))",
+                0,
+                most,
+            ),
+            (
+                "(query (deduce (my:row :my/row* {:p ?p})) (?p :a/any* 505) (?p :n/i* 3))",
+                0,
+                most,
+            ),
+            (
+                "(query (deduce (my:row :my/row* {:p ?p})) (?p :a/any* 116) (?p :n/i* 4))",
+                1,
+                most,
+            ),
         ]
     };
     within(&joins(2), 50, &[true, false]).await?;

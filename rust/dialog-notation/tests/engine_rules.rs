@@ -264,9 +264,7 @@ async fn it_selects_written_and_deduced_facts_as_a_select_asks() -> Result<()> {
         .submit(r#"(assert (item:1 :grocery/name "milk")) (assert (item:2 :grocery/label* "jam"))"#)
         .await?;
     let select = |deduced: &str| {
-        format!(
-            "(_ claim-many {{:the :demo.grocery/label :of ?i :is ?n :deduced {deduced}}})"
-        )
+        format!("(_ claim-many {{:the :demo.grocery/label :of ?i :is ?n :deduced {deduced}}})")
     };
     let mut deduced = rows(&mut notebook, &select("true")).await?;
     deduced.sort();

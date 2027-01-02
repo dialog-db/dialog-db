@@ -3268,10 +3268,7 @@ async fn it_runs_the_interaction_table_and_reopens_on_a_filesystem_stack() -> Re
     ensure!(revision.is_some(), "the branch is there again");
     let mut at = Session::open(branch.clone(), false, &env).await?;
     assert_eq!(branch.revision(), revision, "opening wrote nothing");
-    assert_eq!(
-        at.rows("(?layer :layer/label ?label)").await?,
-        catalog
-    );
+    assert_eq!(at.rows("(?layer :layer/label ?label)").await?, catalog);
     assert_eq!(at.titles_in_each(&table.milk).await?, held);
     assert_eq!(
         at.titles()?
@@ -3405,9 +3402,8 @@ async fn it_runs_the_milestone_1_demo() -> Result<()> {
         ]),
         "row b: T once, its title from draft; U appears"
     );
-    let done_in = |layer: &str| {
-        format!("({layer} claim-one {{:the :app.todo/done :of {t} :is ?done}})")
-    };
+    let done_in =
+        |layer: &str| format!("({layer} claim-one {{:the :app.todo/done :of {t} :is ?done}})");
     assert_eq!(
         (
             at.rows(&done_in(":memory")).await?,
@@ -3444,9 +3440,7 @@ async fn it_runs_the_milestone_1_demo() -> Result<()> {
     );
     // Read with its layer left open, a title is one value a layer: T has
     // one in each of the three layers, U one in draft.
-    let mut held = at
-        .rows("(?todo :todo/title ?title :in ?layer)")
-        .await?;
+    let mut held = at.rows("(?todo :todo/title ?title :in ?layer)").await?;
     held.retain(|row| row.contains(&t));
     ensure!(
         held.len() == 3
@@ -3672,9 +3666,8 @@ async fn it_runs_the_milestone_1_demo() -> Result<()> {
         titled(&t, "Green tea")
     );
 
-    // Step 6. Notation sent from the page's field: `(query …)` is refused
-    // as `(frobnicate …)` is, as a form nothing says what it is, and
-    // neither writes. The page is shown the refusal's message; the check
+    // Step 6. Notation sent from the page's field: `(frobnicate …)` is
+    // refused as a form nothing says what it is, and writes nothing. The page is shown the refusal's message; the check
     // the host runs, on the notebook's analyzer, gives the variant.
     let revision = at.host.branch().revision();
     let len = at.host.len();
@@ -3686,7 +3679,7 @@ async fn it_runs_the_milestone_1_demo() -> Result<()> {
             .is_none(),
         "the notebook checks"
     );
-    for text in ["(query (?t :todo/title ?x))", "(frobnicate 1)"] {
+    for text in ["(frobnicate (?t :todo/title ?x))", "(frobnicate 1)"] {
         let checked = dialog_notation::compiler::check(&analyzer, text);
         let refusals: Vec<_> = checked
             .refusals()

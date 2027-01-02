@@ -276,8 +276,7 @@ async fn it_asks_a_host_for_a_price_and_keeps_the_answer() -> Result<()> {
     );
     assert!(asked.rows().is_empty(), "a quote is read once");
     assert_eq!(
-        host.apply("(?ask :shop/quote ?what :in _)")
-            .await?,
+        host.apply("(?ask :shop/quote ?what :in _)").await?,
         Vec::<String>::new()
     );
 
@@ -374,9 +373,7 @@ async fn it_looks_into_the_tree_the_list_is_stored_in() -> Result<()> {
     let index = format!("({root} :node/kind \"index\")");
     let kinds = host.apply("(?node :node/kind ?kind)").await?;
     assert_eq!(kinds, [index]);
-    let here = host
-        .apply("(?node :node/here ?here :in :session)")
-        .await?;
+    let here = host.apply("(?node :node/here ?here :in :session)").await?;
     assert_eq!(here.len(), 3, "{here:?}");
     assert!(here.contains(&format!("({root} :node/here true)")));
     assert!(here.contains(&format!("({nowhere} :node/here false)")));
@@ -391,9 +388,7 @@ async fn it_looks_into_the_tree_the_list_is_stored_in() -> Result<()> {
     let kinds = host.apply("(?node :node/kind ?kind)").await?;
     assert!(kinds.contains(&format!("({leaf} :node/kind \"segment\")")));
     // A small list's facts are among the changes the root holds yet.
-    let attributes = host
-        .apply("(?node :node/attribute* ?attribute)")
-        .await?;
+    let attributes = host.apply("(?node :node/attribute* ?attribute)").await?;
     assert!(
         attributes.contains(&format!("({root} :node/attribute* \"demo.grocery/name\")")),
         "{attributes:?}"

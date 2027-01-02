@@ -126,7 +126,8 @@ async fn trips(
     }
     let mut notebook = Notebook::on(reader, branch)?;
     notebook.reopen(&[CLAIMS])?;
-    let select = format!("(query (deduce (my:row :my/row* [?x])) (c:1 :c/x* ?x) (c:1 :c/label* ?v) {form})");
+    let select =
+        format!("(query (deduce (my:row :my/row* [?x])) (c:1 :c/x* ?x) (c:1 :c/label* ?v) {form})");
     simulation::lockstep(true);
     simulation::reset_tally();
     let started = tokio::time::Instant::now();

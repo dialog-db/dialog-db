@@ -154,8 +154,7 @@ async fn it_drops_in_the_layer_each_row_is_read_in() -> Result<()> {
 async fn it_drops_nothing_for_a_value_absent_in_every_row() -> Result<()> {
     let absent = "(query (deduce (my:row :my/row* [?x ?v])) (?x :g/a ?v) (?x :g/none (option ?o)) (unless (?x :g/mark ?o)))";
     answers("", absent, numbered, |_| true).await?;
-    let absent =
-        "(query (deduce (my:row :my/row* [?x ?v])) (?x :g/a ?v) (?x :g/none (option ?o)) (unless (?x :g/mark ?o :in _)))";
+    let absent = "(query (deduce (my:row :my/row* [?x ?v])) (?x :g/a ?v) (?x :g/none (option ?o)) (unless (?x :g/mark ?o :in _)))";
     answers("", absent, numbered, |_| true).await
 }
 
@@ -165,7 +164,9 @@ async fn it_drops_nothing_for_a_value_absent_in_every_row() -> Result<()> {
 async fn it_drops_a_number_read_as_another_type() -> Result<()> {
     let row = |at: usize| format!("[e:{at} {at}]");
     for kind in ["?v", "(natural ?v)", "(integer ?v)", "(float ?v)"] {
-        let read = format!("(query (deduce (my:row :my/row* [?x ?v])) (?x :g/one ?v) (unless (?x :g/two {kind})))");
+        let read = format!(
+            "(query (deduce (my:row :my/row* [?x ?v])) (?x :g/one ?v) (unless (?x :g/two {kind})))"
+        );
         answers("", &read, row, |at| at % 3 == 2).await?;
     }
     Ok(())
@@ -229,8 +230,9 @@ async fn it_drops_the_same_of_every_two_number_types() -> Result<()> {
                     notebook.submit(&facts).await?;
                     let mut answered = Vec::new();
                     for read in &reads {
-                        let select =
-                            format!("(query (deduce (my:row :my/row* [?x ?v])) (?x :u/n{many} ?v) (unless (?x {read})))");
+                        let select = format!(
+                            "(query (deduce (my:row :my/row* [?x ?v])) (?x :u/n{many} ?v) (unless (?x {read})))"
+                        );
                         // A type that reads none of what is held is refused.
                         let Ok((rows, ..)) = notebook.submit(&select).await else {
                             answered.push(BTreeSet::new());
@@ -484,7 +486,9 @@ async fn it_keeps_a_row_the_unless_cannot_be_read_by_beside_any_others() -> Resu
     let mut wrong = Vec::new();
     for (relation, kept) in &asked {
         for negated in [":b/stored", ":b/ruled", ":b/twice"] {
-            let select = format!("(query (deduce (my:row :my/row* [?p ?v])) (?p {relation} ?v) (unless (?v {negated} _)))");
+            let select = format!(
+                "(query (deduce (my:row :my/row* [?p ?v])) (?p {relation} ?v) (unless (?v {negated} _)))"
+            );
             let found: BTreeSet<String> = notebook.submit(&select).await?.0.into_iter().collect();
             if found != *kept {
                 wrong.push(format!("{select}: {found:?}, not {kept:?}"));

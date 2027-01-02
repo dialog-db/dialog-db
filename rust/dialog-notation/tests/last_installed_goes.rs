@@ -27,9 +27,7 @@ const OLDER: [&str; 2] = [
 
 /// How many rules are set aside, and the entry `y`.
 async fn said(notebook: &mut Notebook) -> Result<(usize, Vec<String>)> {
-    let (aside, _) = notebook
-        .submit("(?r :rule/quarantined* ?c)")
-        .await?;
+    let (aside, _) = notebook.submit("(?r :rule/quarantined* ?c)").await?;
     let (rows, _) = notebook.submit(r#"(?p :r/best {"y" ?v})"#).await?;
     Ok((aside.len(), rows))
 }

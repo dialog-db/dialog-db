@@ -379,9 +379,9 @@ impl Error {
             Error::MisplacedSaid(key) => Error::MisplacedSaid(key),
             Error::NameWithin(name) => Error::NameWithin(name),
             Error::Unknown(a) => Error::Unknown(say(&a)),
-            Error::Conditioned(fact, select) => Error::Conditioned(say(&fact), say(&select)),
             Error::TestsItself(a) => Error::TestsItself(a),
-            Error::Unshown(a, fact) => Error::Unshown(say(&a), fact.map(|fact| say(&fact))),
+            Error::Unshown(a) => Error::Unshown(say(&a)),
+            Error::Bare(form) => Error::Bare(say(&form)),
             Error::Lacking(a, keys) => Error::Lacking(say(&a), keys),
             // A relation is shown as it was written.
             Error::Undeclared(a) => Error::Undeclared(a),
@@ -459,7 +459,6 @@ impl Error {
             Error::TwoMeanings(form, name) => Error::TwoMeanings(say(&form), name),
             Error::Ambiguous(on, attributes) => Error::Ambiguous(on, attributes),
             Error::PremisedWrite(form) => Error::PremisedWrite(say(&form)),
-            Error::Bare(form, open) => Error::Bare(say(&form), open),
             Error::Retired(form, instead) => Error::Retired(form, instead),
             // The command, its field and the variable are shown as written.
             Error::Unfilled(a, b, c, d) => Error::Unfilled(a, b, c, d),
@@ -1094,18 +1093,13 @@ pub enum Error {
     /// No rule says what a form is.
     #[error("nothing says what {0} is")]
     Unknown(String),
-    /// A `select` that begins with a premise that is no fact, given as
-    /// written, `(?v = ?w)` or `(unless (?p :a/n _))`, with the select that
-    /// says what each answer is, where a fact among its premises gives one.
+    /// A condition that is no fact, asked by itself, `(?v = ?w)` or
+    /// `({:a ?a :b 1} math/sum ?c)`, as written.
     #[error(
-        "a select says first what each answer is, and `{0}` is a condition: {first}",
-        first = match .1 {
-            Some(select) => format!("write `{select}`"),
-            None => "write a record or a list, and a fact among the conditions, \
-                     `(query (deduce (my:row :my/row* {:value ?v})) (?t :rel ?v) …)`".to_string(),
-        }
+        "`{0}` is a condition and no fact, so it shows nothing by itself: conclude what you ask \
+         for, `(query (deduce (?t :my/shown ?v)) (?t :rel ?v) {0})`"
     )]
-    Unshown(String, Option<String>),
+    Unshown(String),
     /// A query that tests, under `unless`, for a fact that it concludes: it
     /// would take away what it gives, so it answers nothing.
     #[error(
@@ -1113,13 +1107,6 @@ pub enum Error {
          conclude it under another name, or test there for a relation the query does not conclude"
     )]
     TestsItself(String),
-    /// A `select` of a fact with conditions after it, the fact as written,
-    /// and the select that says what each answer is in its place.
-    #[error(
-        "a fact stands alone in a select, `{0}`, and shows the facts it matches. With \
-         conditions after it, say first what each answer is: `{1}`"
-    )]
-    Conditioned(String, String),
     /// A form, the one given, leaves out what every rule that would take it
     /// needs: the keys, as written, `:note`.
     #[error("nothing says what {0} is without {1}: a rule of its word would take it with that")]
@@ -1948,18 +1935,15 @@ pub enum Error {
          ends by itself"
     )]
     PremisedWrite(String),
-    /// A fact written on its own that is no command, the fact as written:
-    /// only a command with no subject, a relation whose name ends in `!`,
-    /// is sent so. Nothing says whether any other fact is asserted or
-    /// asked for. The flag is whether a variable or `_` stands in it, which
-    /// an `assert` of its own does not take either.
+    /// A fact written on its own that neither asks nor is sent, as written: a
+    /// command of an entity, with no variable, one placed in a layer that
+    /// names no entity and is no command, or a set of facts.
     #[error(
-        "{0} is a fact on its own, and only a command is written so, naming no entity, \
-         `(:todo/add! {{:title \"milk\"}})`, a relation whose name ends in `!` and what it is \
-         sent: {advice}",
-        advice = written_once(.0, *.1)
+        "{0} on its own neither asks nor stores: a command is sent naming no entity, \
+         `(:todo/add! {{:title \"milk\"}})`, a fact is stored by its `assert`, `(assert FACT)`, \
+         and one of an entity or a variable asks"
     )]
-    Bare(String, bool),
+    Bare(String),
     /// A spelling an earlier release read and this one does not: what was
     /// written, and what is written instead.
     #[error("{0} is no longer written: {1}")]
@@ -1968,16 +1952,4 @@ pub enum Error {
     /// refusal says which way (`design/views/differential-subscriptions.md`).
     #[error("{0}")]
     Shape(crate::view::shape::ShapeError),
-}
-
-/// How the bare `fact` is written once, which its `assert` is only where it
-/// is not `open`, no variable and no `_` standing in it.
-fn written_once(fact: &str, open: bool) -> String {
-    if open {
-        "to write the fact once, say `(assert FACT)` of it with its entity and its values written \
-         out, no variable and no `_` among them"
-            .into()
-    } else {
-        format!("to write the fact once, say `(assert {fact})`")
-    }
 }

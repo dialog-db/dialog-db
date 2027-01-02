@@ -278,9 +278,7 @@ async fn it_expands_a_line_by_a_rule_that_was_pulled() -> Result<()> {
     run(&mut alice, "(assert (item:2 :grocery/low false))").await?;
     run(&mut alice, "(:grocery/toggle-low! {:item item:2})").await?;
     assert_eq!(
-        run(&mut alice, "(?item :grocery/low ?low)")
-            .await?
-            .0,
+        run(&mut alice, "(?item :grocery/low ?low)").await?.0,
         ["(item:2 :grocery/low true)"]
     );
     Ok(())
@@ -468,8 +466,7 @@ async fn it_approves_two_rules_that_are_both_meant() -> Result<()> {
     )
     .await?;
     run(&mut bob, "(:grocery/toggle! {:item item:2})").await?;
-    let by =
-        "(concept :grocery/by :the demo.grocery/by :as entity) (?item :grocery/by ?who)";
+    let by = "(concept :grocery/by :the demo.grocery/by :as entity) (?item :grocery/by ?who)";
     assert_eq!(
         run(&mut bob, by).await?.0,
         ["(item:2 :grocery/by person:bob)"]

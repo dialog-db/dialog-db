@@ -345,8 +345,7 @@ async fn it_reads_a_cycle_as_another_type_in_the_trips_of_its_own() -> Result<()
     let _alone = simulation::counting().await;
     let claim = "(concept :n/w :the app.n/w :as any)";
     let closing = "(rule (deduce (?p :n/i* ?v)) (?p :n/w* ?v))";
-    let texts =
-        ["(?p :n/w* ?v)", "(id:0001 :n/w* ?v)"].map(|read| format!("{claim} {read}"));
+    let texts = ["(?p :n/w* ?v)", "(id:0001 :n/w* ?v)"].map(|read| format!("{claim} {read}"));
     let texts: Vec<&str> = texts.iter().map(String::as_str).collect();
     let mut wrong = Vec::new();
     for (layers, ahead) in [(1, false), (1, true), (3, false), (3, true)] {

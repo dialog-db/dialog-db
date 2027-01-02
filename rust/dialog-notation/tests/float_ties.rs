@@ -274,7 +274,10 @@ async fn it_compares_what_coalesce_gives_with_any_constant() -> Result<()> {
                     format!("(rule (_ :c/go! _) {body} (assert (?t :c/got* true)))"),
                     "(?t :c/got* _)",
                 ),
-                (String::new(), &*format!("(query (deduce (my:row :my/row* [?t ?b])) {body})")),
+                (
+                    String::new(),
+                    &*format!("(query (deduce (my:row :my/row* [?t ?b])) {body})"),
+                ),
             ] {
                 let mut notebook = notebook(&[]).await?;
                 notebook.submit(claims).await?;
@@ -351,11 +354,15 @@ async fn it_reads_the_number_written_last_and_no_other() -> Result<()> {
                     for (select, holds) in [
                         (format!("(?t :c/v {number})"), found),
                         (
-                            format!("(query (deduce (my:row :my/row* [?t ?v])) (?t :c/v ?v) (?v = {number}))"),
+                            format!(
+                                "(query (deduce (my:row :my/row* [?t ?v])) (?t :c/v ?v) (?v = {number}))"
+                            ),
                             found,
                         ),
                         (
-                            format!("(query (deduce (my:row :my/row* [?t ?v])) (?t :c/v ?v) (unless (?v = {number})))"),
+                            format!(
+                                "(query (deduce (my:row :my/row* [?t ?v])) (?t :c/v ?v) (unless (?v = {number})))"
+                            ),
                             !found,
                         ),
                     ] {
@@ -868,22 +875,10 @@ async fn it_ranks_a_whole_number_beside_a_fraction_on_a_cycle_too() -> Result<()
                     let at = format!("{first} and {second}, {typed}, cycle: {cycle}");
                     for (select, row) in [
                         ("(?x :o/e* ?v)", None),
-                        (
-                            "(?x :o/max* ?v)",
-                            Some(format!("(p:1 :o/max* {high})")),
-                        ),
-                        (
-                            "(?x :o/min* ?v)",
-                            Some(format!("(p:1 :o/min* {low})")),
-                        ),
-                        (
-                            "(?x :k/r* (max ?v))",
-                            Some(format!("(p:1 :k/r* {high})")),
-                        ),
-                        (
-                            "(?x :k/r* (min ?v))",
-                            Some(format!("(p:1 :k/r* {low})")),
-                        ),
+                        ("(?x :o/max* ?v)", Some(format!("(p:1 :o/max* {high})"))),
+                        ("(?x :o/min* ?v)", Some(format!("(p:1 :o/min* {low})"))),
+                        ("(?x :k/r* (max ?v))", Some(format!("(p:1 :k/r* {high})"))),
+                        ("(?x :k/r* (min ?v))", Some(format!("(p:1 :k/r* {low})"))),
                     ] {
                         if cycle && select.contains(":k/r* (m") {
                             continue;

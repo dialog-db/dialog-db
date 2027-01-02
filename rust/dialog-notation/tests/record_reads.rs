@@ -129,10 +129,7 @@ async fn it_reads_a_member_of_any_type_whole() -> Result<()> {
                 .await
                 .with_context(|| written.clone())?;
             assert!(refused.is_empty(), "{written}: {refused:?}");
-            for read in [
-                "(?s :s/in ?v)",
-                "(?s :s/in {:rank ?r :state ?v})",
-            ] {
+            for read in ["(?s :s/in ?v)", "(?s :s/in {:rank ?r :state ?v})"] {
                 let found = rows(&mut notebook, read).await?;
                 if found != 1 {
                     wrong.push(format!("{value} of {from}: {read}: {found}"));
@@ -184,10 +181,7 @@ async fn it_leaves_out_what_a_rule_concludes_of_another_type() -> Result<()> {
                 state != ":z" && head.contains(":state"),
             ),
             // A member the pattern does not name is held to nothing.
-            (
-                "(?s :s/pick {:rank ?r})",
-                head.starts_with("{:rank 1"),
-            ),
+            ("(?s :s/pick {:rank ?r})", head.starts_with("{:rank 1")),
             ("(?s :s/any ?v)", true),
         ] {
             let found = rows(&mut notebook, read).await?;
@@ -295,9 +289,7 @@ async fn it_reads_a_listed_member_by_its_cases() -> Result<()> {
                 .submit(&format!("(assert (s:1 :s/note-any {value}))"))
                 .await?;
         }
-        let (found, _) = notebook
-            .submit("(?s :s/noted {:state ?c})")
-            .await?;
+        let (found, _) = notebook.submit("(?s :s/noted {:state ?c})").await?;
         assert_eq!(found.len(), rows, "{stored:?}: {found:?}");
         let (found, _) = notebook.submit("(?s :s/noted {:rank ?r})").await?;
         assert_eq!(found.len(), 1, "{stored:?}: {found:?}");

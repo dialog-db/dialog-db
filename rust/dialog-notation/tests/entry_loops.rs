@@ -122,8 +122,7 @@ impl Program {
         let mut relations = Notebook::open().await?;
         entries.submit(&Self::claims(Spelling::Entries)).await?;
         relations.submit(&Self::claims(Spelling::Relations)).await?;
-        let mut queries =
-            vec![entries.select(&self.spelled(Spelling::Entries, "(?p @? ?t)"))?];
+        let mut queries = vec![entries.select(&self.spelled(Spelling::Entries, "(?p @? ?t)"))?];
         for key in KEYS {
             let select = format!("(?p @{key} ?t)");
             queries.push(entries.select(&self.spelled(Spelling::Entries, &select))?);

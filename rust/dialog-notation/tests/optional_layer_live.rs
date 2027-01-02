@@ -127,13 +127,7 @@ async fn it_concludes_from_what_may_be_missing_in_every_layer() -> Result<()> {
     let written = ["(n:1 :o/y* {:x 1 :y 7})", "(n:2 :o/y* {:x 1 :y 8})"];
     for relation in [":h/one", ":h/many*"] {
         for (value, head, select, before, after) in [
-            (
-                "?y",
-                "(?t :o/r* ?x)",
-                "(?t :o/r* ?r)",
-                plain,
-                plain,
-            ),
+            ("?y", "(?t :o/r* ?x)", "(?t :o/r* ?r)", plain, plain),
             ("_", "(?t :o/r* ?x)", "(?t :o/r* ?r)", plain, plain),
             (
                 "?y",

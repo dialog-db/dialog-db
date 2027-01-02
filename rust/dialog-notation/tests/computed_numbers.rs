@@ -61,7 +61,11 @@ const TIED: [(&str, &str, &str, &[&str]); 4] = [
 /// Where the premises stand, `%`, and what reads the answer there, `#` the
 /// number of the case.
 const PLACES: [(&str, &str, &str); 5] = [
-    ("select", "", "(query (deduce (my:row :my/row* {:c ?c :l ?l})) (?c :c/l ?l) %)"),
+    (
+        "select",
+        "",
+        "(query (deduce (my:row :my/row* {:c ?c :l ?l})) (?c :c/l ?l) %)",
+    ),
     (
         "deduce",
         "(concept :out/d# :the fm.out/d# :as text) (rule (deduce (?c :out/d# ?l)) (?c :c/l ?l) %)",
@@ -440,8 +444,12 @@ async fn it_asks_the_same_in_a_select_as_in_a_rule() -> Result<()> {
                             "(concept :out/r{at} :the fm.out/r{at} :as text)
                              (rule (deduce (?c :out/r{at} ?l)) (?c :c/l ?l) {body})"
                         );
-                        let mut asked =
-                            vec![(format!("(query (deduce (my:row :my/row* [?c ?l])) (?c :c/l ?l) {body})"), None)];
+                        let mut asked = vec![(
+                            format!(
+                                "(query (deduce (my:row :my/row* [?c ?l])) (?c :c/l ?l) {body})"
+                            ),
+                            None,
+                        )];
                         asked.push((format!("(?c :out/r{at} ?l)"), Some(rule)));
                         // An optional read first is no select yet (#1124).
                         // A greatest read first is that of the select's rows, and one

@@ -70,9 +70,7 @@ fn subscription_of(view: &str) -> Result<Subscription> {
     let analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
     let checked = check(
         &analyzer,
-        &format!(
-            "{CLAIMED} (view/html (?p :z/view ?v) {view}) (page:1 :z/view {{:html ?h}})"
-        ),
+        &format!("{CLAIMED} (view/html (?p :z/view ?v) {view}) (page:1 :z/view {{:html ?h}})"),
     );
     let refused: Vec<String> = checked
         .refusals()

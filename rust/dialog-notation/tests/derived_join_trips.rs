@@ -354,15 +354,28 @@ async fn cold(site: &Site, ahead: bool, asked: &str, rows: usize) -> Result<Cost
 #[tokio::test(start_paused = true)]
 async fn it_joins_a_derived_relation_in_few_trips() -> Result<()> {
     let _alone = simulation::counting().await;
-    let range = format!("(query (deduce (my:row :my/row* [?x ?k])) (?x :c/k ?k) (?k < {BELOW}) (?x % ?a))");
+    let range =
+        format!("(query (deduce (my:row :my/row* [?x ?k])) (?x :c/k ?k) (?k < {BELOW}) (?x % ?a))");
     let mut dearer = Vec::new();
     for layers in [1, 3] {
         let site = site(layers).await?;
         for (asked, rows, limits) in [
             (range.as_str(), BELOW, [5, 4]),
-            ("(query (deduce (my:row :my/row* [?x ?y])) (?x :c/far ?y) (?y % ?a))", SIZE, [6, 5]),
-            ("(query (deduce (my:row :my/row* [?x ?b])) (?x :c/b* ?b) (?x % ?a))", SIZE, [4, 4]),
-            ("(query (deduce (my:row :my/row* [?x ?b])) (?x :m/b* ?b) (?x % ?a))", SIZE, [4, 4]),
+            (
+                "(query (deduce (my:row :my/row* [?x ?y])) (?x :c/far ?y) (?y % ?a))",
+                SIZE,
+                [6, 5],
+            ),
+            (
+                "(query (deduce (my:row :my/row* [?x ?b])) (?x :c/b* ?b) (?x % ?a))",
+                SIZE,
+                [4, 4],
+            ),
+            (
+                "(query (deduce (my:row :my/row* [?x ?b])) (?x :m/b* ?b) (?x % ?a))",
+                SIZE,
+                [4, 4],
+            ),
         ] {
             for (ahead, limit) in [false, true].into_iter().zip(limits) {
                 let derived = cold(&site, ahead, &asked.replace('%', ":m/a*"), rows).await?;

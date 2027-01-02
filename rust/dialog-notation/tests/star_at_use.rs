@@ -112,9 +112,7 @@ async fn it_reads_a_positional_collection_through_the_star_alone() -> Result<()>
     notebook
         .submit("(assert (list:1 :list/item* {\"V\" item:1})) (assert (list:1 :list/item* {\"V\" item:2}))")
         .await?;
-    let (rows, _) = notebook
-        .submit("(list:1 :list/item* {?at ?item})")
-        .await?;
+    let (rows, _) = notebook.submit("(list:1 :list/item* {?at ?item})").await?;
     assert_eq!(rows.len(), 2, "{rows:?}");
     Ok(())
 }

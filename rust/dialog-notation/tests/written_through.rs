@@ -804,10 +804,7 @@ async fn it_finds_the_concept_of_a_number_a_rule_concludes() -> Result<()> {
         notebook.submit("(assert (p:1 :p/kind k:1))").await?;
         let form = format!("(rule (deduce (?p :o/is {{:a {is} :k ?k}})) (?p :p/kind ?k))");
         notebook.submit(&form).await?;
-        let found = notebook
-            .submit("(p:1 :o/is {:a ?a :k ?k})")
-            .await?
-            .0;
+        let found = notebook.submit("(p:1 :o/is {:a ?a :k ?k})").await?.0;
         assert_eq!(found, ["(p:1 :o/is {:a 1 :k k:1})"], "{form}");
     }
     // A document is refused two claims that share a number, so each is of a

@@ -923,10 +923,9 @@ fn silenced(checked: &mut Checked, trees: &[Syntax], analyzer: &Analyzer) {
     }
 }
 
-/// Each query of a `select` whose report is a fact, `(select (?t
-/// :todo/item {…}) …)`, said as that fact: its rows are the facts an
-/// author could write back (A5). A select of the older spelling reports
-/// no fact and is said as before.
+/// Each question said as what its author could write back (A5): a fact asked
+/// by itself, `(?t :todo/item {…})`, as that fact, and a `(query …)` as what it
+/// concludes.
 fn said(steps: &mut [Step], forms: &[usize], trees: &[Syntax]) {
     for (step, at) in steps.iter_mut().zip(forms) {
         let Some(tree) = trees.get(*at) else {
@@ -948,7 +947,6 @@ fn said(steps: &mut [Step], forms: &[usize], trees: &[Syntax]) {
         match step {
             Step::Query(query) => {
                 query.said = relations;
-                query.answer = crate::phase::answer::template(tree);
             }
             // A subscription reports one relation, the shape it keeps.
             Step::Subscribed(subscription) => {
@@ -1770,18 +1768,14 @@ mod tests {
                 format!("{}x{}", "(".repeat(2000), ")".repeat(2000)),
             ] {
                 let analyzer = Analyzer::new()?;
-                let checked = check(
-                    &analyzer,
-                    &format!("{deep}\n(xyz.a {{:of ?a :n ?n}})"),
-                );
+                let checked = check(&analyzer, &format!("{deep}\n(xyz.a {{:of ?a :n ?n}})"));
                 let refusals: Vec<&Diagnostic> = checked.refusals().collect();
                 assert!(
                     matches!(refusals.as_slice(), [refused] if matches!(&refused.refusal, Some(Error::Read(why)) if why.contains("nested"))
                         && refused.span.is_some()),
                     "{refusals:?}"
                 );
-                let parsed =
-                    crate::parse_document(&format!("{deep}\n(xyz.a {{:of ?a :n ?n}})"));
+                let parsed = crate::parse_document(&format!("{deep}\n(xyz.a {{:of ?a :n ?n}})"));
                 assert_eq!(parsed.trees.len(), 1, "the form beside it is read");
             }
             Ok(())
@@ -1902,11 +1896,15 @@ mod tests {
             "(concept :a/n :the xyz.a/n :as natural) (concept :b/m :the xyz.b/m :as natural)";
         let checked = check(
             &Analyzer::new()?,
-            &format!("{claims} (query (deduce (my:row :my/row* [?a ?n])) (?a :a/n ?n) (unless (?a :b/m ?a.b)))"),
+            &format!(
+                "{claims} (query (deduce (my:row :my/row* [?a ?n])) (?a :a/n ?n) (unless (?a :b/m ?a.b)))"
+            ),
         );
         let plain = check(
             &Analyzer::new()?,
-            &format!("{claims} (query (deduce (my:row :my/row* [?a ?n])) (?a :a/n ?n) (unless (?a :b/m ?ab)))"),
+            &format!(
+                "{claims} (query (deduce (my:row :my/row* [?a ?n])) (?a :a/n ?n) (unless (?a :b/m ?ab)))"
+            ),
         );
         assert_eq!(
             checked.refusals().count(),
@@ -2017,7 +2015,7 @@ mod tests {
             Error::Unknown(_) => "unknown",
             Error::TestsItself(_) => "tests-itself",
             Error::Unshown(..) => "unshown",
-            Error::Conditioned(..) => "conditioned",
+            Error::Bare(..) => "bare",
             Error::Lacking(..) => "lacking",
             Error::Undeclared(_) => "undeclared",
             Error::Modified(_) => "modified",
@@ -2122,7 +2120,6 @@ mod tests {
             Error::Ambiguous(..) => "ambiguous",
             Error::TwoMeanings(..) => "two-meanings",
             Error::PremisedWrite(_) => "premised-write",
-            Error::Bare(..) => "bare",
             Error::Retired(..) => "retired",
         }
     }
@@ -2608,8 +2605,9 @@ mod tests {
     fn it_quotes_the_authors_form_form_by_form_as_whole() -> Result<(), Error> {
         let claims = "(concept :list/name :the xyz.list/name :as text)
                       (concept :list/label :the xyz.list/label :as text)";
-        let text =
-            format!("{claims} (query (deduce (my:row :my/row* [?l ?n])) (?l :list/name ?n) (unless (?l :list/label ?q)))");
+        let text = format!(
+            "{claims} (query (deduce (my:row :my/row* [?l ?n])) (?l :list/name ?n) (unless (?l :list/label ?q)))"
+        );
         let said = |checked: Checked| {
             checked
                 .diagnostics
@@ -2796,7 +2794,9 @@ mod tests {
         for at in 0..50 {
             let select = check(
                 &analyzer,
-                &format!("(query (deduce (my:row :my/row* [?t (max ?v)])) (?t :c/v* ?v) (?v = {at}))"),
+                &format!(
+                    "(query (deduce (my:row :my/row* [?t (max ?v)])) (?t :c/v* ?v) (?v = {at}))"
+                ),
             );
             assert!(
                 select.refusals().next().is_none(),

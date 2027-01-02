@@ -94,7 +94,9 @@ async fn it_reports_a_required_read_beside_an_optional_one() -> Result<()> {
         .await?;
     assert_eq!(rows, [r#"{:p z:1 :t "one"}"#]);
     let (rows, _) = notebook
-        .submit("(query (deduce (my:row :my/row* {:p ?p :b ?b})) (?p :a/n ?b) (?p :a/b (option ?n)))")
+        .submit(
+            "(query (deduce (my:row :my/row* {:p ?p :b ?b})) (?p :a/n ?b) (?p :a/b (option ?n)))",
+        )
         .await?;
     assert_eq!(rows, ["{:p z:1 :b 3}"]);
     Ok(())

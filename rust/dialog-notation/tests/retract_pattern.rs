@@ -36,9 +36,7 @@ async fn after(retract: &str) -> Result<Vec<String>> {
     let mut notebook = seeded().await?;
     notebook.submit(&format!("{CLAIMS} {retract}")).await?;
     let mut rows = notebook
-        .submit(&format!(
-            "{CLAIMS} (?t :todo/tag* ?x) (?t :todo/title ?x)"
-        ))
+        .submit(&format!("{CLAIMS} (?t :todo/tag* ?x) (?t :todo/title ?x)"))
         .await?
         .0;
     rows.sort();

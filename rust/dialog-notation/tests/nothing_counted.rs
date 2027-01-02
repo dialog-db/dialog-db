@@ -50,10 +50,7 @@ async fn answers(head: &str, body: &str) -> Result<[String; 2]> {
     notebook.submit(&heads).await?;
     let mut found = [String::new(), String::new()];
     for (found, post) in found.iter_mut().zip(["p:1", "p:2"]) {
-        let read = notebook
-            .submit(&format!("({post} :out/one ?v)"))
-            .await?
-            .0;
+        let read = notebook.submit(&format!("({post} :out/one ?v)")).await?.0;
         *found = match read.as_slice() {
             [] => "-".into(),
             [one] => one

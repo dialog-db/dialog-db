@@ -193,17 +193,16 @@ async fn it_reads_a_number_through_the_type_once_it_is_concluded() -> Result<()>
                     .iter()
                     .map(|thing| format!("({thing} {field}* 0)"))
                     .collect();
-                for read in [
-                    format!("(?p {field}* ?v)"),
-                    format!("(?p {field}* 0)"),
-                ] {
+                for read in [format!("(?p {field}* ?v)"), format!("(?p {field}* 0)")] {
                     let found = rows(&mut notebook, &read).await?;
                     if found != expected {
                         wrong.push(format!("{form} {body:?} {read}: {found:?}"));
                     }
                 }
                 // The value is bound before the rule is asked.
-                let read = format!("(query (deduce (my:row :my/row* [?p ?v])) (?p :a/zero ?v) (?p {field}* ?v))");
+                let read = format!(
+                    "(query (deduce (my:row :my/row* [?p ?v])) (?p :a/zero ?v) (?p {field}* ?v))"
+                );
                 let found = rows(&mut notebook, &read).await?;
                 if found.len() != concluded.len() {
                     wrong.push(format!("{form} {body:?} {read}: {found:?}"));

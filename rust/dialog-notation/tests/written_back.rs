@@ -104,9 +104,7 @@ impl<E: Writer> Space<'_, E> {
 
     /// What the space shows `rule` as.
     async fn shown(&self, rule: &Entity) -> Result<String> {
-        let (_, rows) = self
-            .submit(&format!("({rule} :syntax ?form)"))
-            .await?;
+        let (_, rows) = self.submit(&format!("({rule} :syntax ?form)")).await?;
         match &rows[..] {
             [row] => {
                 let row = row.strip_prefix(&format!("({rule} :syntax "));

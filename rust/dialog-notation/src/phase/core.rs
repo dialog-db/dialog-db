@@ -545,7 +545,7 @@ pub(crate) fn unplaced(fact: &Syntax) -> Option<Error> {
 }
 
 /// Whether a variable or `_` stands anywhere in `tree`.
-fn open(tree: &Syntax) -> bool {
+pub(super) fn open(tree: &Syntax) -> bool {
     match tree {
         Syntax::Variable(_) | Syntax::Blank => true,
         Syntax::Constant(_) | Syntax::Reference(_) => false,
@@ -572,8 +572,8 @@ fn open(tree: &Syntax) -> bool {
 ///   back nothing, and what retracts when a fact comes to hold is an
 ///   effect;
 /// - a `deduce` with its head first, and a `deduce*`, [`Error::Retired`];
-/// - a fact on its own that is no command, [`Error::Bare`], or
-///   [`Error::PlaceUnsaid`] where it names no entity.
+/// - a fact on its own that neither asks nor is sent, and a set of facts,
+///   [`Error::Bare`], or [`Error::PlaceUnsaid`] where it names no entity.
 ///
 /// Asked of a form a rule about syntax writes as much as of one written,
 /// so no template brings a retired form back.
@@ -584,7 +584,7 @@ pub(crate) fn unwritten(form: &Syntax) -> Option<Error> {
         if let Some(error) = unplaced(form) {
             return Some(error);
         }
-        return (!is_command(form)).then(|| Error::Bare(form.to_string(), open(form)));
+        return (!is_command(form)).then(|| Error::Bare(form.to_string()));
     }
     let word = form.applies()?;
     match word {

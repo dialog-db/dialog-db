@@ -233,10 +233,7 @@ async fn it_places_a_fact_with_no_subject_in_the_layer_it_names() -> Result<()> 
     // A value that is no record, in a layer that keeps it.
     let kept = on_a_stack(
         &[CLAIMS, r#"(assert (:demo/note "kept" :in :session))"#],
-        &[
-            "(?i :demo/note ?n :in :session)",
-            "(?i :demo/note ?n)",
-        ],
+        &["(?i :demo/note ?n :in :session)", "(?i :demo/note ?n)"],
     )
     .await?;
     assert_eq!(kept[0].len(), 1, "{kept:?}");
@@ -505,12 +502,9 @@ async fn it_refuses_a_bang_datum_naming_a_layer() -> Result<()> {
         .map_err(|error| error.downcast::<Error>());
     assert!(matches!(&refused, Err(Ok(Error::Sent(_)))), "{refused:?}");
     assert!(
-        rows(
-            &mut notebook,
-            "(x:1 :demo/ping {:n ?n} :in :memory)"
-        )
-        .await?
-        .is_empty()
+        rows(&mut notebook, "(x:1 :demo/ping {:n ?n} :in :memory)")
+            .await?
+            .is_empty()
     );
     Ok(())
 }

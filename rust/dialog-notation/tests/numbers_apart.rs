@@ -373,19 +373,10 @@ async fn it_concludes_alike_however_it_is_asked() -> Result<()> {
             assert_eq!(held, expected, "live, {head}: {body} after {step}");
         }
         for (asked, expected) in [
-            (
-                format!("(?b :o/out {number})"),
-                vec![row("b:1", ":o/out")],
-            ),
-            (
-                format!("(b:1 :o/out {number})"),
-                vec![row("b:1", ":o/out")],
-            ),
+            (format!("(?b :o/out {number})"), vec![row("b:1", ":o/out")]),
+            (format!("(b:1 :o/out {number})"), vec![row("b:1", ":o/out")]),
             ("(?b :o/out 4)".to_string(), vec![]),
-            (
-                format!("(?q :o/by {number})"),
-                vec![row("q:1", ":o/by")],
-            ),
+            (format!("(?q :o/by {number})"), vec![row("q:1", ":o/by")]),
         ] {
             assert_eq!(
                 notebook.submitted(&asked).await?.0,

@@ -456,8 +456,9 @@ async fn it_elects_among_the_values_of_a_shape_under_unless() -> Result<()> {
                 .await?;
             here.branch.refresh(&here.operator).await?;
             // A select takes the shape written in the negated read itself.
-            let within =
-                format!("(query (deduce (my:row :my/row* [?t ?n])) (?t :c/go ?n) (?t :c/go 1) (unless (?t :k/e {within})))");
+            let within = format!(
+                "(query (deduce (my:row :my/row* [?t ?n])) (?t :c/go ?n) (?t :c/go 1) (unless (?t :k/e {within})))"
+            );
             for (select, holds) in [
                 ("(t:1 :o/r* ?v)", holds),
                 ("(t:1 :o/n* ?v)", !holds),

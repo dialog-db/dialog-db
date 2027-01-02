@@ -216,9 +216,7 @@ async fn it_gives_each_kind_of_definition_as_a_form_that_saves_and_finds_it() ->
             }
         };
         desk.submit(written).await?;
-        let one = desk
-            .submit(&format!("({def} :syntax ?form)"))
-            .await?;
+        let one = desk.submit(&format!("({def} :syntax ?form)")).await?;
         let all = desk.found("?form").await?;
         assert_eq!(all.len(), claims + 1, "{written}");
         let Some((_, form)) = all.iter().find(|(of, _)| *of == def) else {

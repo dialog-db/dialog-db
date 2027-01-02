@@ -222,10 +222,7 @@ async fn it_reads_a_member_written_in_every_layer_across_them() -> Result<()> {
                (rule (deduce (?t :todo/any* {:title ?x})) (?t :todo/title ?x :in _))";
     for layer in READS {
         assert_eq!(
-            answered(&format!(
-                "{any} (?t :todo/any* {{:title ?x}}{layer})"
-            ))
-            .await?,
+            answered(&format!("{any} (?t :todo/any* {{:title ?x}}{layer})")).await?,
             [r#"(todo:1 :todo/any* {:title "session"})"#],
             "read {layer}"
         );
@@ -348,9 +345,7 @@ async fn it_reads_each_premise_of_a_recursion_in_the_layer_it_says() -> Result<(
                 assert_eq!(rows, expected, "{said}, read{read}");
             }
             let rows = notebook
-                .submit(&format!(
-                    "{graph} (?x :g/named* {{:to ?y :name ?n}})"
-                ))
+                .submit(&format!("{graph} (?x :g/named* {{:to ?y :name ?n}})"))
                 .await?
                 .0;
             let named = reached.iter().filter(|pair| pair.starts_with('a')).count();
@@ -556,10 +551,7 @@ async fn it_reads_a_record_a_layer_where_nothing_else_names_the_layer() -> Resul
                (assert (r:1 :rec/one {{:a "session" :b "b"}} :in :session))"#
         ))
         .await?;
-    let mut rows = notebook
-        .submit("(?t :rec/seen* ?x :in _)")
-        .await?
-        .0;
+    let mut rows = notebook.submit("(?t :rec/seen* ?x :in _)").await?.0;
     rows.sort();
     assert_eq!(
         rows,
@@ -618,9 +610,7 @@ async fn it_reads_every_layer_in_each_form_of_a_definition() -> Result<()> {
         ),
     ] {
         notebook.submit(&format!("{declared} {definition}")).await?;
-        let (rows, _) = notebook
-            .submit(&format!("{declared} {read}"))
-            .await?;
+        let (rows, _) = notebook.submit(&format!("{declared} {read}")).await?;
         if rows.len() != 1 || !rows[0].contains("\"session\"") {
             wrong.push(format!("{definition}: {rows:?}"));
         }

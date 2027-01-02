@@ -104,15 +104,8 @@ async fn it_keeps_an_entity_without_a_member_of_a_sized_type() -> Result<()> {
                 );
                 let parts = [&claims, facts, &concept, readers].map(ToString::to_string);
                 for texts in [parts.to_vec(), vec![parts.join("\n")]] {
-                    let got = answers(
-                        &texts,
-                        &[
-                            "(?p :c/o ?r)",
-                            "(?p :r/t ?t)",
-                            "(?p :pg/x ?h)",
-                        ],
-                    )
-                    .await?;
+                    let got =
+                        answers(&texts, &["(?p :c/o ?r)", "(?p :r/t ?t)", "(?p :pg/x ?h)"]).await?;
                     assert_eq!(got, want, "{kind}, {body}, {facts}");
                 }
             }

@@ -611,9 +611,7 @@ async fn elects_alike<E: Writer>(mut notebook: Notebook<E>) -> Result<()> {
     for word in ["v", "w"] {
         let mut found = Vec::new();
         for asked in ["?n", "1"] {
-            let (rows, said) = notebook
-                .submit(&format!("(?p :{word}/v {asked})"))
-                .await?;
+            let (rows, said) = notebook.submit(&format!("(?p :{word}/v {asked})")).await?;
             assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
             found.push(["a:1", "a:2"].map(|of| rows.iter().any(|row| row.contains(of))));
         }
@@ -621,9 +619,7 @@ async fn elects_alike<E: Writer>(mut notebook: Notebook<E>) -> Result<()> {
         // An integer read takes either number as 1 (#1592).
         assert_eq!(found[1], [true, true], "{word}/v 1");
         // Read as any number, the cell says which of the two it holds.
-        let (rows, said) = notebook
-            .submit(&format!("(?p :{word}/a 1.5)"))
-            .await?;
+        let (rows, said) = notebook.submit(&format!("(?p :{word}/a 1.5)")).await?;
         assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
         let held = ["a:1", "a:2"].map(|of| rows.iter().any(|row| row.contains(of)));
         match word {

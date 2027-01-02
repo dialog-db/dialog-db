@@ -134,14 +134,8 @@ async fn it_keeps_a_fact_in_the_session_and_reads_it_only_there() -> Result<()> 
             "(app:grocery :grocery/here ?shop :in :session)",
             vec![BAKERY],
         ),
-        (
-            "(app:grocery :grocery/here ?shop :in ?layer)",
-            vec![BAKERY],
-        ),
-        (
-            "(app:grocery :grocery/here ?shop :in _)",
-            vec![BAKERY],
-        ),
+        ("(app:grocery :grocery/here ?shop :in ?layer)", vec![BAKERY]),
+        ("(app:grocery :grocery/here ?shop :in _)", vec![BAKERY]),
         ("(item:3 :grocery/name ?name :in :session)", vec![]),
         (
             "(item:3 :grocery/name ?name :in _)",
@@ -248,11 +242,7 @@ async fn it_keeps_the_session_out_of_what_another_replica_pulls() -> Result<()> 
         ["(item:4 :grocery/done true)"]
     );
     assert_eq!(
-        run(
-            &mut alice,
-            "(app:grocery :grocery/here ?shop :in _)"
-        )
-        .await?,
+        run(&mut alice, "(app:grocery :grocery/here ?shop :in _)").await?,
         Vec::<String>::new()
     );
     let nearby = "(?item :grocery/nearby true)";
@@ -264,11 +254,7 @@ async fn it_keeps_the_session_out_of_what_another_replica_pulls() -> Result<()> 
         ["(item:5 :grocery/nearby true)"]
     );
     assert_eq!(
-        run(
-            &mut bob,
-            "(app:grocery :grocery/here ?shop :in :session)"
-        )
-        .await?,
+        run(&mut bob, "(app:grocery :grocery/here ?shop :in :session)").await?,
         [BAKERY]
     );
     Ok(())

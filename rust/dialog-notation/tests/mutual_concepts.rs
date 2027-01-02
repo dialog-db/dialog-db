@@ -48,9 +48,7 @@ async fn answers<E: Writer>(notebook: &mut Notebook<E>, arrival: &str) -> Result
         assert_eq!(rows, [expected], "{arrival}");
     }
     for name in ["rule/quarantined*", "rule/error*"] {
-        let (aside, _) = notebook
-            .submit(&format!("(?r :{name} ?of)"))
-            .await?;
+        let (aside, _) = notebook.submit(&format!("(?r :{name} ?of)")).await?;
         assert!(aside.is_empty(), "{arrival}: {aside:?}");
     }
     Ok(())

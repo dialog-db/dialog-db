@@ -505,15 +505,11 @@ async fn it_reads_a_bound_number_across_every_layer() -> Result<()> {
         }
     }
     for relation in ["h/i*", "h/j*", "h/k*"] {
-        let rows = replica
-            .rows(&format!("(?t :{relation} ?x)"))
-            .await?;
+        let rows = replica.rows(&format!("(?t :{relation} ?x)")).await?;
         let mut expected = Vec::new();
         for (entity, _) in cells {
             // The number the cell elects across the layers, as it is stored.
-            let elected = replica
-                .rows(&format!("({entity} :n/raw ?v :in _)"))
-                .await?;
+            let elected = replica.rows(&format!("({entity} :n/raw ?v :in _)")).await?;
             assert_eq!(elected.len(), 1, "{entity}: {elected:?}");
             // `2.5` is read as the integer 2, which only `:h/k*` asks for.
             match (elected[0].contains("2.5"), relation) {

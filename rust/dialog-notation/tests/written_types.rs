@@ -164,14 +164,8 @@ async fn it_answers_what_the_claim_of_the_type_holds() -> Result<()> {
                     "(?t :k/v* ?v)".into(),
                     format!("(c:1 :k/v* {{:a {value}}})"),
                 ),
-                (
-                    "(?t :out/v* ?v)".into(),
-                    format!("(c:1 :out/v* {value})"),
-                ),
-                (
-                    "(?t :out/w* ?v)".into(),
-                    format!("(c:1 :out/w* {value})"),
-                ),
+                ("(?t :out/v* ?v)".into(), format!("(c:1 :out/v* {value})")),
+                ("(?t :out/w* ?v)".into(), format!("(c:1 :out/w* {value})")),
             ] {
                 let answers = notebook.submit(&read).await?.0;
                 assert_eq!(answers.len(), 1, "{one} {other} {read}: {answers:?}");
@@ -468,10 +462,7 @@ async fn it_advises_what_tells_claims_of_one_name_apart() -> Result<()> {
         notebook
             .submit(&format!("(assert (c:1 :mine/a {written}))"))
             .await?;
-        let own = notebook
-            .submit(&format!("(?t :mine/a {read})"))
-            .await?
-            .0;
+        let own = notebook.submit(&format!("(?t :mine/a {read})")).await?.0;
         assert_eq!(own, [format!("(c:1 :mine/a {written})")]);
         let typed = format!("(?t :k/a {typed})");
         assert_eq!(check(&analyzer, &typed).refusals().next(), None, "{typed}");

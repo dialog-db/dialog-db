@@ -537,10 +537,7 @@ async fn it_receives_one_invocation_from_data_a_rule_and_a_handler() -> Result<(
         )
         .await?;
     notebook.submit(r#"(assert (x:1 :demo/go "a"))"#).await?;
-    assert_eq!(
-        rows(&mut notebook, "(?task :demo/heard* ?n)").await?,
-        heard
-    );
+    assert_eq!(rows(&mut notebook, "(?task :demo/heard* ?n)").await?, heard);
     // The engine derives the same entity from the relation and payload.
     assert_eq!(
         rows(&mut notebook, "(?x :demo/expected ?e)").await?,
@@ -565,10 +562,7 @@ async fn it_receives_one_invocation_from_data_a_rule_and_a_handler() -> Result<(
         .text()?;
     assert_eq!(sent, r#"(:demo/ping! {:n "a"})"#);
     notebook.submit(&sent).await?;
-    assert_eq!(
-        rows(&mut notebook, "(?task :demo/heard* ?n)").await?,
-        heard
-    );
+    assert_eq!(rows(&mut notebook, "(?task :demo/heard* ?n)").await?, heard);
     Ok(())
 }
 
@@ -672,10 +666,7 @@ async fn it_derives_the_subject_of_a_fact_written_with_none_and_refuses_one_retr
         ),
         "{dropped:?}"
     );
-    assert_eq!(
-        rows(&mut notebook, "(?t :todo/title ?x)").await?,
-        after
-    );
+    assert_eq!(rows(&mut notebook, "(?t :todo/title ?x)").await?, after);
     Ok(())
 }
 
@@ -755,11 +746,7 @@ async fn it_runs_the_todo_list_each_todo_under_its_own_invocation() -> Result<()
         rows(&mut notebook, "(?l :list/name ?n)").await?,
         [r#"(list:home :list/name "Home")"#]
     );
-    assert!(
-        rows(&mut notebook, "(?t :todo/title ?x)")
-            .await?
-            .is_empty()
-    );
+    assert!(rows(&mut notebook, "(?t :todo/title ?x)").await?.is_empty());
 
     notebook
         .submit(
@@ -884,11 +871,7 @@ async fn it_runs_the_todo_list_each_todo_under_its_own_invocation() -> Result<()
     assert_eq!(titled(&titles, "Feed the cat"), 1, "{titles:?}");
     assert_eq!(titles.len(), 4, "{titles:?}");
     assert_eq!(
-        rows(
-            &mut notebook,
-            &format!("({water} :todo/made-under* ?task)")
-        )
-        .await?,
+        rows(&mut notebook, &format!("({water} :todo/made-under* ?task)")).await?,
         [format!("({water} :todo/made-under* {water_task})")]
     );
     // The cat's todo is made under the invocation its payload derives.
@@ -943,11 +926,7 @@ async fn it_toggles_one_grocery_item_of_two() -> Result<()> {
         .await?;
     notebook.submit("(:grocery/toggle! {:item item:1})").await?;
     assert_eq!(
-        rows(
-            &mut notebook,
-            "(?i :grocery/item {:name ?n :done ?d})"
-        )
-        .await?,
+        rows(&mut notebook, "(?i :grocery/item {:name ?n :done ?d})").await?,
         [
             r#"(item:1 :grocery/item {:done true :name "milk"})"#,
             r#"(item:2 :grocery/item {:done false :name "eggs"})"#,
@@ -955,11 +934,7 @@ async fn it_toggles_one_grocery_item_of_two() -> Result<()> {
     );
     notebook.submit("(:grocery/toggle! {:item item:1})").await?;
     assert_eq!(
-        rows(
-            &mut notebook,
-            "(?i :grocery/item {:name ?n :done ?d})"
-        )
-        .await?,
+        rows(&mut notebook, "(?i :grocery/item {:name ?n :done ?d})").await?,
         [
             r#"(item:1 :grocery/item {:done false :name "milk"})"#,
             r#"(item:2 :grocery/item {:done false :name "eggs"})"#,
@@ -1328,11 +1303,7 @@ async fn it_writes_a_commands_relation_into_memory_by_its_bare_name() -> Result<
         .await?;
     notebook.submit(r#"(assert (x:1 :mail/to "ada"))"#).await?;
     assert_eq!(
-        rows(
-            &mut notebook,
-            "(?i :mail/relay {:to ?t} :in :memory)"
-        )
-        .await?,
+        rows(&mut notebook, "(?i :mail/relay {:to ?t} :in :memory)").await?,
         [r#"(x:1 :mail/relay {:to "ada"})"#]
     );
     assert!(
@@ -1644,10 +1615,7 @@ async fn it_routes_an_assert_of_a_command_into_a_named_channel() -> Result<()> {
         .await?;
 
     let mut rows = Vec::new();
-    for read in [
-        "(?i :mail/relayed* ?t)",
-        "(?i :mail/defaulted* ?t)",
-    ] {
+    for read in ["(?i :mail/relayed* ?t)", "(?i :mail/defaulted* ?t)"] {
         let read = checked(&analyzer, read);
         let answers = dialog_notation::answer(&stack, &read, &notebook.operator).await;
         let mut found = Vec::new();
@@ -1773,10 +1741,7 @@ async fn it_asserts_several_heads_one_into_a_named_channel() -> Result<()> {
          :assert #{(?i :mail/relay {:to ?t} :in channel:outbox) (?i :mail/log* ?t)}})
 (induce {:when   #{(?i :mail/relay {:to ?t} :in channel:outbox)}
          :assert #{(?i :mail/relayed* ?t)}})",
-        &[
-            "(?i :mail/relayed* ?t)",
-            "(?i :mail/log* ?t)",
-        ],
+        &["(?i :mail/relayed* ?t)", "(?i :mail/log* ?t)"],
     )
     .await?;
     let [relayed, log] = rows.as_slice() else {

@@ -353,9 +353,15 @@ async fn it_compares_a_number_tied_to_a_field_as_written() -> Result<()> {
             answered(&mut notebook, &concept).await?;
             for (read, subjects) in [
                 ("(?p :c/k {:x 0.5})", &["x:1"][..]),
-                ("(query (deduce (my:row :my/row* [?p ?x])) (?p :c/k {:x ?x}) (?x = 0.5))", &["x:1"]),
+                (
+                    "(query (deduce (my:row :my/row* [?p ?x])) (?p :c/k {:x ?x}) (?x = 0.5))",
+                    &["x:1"],
+                ),
                 ("(?p :c/k {:x 0.1})", &["x:2"]),
-                ("(query (deduce (my:row :my/row* [?p ?x])) (?p :c/k {:x ?x}) (?x = 0.1))", &["x:2"]),
+                (
+                    "(query (deduce (my:row :my/row* [?p ?x])) (?p :c/k {:x ?x}) (?x = 0.1))",
+                    &["x:2"],
+                ),
                 (
                     "(query (deduce (my:row :my/row* [?p ?x])) (?p :c/k {:x (float ?x)}) (?x = 0.1))",
                     &["x:2"],

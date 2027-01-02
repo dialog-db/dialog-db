@@ -286,7 +286,9 @@ async fn it_meets_a_number_written_out_as_a_stored_one() -> Result<()> {
     ] {
         answered(&mut notebook, concept).await?;
         for read in [
-            format!("(query (deduce (my:row :my/row* [?p ?x])) (?p {name} {{:x (float ?x)}}) (?x = 0.1))"),
+            format!(
+                "(query (deduce (my:row :my/row* [?p ?x])) (?p {name} {{:x (float ?x)}}) (?x = 0.1))"
+            ),
             format!("(?p {name} {{:x 0.1}})"),
         ] {
             let document = format!("{concept} {read}");
@@ -734,11 +736,7 @@ async fn it_refuses_a_number_the_narrowed_type_does_not_hold() -> Result<()> {
         ),
         "{submitted:?}"
     );
-    assert!(
-        answered(&mut notebook, "(x:9 :a/i ?v)")
-            .await?
-            .is_empty()
-    );
+    assert!(answered(&mut notebook, "(x:9 :a/i ?v)").await?.is_empty());
     assert!(
         answered(&mut notebook, "(?p :dst/any ?v)")
             .await?

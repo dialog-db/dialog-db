@@ -52,10 +52,7 @@ const EMPTY: &[&str] = &[
 
 /// The selects that find what is stored, with their answers.
 const FOUND: &[(&str, &str)] = &[
-    (
-        "(?i :g/name ?n :in LAYER)",
-        r#"(item:3 :g/name "Bread")"#,
-    ),
+    ("(?i :g/name ?n :in LAYER)", r#"(item:3 :g/name "Bread")"#),
     ("(?i :g/up ?n)", r#"(item:3 :g/up "Bread")"#),
     (
         "(query (deduce (my:row :my/row* {:i ?i :n ?n})) (?i :g/name ?n :in LAYER) (unless (?i :g/name _ :in :channel)))",

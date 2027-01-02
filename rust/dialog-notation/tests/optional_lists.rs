@@ -872,7 +872,9 @@ async fn it_refuses_a_part_of_every_item_that_may_be_missing() -> Result<()> {
     );
     // What the error says to write.
     let read = |each: &str| {
-        format!("(query (deduce (my:row :my/row* [?l ?all])) (?l :list/all ?all) (?all collection-member {each}))")
+        format!(
+            "(query (deduce (my:row :my/row* [?l ?all])) (?l :list/all ?all) (?all collection-member {each}))"
+        )
     };
     assert_eq!(
         program.rows(&read("[?item (option ?note)]")).await?,
@@ -1031,10 +1033,7 @@ async fn it_writes_a_list_that_ends_before_what_is_missing() -> Result<()> {
     );
     // Without the mark only a list with both parts is found.
     assert_eq!(
-        notebook
-            .submit("(?i :item/any [?name ?note])")
-            .await?
-            .0,
+        notebook.submit("(?i :item/any [?name ?note])").await?.0,
         [r#"(i:1 :item/any ["Milk" "oat"])"#]
     );
     Ok(())

@@ -374,8 +374,7 @@ async fn it_reads_the_conditions_of_a_record_side_by_side() -> Result<()> {
             ("(?x :c/both* {:v ?v :w ?w})", 2, 1),
             ("(big:0 :c/many* ?n)", 1, 2),
         ] {
-            let [both, again] =
-                cost_of(&site, 1, &format!("{select}"), rows, ahead).await?;
+            let [both, again] = cost_of(&site, 1, &format!("{select}"), rows, ahead).await?;
             assert!(
                 both.trips <= alone.trips.max(other.trips) + more,
                 "{select}: {both:?}, alone {alone:?} and {other:?}"

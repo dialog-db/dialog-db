@@ -832,11 +832,7 @@ async fn it_maintains_a_row_whose_chips_are_collected() -> Result<()> {
            (assert (task:2 :task/title "Call mum"))"#,
     )
     .await?;
-    let mut rows = Page::new(
-        &notebook,
-        &[TASKS, TAGGED],
-        "(?t :task/row {:html ?row})",
-    )?;
+    let mut rows = Page::new(&notebook, &[TASKS, TAGGED], "(?t :task/row {:html ?row})")?;
     rows.step(&notebook).await?;
     assert_eq!(
         rows.html(),
@@ -888,11 +884,7 @@ async fn it_drives_a_view_with_a_collected_part_as_the_layers_do() -> Result<()>
            (assert (task:1 :task/tag* "errand"))"#,
     )
     .await?;
-    let mut page = Page::new(
-        &notebook,
-        &[TASKS, TAGGED],
-        "(?t :task/row {:html ?row})",
-    )?;
+    let mut page = Page::new(&notebook, &[TASKS, TAGGED], "(?t :task/row {:html ?row})")?;
     assert_eq!(
         page.step(&notebook).await?.edits,
         ["insert task:1", "insert task:1/errand"]
@@ -1102,18 +1094,14 @@ async fn it_counts_in_a_concepts_field() -> Result<()> {
         &format!("{OPEN}\n(assert (list:home :list/name \"Home\"))"),
     )
     .await?;
-    let (answers, _) = notebook
-        .submit("(list:home :list/open {:n ?n})")
-        .await?;
+    let (answers, _) = notebook.submit("(list:home :list/open {:n ?n})").await?;
     assert_eq!(answers, ["(list:home :list/open {:n 0})"]);
     write(
         &mut notebook,
         r#"(assert (todo:1 :todo/list list:home :todo/title "Buy milk" :todo/state :open))"#,
     )
     .await?;
-    let (answers, _) = notebook
-        .submit("(list:home :list/open {:n ?n})")
-        .await?;
+    let (answers, _) = notebook.submit("(list:home :list/open {:n ?n})").await?;
     assert_eq!(answers, ["(list:home :list/open {:n 1})"]);
     Ok(())
 }
@@ -1476,10 +1464,7 @@ async fn it_renders_a_view_asked_once() -> Result<()> {
             r#"(list:home :list/card {:html [:article [:h2 "Home"] [:ul [:li {:class :open :id todo:1} "Buy milk"]]]})"#
         ]
     );
-    let subscription = subscription_of(
-        &[CONCEPTS, CARD],
-        "(list:home :list/card {:html ?card})",
-    )?;
+    let subscription = subscription_of(&[CONCEPTS, CARD], "(list:home :list/card {:html ?card})")?;
     let (places, frame) = Live::new(notebook.branch.clone())
         .once(&subscription, &dialog_html::policies(), &notebook.operator)
         .await?;
@@ -1841,10 +1826,7 @@ async fn it_renders_the_same_for_both_orders_of_the_author_rows() -> Result<()> 
         "<li>Buy milk<span>Ann</span><span>Bo</span></li>"
     );
     // The rows of a frame, in either order, render alike.
-    let subscription = subscription_of(
-        &[AUTHORS, AUTHORED],
-        "(?t :todo/byline {:html ?line})",
-    )?;
+    let subscription = subscription_of(&[AUTHORS, AUTHORED], "(?t :todo/byline {:html ?line})")?;
     let (places, frame) = Live::new(forward.branch.clone())
         .once(&subscription, &dialog_html::policies(), &forward.operator)
         .await?;
@@ -6716,10 +6698,7 @@ async fn brought_back(seeds: std::ops::Range<u64>) -> Result<()> {
             let claim = format!("(concept :s/v{nth} :the xyz.s/v{nth} :as {{:html any}})");
             let view = format!("{claim} (view/html (?p :s/v{nth} ?view) {body})");
             write(&mut notebook, &view).await?;
-            let select = format!(
-                "{} {claim} (?p :s/v{nth} {{:html ?view}})",
-                model::DOC
-            );
+            let select = format!("{} {claim} (?p :s/v{nth} {{:html ?view}})", model::DOC);
             let reader = analyzer()?;
             let (branch, operator) = (&notebook.branch, &notebook.operator);
             let checked = dialog_notation::check(&reader, branch, &select, operator).await?;
@@ -6911,11 +6890,7 @@ async fn it_asks_of_a_hidden_thing_what_another_list_shows_of_it() -> Result<()>
         (?p :s/title _) (?a :s/inside ?p) (unless (?a :s/name _)) (?a :s/by ?by)
         (?view = [:main [:ul ... (distinct [:li {:of ?by}])] [:ol ... (distinct [:li {:of ?a}])]]))"#;
     let documents = [model::DOC, view];
-    let mut page = Page::new(
-        &notebook,
-        &documents,
-        "(page:1 :s/view {:html ?view})",
-    )?;
+    let mut page = Page::new(&notebook, &documents, "(page:1 :s/view {:html ?view})")?;
     page.step(&notebook).await?;
     assert_eq!(page.html(), "<main><ul></ul><ol></ol></main>");
     write(&mut notebook, r#"(retract (e:1 :s/name "a"))"#).await?;
@@ -6941,11 +6916,7 @@ async fn it_stands_the_entries_at_one_key_by_what_they_hold() -> Result<()> {
         (?p :s/title _) (?p :s/has* ?a) (?a :s/by ?by) (?a :s/log {?k ?w})
         (?view = [:main ... (distinct [:ul {:of ?by} ... {?k [:li {:of ?w}]}])]))"#;
     let documents = [model::DOC, view];
-    let mut page = Page::new(
-        &notebook,
-        &documents,
-        "(page:1 :s/view {:html ?view})",
-    )?;
+    let mut page = Page::new(&notebook, &documents, "(page:1 :s/view {:html ?view})")?;
     page.step(&notebook).await?;
     let rows: String = ["e:4", "e:5", "e:4", "e:4"]
         .iter()

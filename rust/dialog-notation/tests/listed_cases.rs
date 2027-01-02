@@ -119,10 +119,7 @@ async fn it_finds_the_claim_beside_the_rules_stored_over_it() -> Result<()> {
     .await?;
 
     for notebook in [&mut here, &mut peer] {
-        let said = notebook
-            .submit("(?c :meta/description ?said)")
-            .await?
-            .0;
+        let said = notebook.submit("(?c :meta/description ?said)").await?.0;
         for description in ["How it stands.", "What was seen."] {
             let found = said.iter().filter(|row| row.contains(description));
             assert_eq!(found.count(), 1, "{description} {said:?}");

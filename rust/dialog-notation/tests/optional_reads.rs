@@ -111,7 +111,9 @@ async fn it_matches_reads_of_no_common_type_where_all_are_missing_in_any_order()
             notebook.submit(&claims()).await?;
             notebook.submit(&facts).await?;
             let selected = notebook
-                .submit(&format!("(query (deduce (my:row :my/row* [?p])) (?p :w/a 1) {body})"))
+                .submit(&format!(
+                    "(query (deduce (my:row :my/row* [?p])) (?p :w/a 1) {body})"
+                ))
                 .await?;
             notebook
                 .submit(&format!(

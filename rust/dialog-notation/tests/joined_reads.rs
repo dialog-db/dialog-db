@@ -118,7 +118,9 @@ fn it_accepts_one_value_read_as_two_number_types() -> Result<()> {
 /// go by what the subjects are called (#1585).
 #[dialog_common::test]
 fn it_names_the_read_a_third_read_contradicts() -> Result<()> {
-    let refused = refusals("(query (deduce (my:row :my/row* {:p ?p :x ?x})) (?p :a/n8 ?x) (?q :a/n ?x) (?r :a/t ?x))")?;
+    let refused = refusals(
+        "(query (deduce (my:row :my/row* {:p ?p :x ?x})) (?p :a/n8 ?x) (?q :a/n ?x) (?r :a/t ?x))",
+    )?;
     assert!(
         matches!(
             refused.as_slice(),
@@ -159,7 +161,9 @@ fn it_refuses_one_value_read_as_two_types_no_value_is_at_the_check() -> Result<(
 /// is checked, so there each relation is named as its own premise.)
 #[dialog_common::test]
 fn it_names_two_reads_of_one_fact_as_its_own() -> Result<()> {
-    let refused = refusals("(query (deduce (my:row :my/row* {:p ?p :x ?x})) (?p :a/n ?x :a/t ?x) (?q :a/b ?b))")?;
+    let refused = refusals(
+        "(query (deduce (my:row :my/row* {:p ?p :x ?x})) (?p :a/n ?x :a/t ?x) (?q :a/b ?b))",
+    )?;
     assert!(
         matches!(
             refused.as_slice(),
@@ -192,7 +196,10 @@ async fn it_answers_reads_some_value_is_of_both() -> Result<()> {
             "(query (deduce (my:row :my/row* {:p ?p :k ?k :c ?c})) (?p :a/opt {:k ?k :c (option ?c)}) (?q :a/n ?c))",
             "z:1",
         ),
-        ("(query (deduce (my:row :my/row* {:p ?p :x ?x})) (?p :a/k ?x) (?q :a/e ?x))", "z:3"),
+        (
+            "(query (deduce (my:row :my/row* {:p ?p :x ?x})) (?p :a/k ?x) (?q :a/e ?x))",
+            "z:3",
+        ),
         (
             "(query (deduce (my:row :my/row* {:p ?p :x ?x})) (?p :a/any (natural ?x)) (?q :a/n8 ?x))",
             "z:6",
@@ -263,7 +270,9 @@ async fn it_answers_or_refuses_at_the_check_every_pair_read_through_one_value() 
             let disjoint = !both_numbers && !reads_a.iter().any(|kind| reads_b.contains(kind));
             for document in [
                 format!("(query (deduce (my:row :my/row* [?p ?x])) (?p {a} ?x) (?q {b} ?x))"),
-                format!("(query (deduce (my:row :my/row* [?p ?x])) (?p {a} ?x) (?q {b} ?y) (?x = ?y))"),
+                format!(
+                    "(query (deduce (my:row :my/row* [?p ?x])) (?p {a} ?x) (?q {b} ?y) (?x = ?y))"
+                ),
             ] {
                 let refused = refusals(&document)?;
                 let fits = match (disjoint, refused.as_slice()) {

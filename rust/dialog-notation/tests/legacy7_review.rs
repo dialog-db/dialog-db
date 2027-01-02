@@ -217,23 +217,33 @@ async fn it_answers_each_float_operation_exactly_in_any_order() -> Result<()> {
             let formula = format!("({{:of ?x {cell} {c}}} {name} ?r)");
             for (read, expected) in [
                 (
-                    format!("(query (deduce (my:row :my/row* [?p ?x])) (?p :a/f2 ?x) (?p :r/f2 ?r) {formula})"),
+                    format!(
+                        "(query (deduce (my:row :my/row* [?p ?x])) (?p :a/f2 ?x) (?p :r/f2 ?r) {formula})"
+                    ),
                     ["x:1"],
                 ),
                 (
-                    format!("(query (deduce (my:row :my/row* [?p ?r])) (?p :r/f2 ?r) {formula} (?p :a/f2 ?x))"),
+                    format!(
+                        "(query (deduce (my:row :my/row* [?p ?r])) (?p :r/f2 ?r) {formula} (?p :a/f2 ?x))"
+                    ),
                     ["x:1"],
                 ),
                 (
-                    format!("(query (deduce (my:row :my/row* [?p ?x])) (?p :a/f2 ?x) {formula} (?p :r/f2 ?r))"),
+                    format!(
+                        "(query (deduce (my:row :my/row* [?p ?x])) (?p :a/f2 ?x) {formula} (?p :r/f2 ?r))"
+                    ),
                     ["x:1"],
                 ),
                 (
-                    format!("(query (deduce (my:row :my/row* [?p ?x])) (?p :a/f2 ?x) (?p :r/f2 ?r) (unless {formula}))"),
+                    format!(
+                        "(query (deduce (my:row :my/row* [?p ?x])) (?p :a/f2 ?x) (?p :r/f2 ?r) (unless {formula}))"
+                    ),
                     ["x:2"],
                 ),
                 (
-                    format!("(query (deduce (my:row :my/row* [?p ?r])) (?p :r/f2 ?r) (unless {formula}) (?p :a/f2 ?x))"),
+                    format!(
+                        "(query (deduce (my:row :my/row* [?p ?r])) (?p :r/f2 ?r) (unless {formula}) (?p :a/f2 ?x))"
+                    ),
                     ["x:2"],
                 ),
             ] {
@@ -275,11 +285,15 @@ async fn it_combines_two_float_reads_exactly() -> Result<()> {
         let formula = format!("({{:of ?x {cell} ?y}} {name} ?r)");
         for (read, expected) in [
             (
-                format!("(query (deduce (my:row :my/row* [?p ?x])) (?p :a/f2 ?x) (?p :b/f2 ?y) (?p :r/f2 ?r) {formula})"),
+                format!(
+                    "(query (deduce (my:row :my/row* [?p ?x])) (?p :a/f2 ?x) (?p :b/f2 ?y) (?p :r/f2 ?r) {formula})"
+                ),
                 ["x:1"],
             ),
             (
-                format!("(query (deduce (my:row :my/row* [?p ?r])) (?p :r/f2 ?r) {formula} (?p :b/f2 ?y) (?p :a/f2 ?x))"),
+                format!(
+                    "(query (deduce (my:row :my/row* [?p ?r])) (?p :r/f2 ?r) {formula} (?p :b/f2 ?y) (?p :a/f2 ?x))"
+                ),
                 ["x:1"],
             ),
             (

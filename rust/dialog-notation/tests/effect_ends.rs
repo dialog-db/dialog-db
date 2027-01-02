@@ -143,21 +143,9 @@ where
     let beside = r#"(rule (?i :g/title ?t) (unless (?i :g/note _)) (assert (?i :g/note ?t)))"#;
     let mut desk = replica(&operator, &repository, &format!("{ALWAYS}\n{beside}")).await?;
     desk.submit(r#"(assert (i:milk :g/title "Milk"))"#).await?;
-    assert_eq!(
-        rows(&mut desk, "(i:milk :g/title ?t)")
-            .await?
-            .len(),
-        1
-    );
-    assert_eq!(
-        rows(&mut desk, "(i:milk :g/note ?t)").await?.len(),
-        1
-    );
-    assert!(
-        rows(&mut desk, "(i:milk :g/aisle ?a)")
-            .await?
-            .is_empty()
-    );
+    assert_eq!(rows(&mut desk, "(i:milk :g/title ?t)").await?.len(), 1);
+    assert_eq!(rows(&mut desk, "(i:milk :g/note ?t)").await?.len(), 1);
+    assert!(rows(&mut desk, "(i:milk :g/aisle ?a)").await?.is_empty());
     let why = aside(&mut desk).await?;
     let [why] = why.as_slice() else {
         anyhow::bail!("one is set aside: {why:?}");
@@ -280,10 +268,7 @@ where
         r#"{copies} (assert (m:a :g/inbox "hi")) (assert (m:a :g/title "a"))"#
     ))
     .await?;
-    assert_eq!(
-        rows(&mut desk, "(x:1 :g/note ?text)").await?.len(),
-        1
-    );
+    assert_eq!(rows(&mut desk, "(x:1 :g/note ?text)").await?.len(), 1);
     assert!(aside(&mut desk).await?.is_empty());
     Ok(())
 }
@@ -319,10 +304,7 @@ where
         let mut desk = replica(&operator, &repository, "").await?;
         desk.submit(r#"(assert (m:a :g/inbox "a"))"#).await?;
         desk.submit(rules).await?;
-        assert_eq!(
-            rows(&mut desk, "(m:a :g/queue ?t)").await?.len(),
-            1
-        );
+        assert_eq!(rows(&mut desk, "(m:a :g/queue ?t)").await?.len(), 1);
     }
 
     // A move without the retraction: the example of the message queue.
@@ -411,18 +393,9 @@ where
     let mut desk = replica(&operator, &repository, elsewhere).await?;
     desk.submit(r#"(assert (m:1 :g/inbox "Milk")) (assert (i:milk :g/title "Milk"))"#)
         .await?;
-    assert!(
-        rows(&mut desk, "(i:milk :g/bought ?b)")
-            .await?
-            .is_empty()
-    );
+    assert!(rows(&mut desk, "(i:milk :g/bought ?b)").await?.is_empty());
     desk.submit(r#"(retract (m:1 :g/inbox "Milk"))"#).await?;
-    assert_eq!(
-        rows(&mut desk, "(i:milk :g/bought ?b)")
-            .await?
-            .len(),
-        1
-    );
+    assert_eq!(rows(&mut desk, "(i:milk :g/bought ?b)").await?.len(), 1);
     Ok(())
 }
 
@@ -526,18 +499,11 @@ where
     let facts = r#"(assert (i:milk :g/title "Milk")) (assert (i:milk :g/shelf "3"))"#;
     let mut desk = replica(&operator, &repository, &format!("{rule} {ends}")).await?;
     desk.submit(facts).await?;
-    assert_eq!(
-        rows(&mut desk, "(i:milk :g/note ?t)").await?.len(),
-        1
-    );
+    assert_eq!(rows(&mut desk, "(i:milk :g/note ?t)").await?.len(), 1);
     assert!(aside(&mut desk).await?.is_empty());
     let mut desk = replica(&operator, &repository, &format!("{rule} {holds}")).await?;
     desk.submit(facts).await?;
-    assert!(
-        rows(&mut desk, "(i:milk :g/note ?t)")
-            .await?
-            .is_empty()
-    );
+    assert!(rows(&mut desk, "(i:milk :g/note ?t)").await?.is_empty());
     assert_eq!(aside(&mut desk).await?.len(), 1);
     Ok(())
 }
@@ -577,12 +543,7 @@ where
         .submit(r#"(assert (i:milk :g/title "Milk"))"#)
         .await?;
     pull(&mut ours, &theirs).await?;
-    assert_eq!(
-        rows(&mut ours, "(i:milk :g/title ?t)")
-            .await?
-            .len(),
-        1
-    );
+    assert_eq!(rows(&mut ours, "(i:milk :g/title ?t)").await?.len(), 1);
     assert!(rows(&mut ours, AISLE).await?.is_empty());
     ours.submit(r#"(assert (i:milk :g/note "works"))"#).await?;
     Ok(())

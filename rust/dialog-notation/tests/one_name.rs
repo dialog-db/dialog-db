@@ -180,9 +180,7 @@ async fn it_writes_each_claim_of_a_name() -> Result<()> {
     ] {
         notebook.submit(&format!("(assert {fact})")).await?;
     }
-    let read = notebook
-        .submit("(i:5 :pair/card {:title ?t})")
-        .await?;
+    let read = notebook.submit("(i:5 :pair/card {:title ?t})").await?;
     assert_eq!(read.0, [r#"(i:5 :pair/card {:title "written"})"#]);
     let refused = notebook
         .submit(r#"(assert (i:5 :pair/card {:other "x"}))"#)

@@ -232,10 +232,7 @@ fn it_compiles_the_primitive_row_view_to_the_shape_of_the_written_one() -> Resul
 /// The row of `item`, as `(select …)` reports it: the fold of the
 /// view's subscription.
 async fn row(notebook: &mut Notebook, item: &str) -> Result<String> {
-    let found = notebook
-        .submit("(?i :grocery/row {:html ?h})")
-        .await?
-        .0;
+    let found = notebook.submit("(?i :grocery/row {:html ?h})").await?.0;
     found
         .into_iter()
         .find(|row| row.starts_with(&format!("({item} ")))
@@ -658,10 +655,7 @@ async fn it_expands_and_resolves_a_view_with_an_optional_element() -> Result<()>
         )
         .await?;
     assert_eq!(
-        notebook
-            .submit("(?i :grocery/card {:html ?h})")
-            .await?
-            .0,
+        notebook.submit("(?i :grocery/card {:html ?h})").await?.0,
         [
             r#"(item:1 :grocery/card {:html [:li "milk" [:small "oat"]]})"#,
             r#"(item:2 :grocery/card {:html [:li "eggs"]})"#
@@ -718,9 +712,7 @@ async fn it_sends_a_handler_field_an_optional_read_leaves_empty_only_where_its_c
         ),
         "{installed:?}"
     );
-    let card = notebook
-        .submit("(?i :grocery/card {:html ?h})")
-        .await;
+    let card = notebook.submit("(?i :grocery/card {:html ?h})").await;
     assert!(
         matches!(
             card.as_ref().map_err(|e| e.downcast_ref::<Error>()),
@@ -1140,9 +1132,7 @@ async fn it_refuses_the_markup_of_another_view_in_an_attribute() -> Result<()> {
     ];
     for (read, value, shown) in taken {
         notebook.submit(&page(read, value)).await?;
-        let (rows, _) = notebook
-            .submit("(a:1 :card/page {:html ?h})")
-            .await?;
+        let (rows, _) = notebook.submit("(a:1 :card/page {:html ?h})").await?;
         let said = rows.concat();
         anyhow::ensure!(
             rows.len() == 1 && shown.iter().all(|part| said.contains(part)),
@@ -1172,9 +1162,7 @@ async fn it_filters_by_a_view_read_under_unless() -> Result<()> {
     for document in documents {
         notebook.submit(document).await?;
     }
-    let (rows, _) = notebook
-        .submit("(?page :page/bare {:html ?html})")
-        .await?;
+    let (rows, _) = notebook.submit("(?page :page/bare {:html ?html})").await?;
     assert_eq!(rows.len(), 1, "{rows:?}");
     assert!(rows[0].contains("Eggs"), "{rows:?}");
     Ok(())

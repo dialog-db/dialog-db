@@ -121,16 +121,12 @@ async fn a_literal_kept_in_a_float_field_is_its_nearest_float_however_read() -> 
     notebook
         .submit("(assert (x:1 :dst/f2 9007199254740993)) (assert (x:2 :dst/f2 0.1))")
         .await?;
-    let (rows, _) = notebook
-        .submit("(?p :dst/f2 9007199254740992)")
-        .await?;
+    let (rows, _) = notebook.submit("(?p :dst/f2 9007199254740992)").await?;
     assert!(
         rows.iter().any(|row| row.starts_with("(x:1 ")),
         "x:1 reads 9007199254740992.0 as ?v, and a read of 9007199254740992 misses it: {rows:?}"
     );
-    let (rows, _) = notebook
-        .submit("(?p :dst/f2 9007199254740993)")
-        .await?;
+    let (rows, _) = notebook.submit("(?p :dst/f2 9007199254740993)").await?;
     assert!(
         !rows
             .iter()
@@ -154,7 +150,8 @@ async fn a_literal_kept_in_a_float_field_is_its_nearest_float_however_read() -> 
 /// answers what `(?h = 1) (?h = 1)` answers.
 #[dialog_common::test]
 async fn one_variable_tied_to_one_number_written_two_ways_is_one_value() -> Result<()> {
-    let read = "(query (deduce (my:row :my/row* {:p ?p :t ?t})) (?p :app/title ?t) (?h = 1) (?h = 1.0))";
+    let read =
+        "(query (deduce (my:row :my/row* {:p ?p :t ?t})) (?p :app/title ?t) (?h = 1) (?h = 1.0))";
     let refused = refusals(read);
     assert!(refused.is_empty(), "{refused:?}");
     let mut notebook = Notebook::open_with(dialog_html::policies()).await?;
@@ -162,7 +159,9 @@ async fn one_variable_tied_to_one_number_written_two_ways_is_one_value() -> Resu
     notebook.submit("(assert (e:1 :app/title \"t\"))").await?;
     let (rows, _) = notebook.submit(read).await?;
     let (same, _) = notebook
-        .submit("(query (deduce (my:row :my/row* {:p ?p :t ?t})) (?p :app/title ?t) (?h = 1) (?h = 1))")
+        .submit(
+            "(query (deduce (my:row :my/row* {:p ?p :t ?t})) (?p :app/title ?t) (?h = 1) (?h = 1))",
+        )
         .await?;
     assert_eq!(rows, same);
     assert_eq!(rows.len(), 1, "{rows:?}");

@@ -598,10 +598,7 @@ async fn it_draws_a_channel_item_and_opens_the_channel_through_its_handler() -> 
     assert_eq!(texts, ["ada", "hello"]);
 
     let mut list = notebook
-        .page(
-            "(page:1 :chat/channels {:html ?h})",
-            WireHost::new(),
-        )
+        .page("(page:1 :chat/channels {:html ?h})", WireHost::new())
         .await?;
     notebook.frame(&mut list).await?;
     let ops = list.html.host_mut().take();
@@ -797,13 +794,10 @@ async fn it_keeps_a_member_named_as_a_type_word_in_every_place() -> Result<()> {
             .submit(&format!(r#"(:doc/say! {{:{word} "hi"}})"#))
             .await?;
         assert!(said.is_empty(), "{word}: {said:?}");
-        let [meta] = rows(
-            &mut notebook,
-            &format!("(?d :doc/meta {{:{word} ?t}})"),
-        )
-        .await?
-        .try_into()
-        .map_err(|found| anyhow!("{word}: one record: {found:?}"))?;
+        let [meta] = rows(&mut notebook, &format!("(?d :doc/meta {{:{word} ?t}})"))
+            .await?
+            .try_into()
+            .map_err(|found| anyhow!("{word}: one record: {found:?}"))?;
         assert!(meta.contains(&format!(r#":{word} "hi""#)), "{word}: {meta}");
         for read in [
             format!("(?d :doc/card {{:{word} ?t}})"),
@@ -847,11 +841,7 @@ async fn it_keeps_a_member_named_as_a_type_word_in_every_place() -> Result<()> {
         let (_, said) = notebook.submit(&send).await?;
         assert!(said.is_empty(), "{word}: {said:?}");
         assert_eq!(
-            rows(
-                &mut notebook,
-                &format!("(?d :doc/meta {{:{word} ?t}})")
-            )
-            .await?,
+            rows(&mut notebook, &format!("(?d :doc/meta {{:{word} ?t}})")).await?,
             [meta],
             "{word}: the same send names the same record"
         );
@@ -880,12 +870,7 @@ async fn it_reads_a_concept_whose_member_a_comparison_bounds() -> Result<()> {
             post("hello", "1", "person:ada", "b")
         ))
         .await?;
-    assert_eq!(
-        rows(&mut notebook, "(?c :chat/entry* ?e)")
-            .await?
-            .len(),
-        2
-    );
+    assert_eq!(rows(&mut notebook, "(?c :chat/entry* ?e)").await?.len(), 2);
     assert_eq!(
         rows(&mut notebook, "(?c :chat/after* ?e)").await?,
         [r#"(channel:general :chat/after* {:key "b" :text "hello"})"#]
@@ -969,13 +954,7 @@ async fn it_checks_each_comparison_of_what_a_concept_it_reads_binds() -> Result<
             .await?;
         assert!(said.is_empty(), "{premises}: {said:?}");
         assert_eq!(
-            keys(
-                rows(
-                    &mut notebook,
-                    &format!("(?s :chat/bounded-{at}* ?r)")
-                )
-                .await?
-            ),
+            keys(rows(&mut notebook, &format!("(?s :chat/bounded-{at}* ?r)")).await?),
             expected,
             "{premises}"
         );
@@ -1057,13 +1036,7 @@ async fn it_checks_an_inequality_of_what_a_concept_it_reads_binds() -> Result<()
             .await?;
         assert!(said.is_empty(), "{premises}: {said:?}");
         assert_eq!(
-            keys(
-                rows(
-                    &mut notebook,
-                    &format!("(?s :chat/unequal-{at}* ?r)")
-                )
-                .await?
-            ),
+            keys(rows(&mut notebook, &format!("(?s :chat/unequal-{at}* ?r)")).await?),
             expected,
             "{premises}"
         );

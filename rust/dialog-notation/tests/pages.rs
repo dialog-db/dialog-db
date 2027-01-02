@@ -201,11 +201,7 @@ async fn it_answers_a_concept_asked_by_fewer_members_than_its_record_holds() -> 
         ]
     );
     assert_eq!(
-        rows(
-            &mut notebook,
-            "(?l :list/entry* {:todo ?t :title ?x})"
-        )
-        .await?,
+        rows(&mut notebook, "(?l :list/entry* {:todo ?t :title ?x})").await?,
         [
             format!(r#"(list:home :list/entry* {{:position "a" :title "Buy milk" :todo {MILK}}})"#),
             format!(
@@ -450,11 +446,7 @@ async fn it_asks_the_todo_page_as_written_and_completes_its_todo() -> Result<()>
             todo_page("page", PLUMBER, "Call the plumber", "todo"),
         ]
     );
-    click(
-        &mut notebook,
-        &format!("({MILK} :todo/page {{:html ?v}})"),
-    )
-    .await?;
+    click(&mut notebook, &format!("({MILK} :todo/page {{:html ?v}})")).await?;
     assert_eq!(
         rows(&mut notebook, "(?t :todo/page {:html ?v})").await?,
         [
@@ -502,11 +494,7 @@ async fn it_leaves_out_an_element_whose_optional_variable_has_no_value() -> Resu
         ))
         .await?;
     assert_eq!(
-        rows(
-            &mut notebook,
-            "(?s :site/card-due-page {:html ?v})"
-        )
-        .await?,
+        rows(&mut notebook, "(?s :site/card-due-page {:html ?v})").await?,
         [
             r#"(site:1 :site/card-due-page {:html [:article [:h1 "Buy milk"] [:p "Due " "monday"]]})"#,
             r#"(site:2 :site/card-due-page {:html [:article [:h1 "Call the plumber"]]})"#,

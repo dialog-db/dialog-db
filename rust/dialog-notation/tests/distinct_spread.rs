@@ -45,9 +45,7 @@ fn steps(view: &str) -> Result<Vec<Step>, Error> {
     let analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
     let checked = check(
         &analyzer,
-        &format!(
-            "{CLAIMED} (view/html (?p :t/view ?v) {view}) (t:1 :t/view {{:html ?h}})"
-        ),
+        &format!("{CLAIMED} (view/html (?p :t/view ?v) {view}) (t:1 :t/view {{:html ?h}})"),
     );
     match checked.refusals().find_map(|found| found.refusal.clone()) {
         Some(refused) => Err(refused),

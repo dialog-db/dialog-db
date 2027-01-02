@@ -105,10 +105,7 @@ async fn it_lifts_a_body_equality_with_a_constant_into_the_head() -> Result<()> 
                 "(?x :thing/label {:is ?n :display :tui})",
                 vec!["(thing:a :thing/label {:display :tui :is 3})"],
             ),
-            (
-                "(?x :thing/label {:is ?n :display :gui})",
-                Vec::new(),
-            ),
+            ("(?x :thing/label {:is ?n :display :gui})", Vec::new()),
         ] {
             assert_eq!(answered(spelling, ask).await?, answer, "{spelling}: {ask}");
         }

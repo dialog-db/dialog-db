@@ -251,12 +251,7 @@ async fn it_answers_whole_a_recursion_through_layers_that_ends() -> Result<()> {
         // In the layer an entity names.
         (placed, edges, "(?a :t/path* ?z :in :session)", 5),
         (placed, edges, "(?a :t/path* ?z :in ?l)", 5),
-        (
-            bounded,
-            starts,
-            "(?a :t/count* ?n :in :memory)",
-            301,
-        ),
+        (bounded, starts, "(?a :t/count* ?n :in :memory)", 301),
         (bounded, starts, "(?a :t/count* ?n :in ?l)", 402),
         (bounded, starts, "(?a :t/count* ?n :in _)", 301),
     ] {

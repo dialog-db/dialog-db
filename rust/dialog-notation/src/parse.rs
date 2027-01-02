@@ -103,9 +103,7 @@ mod tests {
     #[dialog_common::test]
     fn it_prints_a_text_that_spans_lines_as_it_was_written() -> Result<(), Error> {
         back("(assert (xyz.el el:1 source: \"one\n  \\\"two\\\" \\\\ three\n\"\n  name: \"x\"))")?;
-        back(
-            "(assert (xyz.el {:of el:1 :source \"one\ntwo\"})) ; after\n(xyz.el ?e source: ?s)",
-        )
+        back("(assert (xyz.el {:of el:1 :source \"one\ntwo\"})) ; after\n(xyz.el ?e source: ?s)")
     }
 
     #[dialog_common::test]
@@ -199,7 +197,9 @@ mod tests {
         back("{:pinned}")?;
         // `...` is a part like any other, wherever it stands, and a
         // quote is printed as it was written.
-        back("(rule (syntax (all ?first   ... ?more))\n  (expand (query (deduce (my:row :my/row* ?head)) ...)))")?;
+        back(
+            "(rule (syntax (all ?first   ... ?more))\n  (expand (query (deduce (my:row :my/row* ?head)) ...)))",
+        )?;
         back("(assert (xyz.note {:of note:1 :tags '(1 2   (3 4))}))")?;
         back("(assert (xyz.note {:of note:1 :tags (quote (1 2))}))")?;
         back("{:author ?who\n ; and whatever else\n ... ?others }")?;

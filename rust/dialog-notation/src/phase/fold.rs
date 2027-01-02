@@ -27,7 +27,6 @@
 mod named;
 
 use named::said as said_as;
-pub(super) use named::{Named, one_of_all, shows_in};
 #[cfg(feature = "repository")]
 pub(crate) use named::{as_authored, as_lowered, as_stored, misspelled};
 pub(crate) use named::{binds, names_a_gather, told_of};
@@ -46,39 +45,14 @@ use super::{Refusal, applied_layer, fact_parts, wrapped};
 /// other family of the notation's names.
 pub const FOLDED: &str = dialog_query::notation::FOLDED;
 
-/// The prefix of the domain of a relation a select's head gathers into: a
-/// family laid over its query, so a fact stored under it, a peer's, is
-/// never one of its rows.
-const HEAD_FOLDED: &str = dialog_query::notation::HEAD_FOLDED;
-
-/// The prefix of the domain of what a query concludes: laid over it alike. A
-/// rule that concludes it counts as a saved one does, for each thing that its
-/// premises find, so the family is another than [`HEAD_FOLDED`].
+/// The prefix of the domain of what a query concludes: a family laid over its
+/// query, so a fact stored under it, a peer's, is never one of its rows.
 const QUERIED: &str = dialog_query::notation::QUERIED;
 
 /// Whether `relation` is one a fold derives: of the family no document
 /// writes, `dialog.n.f.<hash>/count`.
 pub(crate) fn is_folded(relation: &str) -> bool {
     dialog_query::notation::fold::is_fold(relation)
-}
-
-/// Whether `relation` is one a select's head folds, of the family laid over
-/// its query alone ([`HEAD_FOLDED`]).
-pub(super) fn is_head_folded(relation: &str) -> bool {
-    relation
-        .strip_prefix(HEAD_FOLDED)
-        .is_some_and(|rest| rest.starts_with('.') && rest.contains('/'))
-}
-
-/// The domain what the head of the select at `at` of its document gathers is
-/// read under, until it is named by what it gathers ([`named`]).
-pub(crate) fn laid_domain(at: usize) -> Result<String, Error> {
-    let framed = data::tuple([
-        data::text("select"),
-        data::text("at"),
-        data::text(at.to_string()),
-    ])?;
-    Ok(hashed_in(HEAD_FOLDED, &framed))
 }
 
 /// The domain what the query at `at` of its document concludes is read under,
@@ -109,29 +83,26 @@ pub(crate) struct Lifted {
     pub answers: Vec<(String, String, String)>,
 }
 
-/// Give what a select's head gathers its name, by what it gathers. `domain` is
-/// its domain by the select's place ([`laid_domain`]), `claims` its claims,
-/// `laid` its rules, resolved, and `select` the select, lowered: each is
+/// Give what a query concludes its name, by what concludes it. `domain` is its
+/// domain by the query's place ([`queried_domain`]), `claims` its claims,
+/// `laid` its rules, resolved, and `asked` the read of them, lowered: each is
 /// renamed, and the claims are given back.
 ///
 /// The name is a hash of the claims and of the definition of each rule, with
 /// the domain held out. The definition tells apart whatever answers
-/// differently, `1` and `1.0` among them (#1145): two selects that answer
-/// differently gather into two relations. A list is its shape too, which one
+/// differently, `1` and `1.0` among them (#1145): two queries that answer
+/// differently conclude two relations. A list is its shape too, which one
 /// relation has one of, so its rule is told by how it is written as well. A
-/// rule that does not compile is told by how it is written too: the select is
+/// rule that does not compile is told by how it is written too: the query is
 /// refused where it is compiled, and shares its name with no other.
 pub(crate) fn named(
     domain: &str,
     claims: Vec<Syntax>,
     laid: &mut [Syntax],
-    select: Option<&mut Syntax>,
+    asked: Option<&mut Syntax>,
 ) -> Result<Vec<Syntax>, Error> {
-    // One of the family, as each such domain is ([`is_head_folded`]), since a
-    // rule is compiled by what it concludes.
-    let queried = (domain.strip_prefix(QUERIED)).is_some_and(|rest| rest.starts_with('.'));
-    let family = if queried { QUERIED } else { HEAD_FOLDED };
-    let held = format!("{family}.held");
+    // One of the family, since a rule is compiled by what it concludes.
+    let held = format!("{QUERIED}.held");
     let held_out = |tree: &Syntax| redomained(tree.clone(), domain, &held);
     // A claim reads its relation by its short name as well.
     let claimed = |claim: &Syntax, named: &str| {
@@ -163,13 +134,13 @@ pub(crate) fn named(
     bodies.sort();
     let said = claims.iter().map(|claim| claimed(claim, &held).to_string());
     let framed = data::tuple(
-        std::iter::once("select".to_string())
+        std::iter::once("query".to_string())
             .chain(said)
             .map(data::text)
             .chain(bodies.into_iter().map(dialog_corpus::Value::Bytes)),
     )?;
-    let named = hashed_in(family, &framed);
-    for tree in laid.iter_mut().chain(select) {
+    let named = hashed_in(QUERIED, &framed);
+    for tree in laid.iter_mut().chain(asked) {
         *tree = redomained(std::mem::replace(tree, Syntax::Blank), domain, &named);
     }
     Ok(claims.iter().map(|claim| claimed(claim, &named)).collect())
@@ -617,8 +588,8 @@ fn hashed(framed: &dialog_corpus::Value) -> String {
     hashed_in(FOLDED, framed)
 }
 
-/// [`hashed`] under the family `family`: a select's head fold's is
-/// [`HEAD_FOLDED`], laid over its query alone.
+/// [`hashed`] under the family `family`: what a query concludes is of
+/// [`QUERIED`], laid over that query alone.
 fn hashed_in(family: &str, framed: &dialog_corpus::Value) -> String {
     dialog_query::notation::fold::domain(family, framed.reference().as_bytes().as_slice())
 }
@@ -638,7 +609,7 @@ struct Read<'a> {
 /// The short name a fold's relation is read by: its domain's hash alone,
 /// `:fold-6ybk…/count`, the attribute it is kept under in full.
 pub(crate) fn short(folded: &str) -> String {
-    let hash = [FOLDED, HEAD_FOLDED, QUERIED]
+    let hash = [FOLDED, QUERIED]
         .iter()
         .find_map(|family| folded.strip_prefix(family)?.strip_prefix('.'))
         .unwrap_or(folded);

@@ -47,15 +47,11 @@ fn shaped(text: &str) -> Result<Shaped> {
 }
 
 fn paged() -> Result<Shaped> {
-    shaped(&format!(
-        "{PAGED}\n{LISTS}\n(?w :list/page {{:html ?p}})"
-    ))
+    shaped(&format!("{PAGED}\n{LISTS}\n(?w :list/page {{:html ?p}})"))
 }
 
 fn apart() -> Result<Shaped> {
-    shaped(&format!(
-        "{APART}\n(?t :todo/apart {{:html ?line}})"
-    ))
+    shaped(&format!("{APART}\n(?t :todo/apart {{:html ?line}})"))
 }
 
 fn places(shaped: &Shaped) -> Result<Places, PlaceError> {

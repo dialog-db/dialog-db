@@ -27,7 +27,10 @@ pub fn asking(premises: &str) -> String {
                     None => {}
                 }
             }
-            format!("(query (deduce (my:row :my/row* [{}])) {premises})", said.join(" "))
+            format!(
+                "(query (deduce (my:row :my/row* [{}])) {premises})",
+                said.join(" ")
+            )
         }
         _ => format!("{premises}"),
     }

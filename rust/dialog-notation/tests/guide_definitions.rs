@@ -130,10 +130,7 @@ async fn it_sends_a_command_that_says_what_may_be_missing() -> Result<()> {
     notebook.submit(rule).await?;
     notebook.submit("(:grocery/order! {:item item:2})").await?;
     assert_eq!(
-        notebook
-            .submit("(?item :grocery/printed ?name)")
-            .await?
-            .0,
+        notebook.submit("(?item :grocery/printed ?name)").await?.0,
         [r#"(item:2 :grocery/printed "Eggs")"#]
     );
     Ok(())
@@ -158,10 +155,7 @@ async fn it_ends_a_list_before_what_may_be_missing() -> Result<()> {
     );
     notebook.submit(rule).await?;
     assert_eq!(
-        notebook
-            .submit("(?item :grocery/line ?line)")
-            .await?
-            .0,
+        notebook.submit("(?item :grocery/line ?line)").await?.0,
         [
             r#"(item:1 :grocery/line ["Oat milk" 2])"#,
             r#"(item:2 :grocery/line ["Eggs"])"#
@@ -237,10 +231,7 @@ async fn it_writes_with_a_star_what_it_reads_with_one() -> Result<()> {
     notebook
         .submit("(:grocery/copy! {:from item:8 :to item:9})")
         .await?;
-    let copied = notebook
-        .submit("(item:9 :grocery/tag* ?t)")
-        .await?
-        .0;
+    let copied = notebook.submit("(item:9 :grocery/tag* ?t)").await?.0;
     assert_eq!(copied.len(), 2, "{copied:?}");
     Ok(())
 }

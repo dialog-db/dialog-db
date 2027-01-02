@@ -84,7 +84,8 @@ fn send(out: &str) -> String {
 }
 
 /// A select of `?n`'s premises, which computes with it.
-const SELECT: &str = "(query (deduce (my:row :my/row* {:c ?c :label ?label})) (?c :c/label ?label) %)";
+const SELECT: &str =
+    "(query (deduce (my:row :my/row* {:c ?c :label ?label})) (?c :c/label ?label) %)";
 
 /// What the check refuses `document` with, and what it says; `None`
 /// where it is accepted.
@@ -552,7 +553,10 @@ async fn it_answers_an_accepted_tie_alike_in_every_order() -> Result<()> {
         ];
         let every = [&premises, &far].map(|premises| {
             let premises: Vec<&str> = premises.iter().map(String::as_str).collect();
-            spellings("(query (deduce (my:row :my/row* [?c (max ?n)])) %)", &premises)
+            spellings(
+                "(query (deduce (my:row :my/row* [?c (max ?n)])) %)",
+                &premises,
+            )
         });
         for (select, _) in every.into_iter().flatten() {
             let (mut rows, said) = notebook.submit(&select).await?;

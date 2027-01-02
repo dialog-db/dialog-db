@@ -454,7 +454,9 @@ async fn it_refuses_an_infix_operand_of_no_number_wherever_it_stands() -> Result
         "({:of ?o :with 1} math-sum ?s) ({:of ?s :with 2} math-sum ?r)",
     ] {
         for stands in [arithmetic.to_string(), format!("(unless {arithmetic})")] {
-            let document = format!("(query (deduce (my:row :my/row* [?p ?r])) (?p :src/n ?r) (?p :src/t ?o) {stands})");
+            let document = format!(
+                "(query (deduce (my:row :my/row* [?p ?r])) (?p :src/n ?r) (?p :src/t ?o) {stands})"
+            );
             let refused = refusals(&document);
             if !matches!(refused.as_slice(), [Error::Mistyped(m)] if m.variable == "?o") {
                 wrong.push(format!("{document}: {refused:?}"));

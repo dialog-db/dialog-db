@@ -416,10 +416,7 @@ async fn it_sets_the_page_of_a_site_gone_to_another_document() -> Result<()> {
            (assert (site:1 :site/at doc:1))"#,
     )
     .await?;
-    let mut watched = watched(
-        &notebook,
-        &format!("{PAGE}\n(?s :site/page {{:html ?p}})"),
-    )?;
+    let mut watched = watched(&notebook, &format!("{PAGE}\n(?s :site/page {{:html ?p}})"))?;
     let mut receiver = Receiver::new(&watched)?;
     receiver.step(&mut watched, &notebook).await?;
     let before = receiver.log.lines().len();
@@ -456,9 +453,7 @@ const ORDER: &str = r#"
 /// What `notebook` shows of the notebook's order after it polls, drawn
 /// as HTML, in the order its rows stand.
 async fn shown_of(notebook: &Notebook) -> Result<String> {
-    let subscription = subscription_of(&format!(
-        "{ORDER}\n(?n :notebook/order {{:html ?h}})"
-    ))?;
+    let subscription = subscription_of(&format!("{ORDER}\n(?n :notebook/order {{:html ?h}})"))?;
     let mut watched = Live::new(notebook.branch.clone()).watch(&subscription)?;
     let mut mount = Mount::new(watched.chains().to_vec())?;
     let mut html = HtmlMount::new(

@@ -504,6 +504,11 @@ fn supplied(
             at,
         )));
     };
+    if let Some(error) = super::answer::check(&value, premises, relations) {
+        let way = vec![Segment::Item(at)];
+        let refused = Diagnostic::refused(Some((*fact).clone()), way, error);
+        return Err(Some(vec![refused]));
+    }
     let head = Syntax::Tuple(vec![subject.clone(), value]);
     let items = std::iter::once(head).chain(premises.iter().cloned());
     let trees = [apply(ASK, items.collect())];

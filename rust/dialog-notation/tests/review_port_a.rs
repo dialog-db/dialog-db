@@ -82,13 +82,9 @@ async fn a_select_of_two_relations_named_alike_answers_each_its_own_value() -> R
         r#"(assert (x:1 :u/name "B"))"#,
     ])
     .await?;
-    let (rows, _) = notebook
-        .submit("(?x :t/name ?a :u/name ?b)")
-        .await?;
+    let (rows, _) = notebook.submit("(?x :t/name ?a :u/name ?b)").await?;
     assert_eq!(rows, vec![r#"(x:1 :t/name "A" :u/name "B")"#]);
-    let (rows, _) = notebook
-        .submit("(?x :u/name ?b :t/name ?a)")
-        .await?;
+    let (rows, _) = notebook.submit("(?x :u/name ?b :t/name ?a)").await?;
     assert_eq!(rows, vec![r#"(x:1 :u/name "B" :t/name "A")"#]);
     Ok(())
 }
@@ -113,10 +109,7 @@ async fn a_select_of_several_relations_never_answers_in_the_label_form() -> Resu
             "(?x :t/name ?a :t/rec {:a 1 ...})",
             r#"(x:1 :t/name "A" :t/rec {:a 1 :b "b"})"#,
         ),
-        (
-            "(?x :t/name ?a :t/num _)",
-            r#"(x:1 :t/name "A" :t/num 1)"#,
-        ),
+        ("(?x :t/name ?a :t/num _)", r#"(x:1 :t/name "A" :t/num 1)"#),
     ] {
         let (rows, _) = notebook.submit(select).await?;
         assert_eq!(rows, vec![expected], "{select}");

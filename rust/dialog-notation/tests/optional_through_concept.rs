@@ -186,10 +186,7 @@ async fn it_keeps_a_row_missing_a_field_a_rule_leaves_out() -> Result<()> {
         )
         .await?;
     for relation in [":todo/up", ":todo/plain", ":todo/seen"] {
-        let mut rows = notebook
-            .submit(&format!("(?t {relation} ?v)"))
-            .await?
-            .0;
+        let mut rows = notebook.submit(&format!("(?t {relation} ?v)")).await?.0;
         rows.sort();
         assert_eq!(
             rows,
@@ -386,10 +383,7 @@ async fn it_takes_a_head_that_says_a_field_another_premise_holds() -> Result<()>
                 notebook
                     .submit(r#"(assert (t:1 :todo/go! "x")) (assert (t:2 :todo/go! "x"))"#)
                     .await?;
-                let rows = notebook
-                    .submit(&format!("(?t {name} ?v)"))
-                    .await?
-                    .0;
+                let rows = notebook.submit(&format!("(?t {name} ?v)")).await?.0;
                 assert_eq!(rows.len(), 1, "{rule}: {rows:?}");
                 assert!(rows[0].starts_with("(t:1 "), "{rule}: {rows:?}");
             }

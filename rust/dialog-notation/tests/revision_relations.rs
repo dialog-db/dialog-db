@@ -98,18 +98,10 @@ const REVISIONS: &str = "(concept :rev/edition :the dialog.revision/edition :as 
 async fn it_reads_an_edition_in_a_concept_and_in_a_rule() -> Result<()> {
     let mut notebook = written().await?;
     notebook.submit(REVISIONS).await?;
-    let made = rows(
-        &mut notebook,
-        "(?r :rev/made {:edition ?e :issuer ?i})",
-    )
-    .await?;
+    let made = rows(&mut notebook, "(?r :rev/made {:edition ?e :issuer ?i})").await?;
     // The concept's own definition is a revision too.
     assert_eq!(made.len(), 4, "{made:?}");
-    let one = rows(
-        &mut notebook,
-        "(?r :rev/made {:edition 1 :issuer ?i})",
-    )
-    .await?;
+    let one = rows(&mut notebook, "(?r :rev/made {:edition 1 :issuer ?i})").await?;
     assert_eq!(one.len(), 1, "{one:?}");
 
     notebook
@@ -132,16 +124,12 @@ async fn it_keeps_a_read_of_the_editions_current() -> Result<()> {
     let mut live = notebook.branch.subscribe(query.select.clone());
     let changed = live.poll(&notebook.operator).await?;
     assert!(changed.is_some(), "the first poll answers");
-    let before = values(&mut notebook, "(?r :rev/edition ?e)")
-        .await?
-        .len();
+    let before = values(&mut notebook, "(?r :rev/edition ?e)").await?.len();
     notebook.submit("(assert (x:1 :x/n 4))").await?;
     let changed = live.poll(&notebook.operator).await?;
     let delta = changed.expect("a revision was made");
     assert_eq!(delta.asserted.len(), 1);
-    let after = values(&mut notebook, "(?r :rev/edition ?e)")
-        .await?
-        .len();
+    let after = values(&mut notebook, "(?r :rev/edition ?e)").await?.len();
     assert_eq!(after, before + 1);
     Ok(())
 }

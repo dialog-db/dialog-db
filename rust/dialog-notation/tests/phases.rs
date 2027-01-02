@@ -869,10 +869,7 @@ async fn it_runs_the_toggle() -> Result<()> {
         ["(item:1 :grocery/done true)"]
     );
     assert_eq!(
-        notebook
-            .submit("(?i :grocery/item {:name ?n})")
-            .await?
-            .0,
+        notebook.submit("(?i :grocery/item {:name ?n})").await?.0,
         [r#"(item:1 :grocery/item {:done true :name "milk"})"#]
     );
     notebook.submit("(:grocery/toggle! {:item item:1})").await?;
@@ -1215,10 +1212,7 @@ async fn it_tells_a_member_named_as_a_type_word_from_a_dictionary() -> Result<()
         .submit(r#"(assert (doc:1 :doc/meta {:text "hello"})) (assert (doc:1 :doc/index {"intro" doc:2}))"#)
         .await?;
     assert_eq!(
-        notebook
-            .submit("(?d :doc/meta {:text ?t})")
-            .await?
-            .0,
+        notebook.submit("(?d :doc/meta {:text ?t})").await?.0,
         [r#"(doc:1 :doc/meta {:text "hello"})"#]
     );
     assert_eq!(
@@ -1581,9 +1575,7 @@ async fn it_reads_two_entries_at_any_key_each_at_its_own() -> Result<()> {
                (?b = list:2))",
         )
         .await?;
-    let (rows, _) = notebook
-        .submit("(?a :list/pair* {:x ?x :y ?y})")
-        .await?;
+    let (rows, _) = notebook.submit("(?a :list/pair* {:x ?x :y ?y})").await?;
     assert_eq!(rows.len(), 2, "{rows:?}");
     Ok(())
 }

@@ -125,17 +125,11 @@ async fn it_elects_one_value_across_every_layer() -> Result<()> {
     let any = "(concept :todo/any-title :the app.todo/any-title :as {:title text})
                (rule (deduce (?t :todo/any-title {:title ?x})) (?t :todo/title ?x :in _))";
     assert_eq!(
-        answered(&format!(
-            "{any} (?t :todo/any-title {{:title ?x}} :in _)"
-        ))
-        .await?,
+        answered(&format!("{any} (?t :todo/any-title {{:title ?x}} :in _)")).await?,
         [r#"(todo:1 :todo/any-title {:title "session"})"#]
     );
     assert_eq!(
-        answered(&format!(
-            "{any} (?t :todo/any-title {{:title ?x}})"
-        ))
-        .await?,
+        answered(&format!("{any} (?t :todo/any-title {{:title ?x}})")).await?,
         [r#"(todo:1 :todo/any-title {:title "session"})"#]
     );
     Ok(())
@@ -174,7 +168,9 @@ async fn it_refuses_a_write_into_every_layer() -> Result<()> {
             "{write}: {refused:?}"
         );
         let mut rows = notebook
-            .submit("(concept :todo/title :the app.todo/title :as text) (?t :todo/title ?x :in ?layer)")
+            .submit(
+                "(concept :todo/title :the app.todo/title :as text) (?t :todo/title ?x :in ?layer)",
+            )
             .await?
             .0;
         rows.sort();
@@ -214,9 +210,7 @@ async fn it_elects_within_each_layer_where_the_layer_is_free() -> Result<()> {
     rows.sort();
     assert_eq!(rows, [r#"(todo:1 :todo/top* {:label "c"})"#]);
     let mut rows = notebook
-        .submit(&format!(
-            "{claims} (?t :todo/label* (max ?l) :in ?layer)"
-        ))
+        .submit(&format!("{claims} (?t :todo/label* (max ?l) :in ?layer)"))
         .await?
         .0;
     rows.sort();
@@ -367,9 +361,7 @@ async fn it_refuses_one_place_fed_by_every_layers_value() -> Result<()> {
             "{text}: {refused:?}"
         );
         let rows = notebook
-            .submit(
-                r#"(concept :todo/title :the app.todo/title :as text) (todo:3 :todo/title ?x)"#,
-            )
+            .submit(r#"(concept :todo/title :the app.todo/title :as text) (todo:3 :todo/title ?x)"#)
             .await?
             .0;
         assert!(rows.is_empty(), "{text}: nothing is written: {rows:?}");

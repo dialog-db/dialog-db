@@ -43,7 +43,9 @@ fn forms(premise: &str) -> Vec<String> {
         format!("(rule (?x :k/s* _) @name :app.k/pick {premise} (assert (?x :o/m* ?v)))"),
         format!("(view/html (?x :o/page [:p ?v]) {premise})"),
         format!("(rule (deduce (?x :o/m* ?v)) {premise} (unless (?x :k/r ?v)))"),
-        format!("(query (deduce (my:row :my/row* [?x ?v])) (?x :k/s* _) {premise} (unless (?x :k/r ?v)))"),
+        format!(
+            "(query (deduce (my:row :my/row* [?x ?v])) (?x :k/s* _) {premise} (unless (?x :k/r ?v)))"
+        ),
     ]
 }
 

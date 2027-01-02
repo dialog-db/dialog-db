@@ -212,22 +212,10 @@ fn it_accepts_a_send_of_a_number_its_field_holds() {
 #[dialog_common::test]
 async fn it_refuses_writing_a_number_its_relation_holds_none_of() -> Result<()> {
     for (write, read) in [
-        (
-            "(assert (x:1 :board/num* -3))",
-            "(x:1 :board/num* ?v)",
-        ),
-        (
-            "(assert (x:1 :board/num* 2.5))",
-            "(x:1 :board/num* ?v)",
-        ),
-        (
-            "(assert (x:1 :board/int 2.5))",
-            "(x:1 :board/int ?v)",
-        ),
-        (
-            "(assert (x:1 :board/n8 300))",
-            "(x:1 :board/n8 ?v)",
-        ),
+        ("(assert (x:1 :board/num* -3))", "(x:1 :board/num* ?v)"),
+        ("(assert (x:1 :board/num* 2.5))", "(x:1 :board/num* ?v)"),
+        ("(assert (x:1 :board/int 2.5))", "(x:1 :board/int ?v)"),
+        ("(assert (x:1 :board/n8 300))", "(x:1 :board/n8 ?v)"),
         ("(:app/n! {:n -3})", "(?i :app/n! ?v)"),
         ("(:app/i! {:n 2.5})", "(?i :app/i! ?v)"),
     ] {

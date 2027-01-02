@@ -155,7 +155,8 @@ async fn it_leaves_out_what_a_typed_blank_matches() -> Result<()> {
         if fact.contains("{?k") || fact.contains("{_") || fact.matches(" :m/").count() > 1 {
             continue;
         }
-        let text = format!("(query (deduce (my:row :my/row* [?x ?v])) (?x :m/b* ?v) (unless {fact}))");
+        let text =
+            format!("(query (deduce (my:row :my/row* [?x ?v])) (?x :m/b* ?v) (unless {fact}))");
         let left: Vec<&str> = ["t:1", "t:2"]
             .into_iter()
             .filter(|entity| !expected.contains(entity))
@@ -173,7 +174,11 @@ async fn it_reads_a_blank_that_may_be_missing_as_a_variable_there() -> Result<()
     let mut notebook = notebook().await?;
     for word in ["(option _)", "(option (text _))"] {
         for (before, after) in [("", ""), ("", " (?x :m/b* ?v)"), (":m/a* ?a ", "")] {
-            let ask = |value: &str| format!("(query (deduce (my:row :my/row* [?x])) (?x {before}:m/one {value}){after})");
+            let ask = |value: &str| {
+                format!(
+                    "(query (deduce (my:row :my/row* [?x])) (?x {before}:m/one {value}){after})"
+                )
+            };
             let blank = notebook.submitted(&ask(word)).await;
             let variable = notebook.submitted(&ask(&word.replace('_', "?w"))).await;
             match (blank, variable) {
@@ -222,8 +227,12 @@ async fn it_refuses_a_type_on_a_blank_as_written() -> Result<()> {
     ] {
         for text in [
             format!("(?x {relation} {value})"),
-            format!("(query (deduce (my:row :my/row* [?x])) (?x {relation} {value}) (?x :m/b* ?v))"),
-            format!("(query (deduce (my:row :my/row* [?x ?v])) (?x :m/b* ?v) (?x {relation} {value}))"),
+            format!(
+                "(query (deduce (my:row :my/row* [?x])) (?x {relation} {value}) (?x :m/b* ?v))"
+            ),
+            format!(
+                "(query (deduce (my:row :my/row* [?x ?v])) (?x :m/b* ?v) (?x {relation} {value}))"
+            ),
             format!("(?x {relation} {value} :m/b* ?v)"),
             format!("(?x :m/b* ?v {relation} {value})"),
         ] {
@@ -327,7 +336,9 @@ async fn it_reads_an_empty_value_as_a_value_beside_a_blank() -> Result<()> {
             if read.contains("{_") {
                 continue;
             }
-            let select = format!("(query (deduce (my:row :my/row* [?x ?n])) (?x :m/b* ?n) (unless (?x {read})))");
+            let select = format!(
+                "(query (deduce (my:row :my/row* [?x ?n])) (?x :m/b* ?n) (unless (?x {read})))"
+            );
             let answered = rows(&mut stored, &select).await?;
             assert_eq!(entities(&answered), ["t:2"], "{select}");
         }

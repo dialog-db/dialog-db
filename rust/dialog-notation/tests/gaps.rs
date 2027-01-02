@@ -103,11 +103,7 @@ async fn it_reads_unless_over_a_concepts_record() -> Result<()> {
     )
     .await?;
     assert_eq!(
-        rows(
-            &mut notebook,
-            "(?item :item/plain {:title ?title})"
-        )
-        .await?,
+        rows(&mut notebook, "(?item :item/plain {:title ?title})").await?,
         [
             r#"(concept.item {:of item:b :plain {:title "Bread"}})"#,
             r#"(concept.item {:of item:c :plain {:title "Cheese"}})"#
@@ -136,11 +132,7 @@ async fn it_reads_unless_over_a_concepts_record_with_a_free_field() -> Result<()
     )
     .await?;
     assert_eq!(
-        rows(
-            &mut notebook,
-            "(?item :item/plain {:title ?title})"
-        )
-        .await?,
+        rows(&mut notebook, "(?item :item/plain {:title ?title})").await?,
         [r#"(concept.item {:of item:c :plain {:title "Cheese"}})"#]
     );
     Ok(())

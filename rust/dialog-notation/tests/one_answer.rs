@@ -210,10 +210,7 @@ async fn it_answers_one_body_alike_in_every_form_and_order() -> Result<()> {
         for (at, body) in &asked {
             for (form, read) in [
                 ("deduce", format!("(?p :o/rule{at}* ?v)")),
-                (
-                    "concept",
-                    format!("(?p :o/concept{at}* {{:v ?v}})"),
-                ),
+                ("concept", format!("(?p :o/concept{at}* {{:v ?v}})")),
                 ("effect", format!("(?p :o/effect{at}* ?v)")),
             ] {
                 let rows = notebook.submit(&read).await?.0;
@@ -231,7 +228,9 @@ async fn it_answers_one_body_alike_in_every_form_and_order() -> Result<()> {
                 values.sort();
                 concluded.push((format!("{form} {body}"), values));
             }
-            let left = format!("(query (deduce (my:row :my/row* [?p])) (?p :c/go _) (unless (?p :o/concept{at}* {{:v _}})))");
+            let left = format!(
+                "(query (deduce (my:row :my/row* [?p])) (?p :c/go _) (unless (?p :o/concept{at}* {{:v _}})))"
+            );
             let left = subjects(&notebook.submit(&left).await?.0);
             all.push((
                 format!("unless {body}"),

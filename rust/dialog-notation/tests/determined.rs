@@ -250,17 +250,13 @@ async fn it_elects_one_card_across_two_definitions_of_an_unstarred_concept() -> 
         notebook
             .submit(r#"(assert (doc:1 :doc/edited-title "B"))"#)
             .await?;
-        let (rows, _) = notebook
-            .submit("(doc:1 :doc/card {:title ?t})")
-            .await?;
+        let (rows, _) = notebook.submit("(doc:1 :doc/card {:title ?t})").await?;
         assert_eq!(rows.len(), 1, "one card: {rows:?}");
         assert!(rows[0].contains("\"B\""), "the newer: {rows:?}");
         notebook
             .submit(r#"(retract (doc:1 :doc/edited-title "B"))"#)
             .await?;
-        let (rows, _) = notebook
-            .submit("(doc:1 :doc/card {:title ?t})")
-            .await?;
+        let (rows, _) = notebook.submit("(doc:1 :doc/card {:title ?t})").await?;
         assert_eq!(rows.len(), 1, "one card: {rows:?}");
         assert!(rows[0].contains("\"A\""), "the other, revealed: {rows:?}");
     }
@@ -282,10 +278,7 @@ const LISTED: &str = r#"
 /// its first frame to.
 async fn folded(notebook: &Notebook) -> Result<String> {
     let analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
-    let checked = check(
-        &analyzer,
-        &format!("{LISTED}\n(list:1 :list/view ?v)"),
-    );
+    let checked = check(&analyzer, &format!("{LISTED}\n(list:1 :list/view ?v)"));
     let subscription: Subscription = Subscription::edits(&analyzer, &checked)?
         .into_iter()
         .next()
@@ -586,17 +579,13 @@ async fn it_determines_the_member_of_one_entry_of_an_unstarred_collection() -> R
         ))
         .await?;
     assert!(said.is_empty(), "{said:?}");
-    let (rows, _) = notebook
-        .submit("(site:1 :site/page {:html ?h})")
-        .await?;
+    let (rows, _) = notebook.submit("(site:1 :site/page {:html ?h})").await?;
     assert_eq!(rows.len(), 1, "{rows:?}");
     assert!(rows[0].contains("\"One\""), "{rows:?}");
     notebook
         .submit("(assert (site:1 :site/param {:list item:2}))")
         .await?;
-    let (rows, _) = notebook
-        .submit("(site:1 :site/page {:html ?h})")
-        .await?;
+    let (rows, _) = notebook.submit("(site:1 :site/page {:html ?h})").await?;
     assert_eq!(rows.len(), 1, "one page a site: {rows:?}");
     assert!(rows[0].contains("\"Two\""), "the member now: {rows:?}");
     Ok(())

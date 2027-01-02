@@ -609,11 +609,7 @@ async fn says_again_what_was_changed<E: Writer>(desk: Desk<'_, E>) -> Result<()>
         desk.submit(&says(&format!("@name :todo/{name}"))).await?;
     }
     for name in ["one", "two", "title"] {
-        no_refusal(
-            &desk
-                .check(&format!("(?t :todo/{name} ?x)"))
-                .await?,
-        );
+        no_refusal(&desk.check(&format!("(?t :todo/{name} ?x)")).await?);
     }
     Ok(())
 }
@@ -843,7 +839,8 @@ async fn two_names<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
         "(concept :todo/title :the app.todo/title :as text @name :task/label) {MILK}"
     ))
     .await?;
-    let both = "(query (deduce (my:row :my/row* {:t ?t :x ?x})) (?t :todo/title ?x) (?t :task/label ?x))";
+    let both =
+        "(query (deduce (my:row :my/row* {:t ?t :x ?x})) (?t :todo/title ?x) (?t :task/label ?x))";
     let checked = desk.check(both).await?;
     no_refusal(&checked);
     let this = stored("(concept :todo/title :the app.todo/title :as text)")?.this;
@@ -1164,10 +1161,7 @@ async fn holds_a_primitive_write<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
     assert!(verdicts(&told, &format!("{seven} {read}")).await?);
     assert!(verdicts(&told, &seven).await?);
     desk.submit(&seven).await?;
-    assert_eq!(
-        desk.submit("(?e :c/raw ?x)").await?,
-        ["(c:1 :c/raw 7)"]
-    );
+    assert_eq!(desk.submit("(?e :c/raw ?x)").await?, ["(c:1 :c/raw 7)"]);
     desk.submit_with(&mut told, &format!("(uninstall {})", stored(ANY)?.this))
         .await?;
     assert!(!verdicts(&told, &seven).await?);
@@ -1278,7 +1272,8 @@ async fn retracts<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
             .for_each(|claim| claim.assert(changes));
     })
     .await?;
-    let label = "(query (deduce (my:row :my/row* {:t ?t :x ?x})) (?t :peer/label ?x) (?t :task/label ?x))";
+    let label =
+        "(query (deduce (my:row :my/row* {:t ?t :x ?x})) (?t :peer/label ?x) (?t :task/label ?x))";
     no_refusal(&desk.check(label).await?);
     desk.submit(&format!("(uninstall {this})")).await?;
     for name in ["peer/label", "task/label"] {
@@ -1356,11 +1351,9 @@ async fn it_resolves_a_name_a_rule_about_syntax_writes() -> Result<()> {
     assert!(used.taken().is_empty(), "{:?}", used.taken());
     desk.submit("(app/titled todo:2 \"eggs\")").await?;
     assert_eq!(
-        desk.submit(
-            "(concept :todo/title :the app.todo/title :as text) (?t :todo/title ?x)"
-        )
-        .await?
-        .len(),
+        desk.submit("(concept :todo/title :the app.todo/title :as text) (?t :todo/title ?x)")
+            .await?
+            .len(),
         2
     );
     Ok(())
@@ -1520,9 +1513,7 @@ async fn it_stores_a_claim_as_what_it_says() -> Result<()> {
         let slash = if domain.is_empty() { "/" } else { domain };
         let claim = format!("(concept :t/k{at} :the xyz.t{slash}k{at} :as {kind})");
         desk.submit(&claim).await?;
-        let checked = desk
-            .check(&format!("(?t :t/k{at}{star} _)"))
-            .await?;
+        let checked = desk.check(&format!("(?t :t/k{at}{star} _)")).await?;
         assert_eq!(
             checked.set_aside(),
             [],
@@ -1603,8 +1594,7 @@ const SHOP: &str = "(concept :shop/name :the app.shop/name :as text)
      (assert (shop:market :shop/name \"Market\" :shop/note \"cash only\"))";
 const NOTED: &str = "(concept :shop/note :the app.shop/note :as text)";
 const PLAIN: &str = "(query (deduce (my:row :my/row* {:s ?s :name ?name})) (?s :shop/name ?name) (?s :shop/note ?note))";
-const MARKED: &str =
-    "(query (deduce (my:row :my/row* {:s ?s :name ?name})) (?s :shop/name ?name) (?s :shop/note (option ?note)))";
+const MARKED: &str = "(query (deduce (my:row :my/row* {:s ?s :name ?name})) (?s :shop/name ?name) (?s :shop/note (option ?note)))";
 
 /// A concept says that a subject may have no value, and a program that knows
 /// it from the database alone is held to it as its author's is: a plain read,
@@ -1663,8 +1653,7 @@ async fn says_both<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
         }
         desk.arrive(|changes| first.assert(changes)).await?;
         let mut told = Analyzer::new()?;
-        desk.submit_with(&mut told, "(?s :shop/note _)")
-            .await?;
+        desk.submit_with(&mut told, "(?s :shop/note _)").await?;
         desk.arrive(|changes| second.assert(changes)).await?;
 
         assert!(matches!(desk.refused(PLAIN).await?, Error::ReadUnmarked(_)));
@@ -1688,8 +1677,7 @@ async fn says_both<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
         .await?;
     desk.submit(marked).await?;
     assert!(matches!(
-        desk.refused("(?s :shop/note (option ?note))")
-            .await?,
+        desk.refused("(?s :shop/note (option ?note))").await?,
         Error::Several(..) | Error::Contested(..)
     ));
     Ok(())

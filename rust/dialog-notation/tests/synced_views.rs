@@ -2488,7 +2488,8 @@ async fn it_draws_a_list_stored_again_after_a_view_that_closes_a_circle() -> Res
         author.write(FACTS).await?;
         let both = views(item, list);
         author.write(&both).await?;
-        let whole = format!("(query (deduce (my:row :my/row* [?v])) (l:1 {list} ?v) (l:1 :list/name _))");
+        let whole =
+            format!("(query (deduce (my:row :my/row* [?v])) (l:1 {list} ?v) (l:1 :list/name _))");
         let page = format!("(l:1 {list} {{:html ?html}})");
         let reader = naming(&branch, &env).await?;
         let read = reader.ask(&whole).await?.0;
@@ -2653,9 +2654,7 @@ async fn it_asks_for_a_stored_view_no_claim_declares() -> Result<()> {
         stored(&reader.check(list).await?, relation)?
     );
     reader.write(list).await?;
-    let boxed = reader
-        .drawn("(i:1 :item/box {:html ?html})")
-        .await?;
+    let boxed = reader.drawn("(i:1 :item/box {:html ?html})").await?;
     assert!(boxed[0].contains("Milk"), "{boxed:?}");
     Ok(())
 }
@@ -3119,9 +3118,7 @@ async fn it_counts_beside_rows_that_name_their_item() -> Result<()> {
         .await?;
     let reader = Program::open(&branch, &env).await?;
     for program in [&author, &reader] {
-        let (rows, drawn, said) = program
-            .ask("(l:2 :list/view {:html ?html})")
-            .await?;
+        let (rows, drawn, said) = program.ask("(l:2 :list/view {:html ?html})").await?;
         assert!(drawn && said.is_empty(), "{said:?}");
         let [row] = rows.as_slice() else {
             bail!("one list: {rows:?}");

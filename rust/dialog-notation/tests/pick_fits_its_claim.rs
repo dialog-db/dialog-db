@@ -141,9 +141,7 @@ const GREATEST: [&str; 3] = [
 
 /// What `t:1` is concluded to be in `relation`, by a read of it.
 async fn said(book: &mut Notebook, relation: &str) -> Result<String> {
-    let (rows, _) = book
-        .submit(&format!("(t:1 {relation} ?x)"))
-        .await?;
+    let (rows, _) = book.submit(&format!("(t:1 {relation} ?x)")).await?;
     let said = format!("(t:1 {relation} ");
     let rows: Vec<&str> = rows
         .iter()
@@ -586,7 +584,9 @@ async fn it_looks_an_entry_up_by_a_keyword() -> Result<()> {
     book.submit(ENTRIES).await?;
     book.submit("(assert (t:1 :k/entry* {:q \"d\"}))").await?;
     for premises in ["(?k = :q)", "(:q = ?k)", "(?k = ?j) (?j = :q)"] {
-        let select = format!("(query (deduce (my:row :my/row* [?k ?v])) (t:1 :k/entry* {{?k ?v}}) {premises})");
+        let select = format!(
+            "(query (deduce (my:row :my/row* [?k ?v])) (t:1 :k/entry* {{?k ?v}}) {premises})"
+        );
         let (rows, _) = book.submit(&select).await.context(select.clone())?;
         assert_eq!(rows, ["[:q \"d\"]"], "{select}");
     }

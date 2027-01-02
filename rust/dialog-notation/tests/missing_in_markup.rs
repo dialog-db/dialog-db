@@ -459,9 +459,7 @@ async fn it_keeps_an_element_around_marks_in_every_order_of_the_conditions() -> 
     author.write(FACTS).await?;
     let markup = r#"[:li {:title (option "x") :class (option ["a" "b"])} ?name]"#;
     author.write(&listed(0, markup, READ)).await?;
-    let told = author
-        .ask("(l:1 :list/view-0 {:html ?page})")
-        .await?;
+    let told = author.ask("(l:1 :list/view-0 {:html ?page})").await?;
     assert_eq!(told.len(), 1);
     assert!(!told[0].contains("option"), "{told:?}");
     Ok(())

@@ -374,10 +374,7 @@ async fn it_concludes_nothing_past_any_sized_width() -> Result<()> {
             continue;
         }
         notebook.submit(&rule).await?;
-        for read in [
-            format!("(?p :{to} ?v)"),
-            format!("(?p :{any} ?v)"),
-        ] {
+        for read in [format!("(?p :{to} ?v)"), format!("(?p :{any} ?v)")] {
             match rows(&mut notebook, &read).await {
                 Ok(found)
                     if found.len() == 1

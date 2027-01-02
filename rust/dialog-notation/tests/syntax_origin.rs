@@ -534,10 +534,7 @@ fn an_app_cannot_write_or_conclude_the_origin() -> Result<()> {
     }
     // A read of it is taken.
     let analyzer = Analyzer::new()?;
-    let checked = check(
-        &analyzer,
-        &format!("{claims}\n(?f :app/origin* ?origin)"),
-    );
+    let checked = check(&analyzer, &format!("{claims}\n(?f :app/origin* ?origin)"));
     assert!(
         checked.refusals().next().is_none(),
         "{:?}",
@@ -552,9 +549,8 @@ fn an_app_cannot_write_or_conclude_the_origin() -> Result<()> {
 #[dialog_common::test]
 fn a_fact_has_no_slot_for_its_rule() -> Result<()> {
     let claims = "(concept :grocery/label :the demo.grocery/label :as text)\n";
-    let select = |by: &str| {
-        format!("(_ claim-many {{:the :demo.grocery/label :of ?i :is ?n{by}}})")
-    };
+    let select =
+        |by: &str| format!("(_ claim-many {{:the :demo.grocery/label :of ?i :is ?n{by}}})");
     let deduce = |by: &str| {
         format!(
             r#"(deduce {{:when   #{{(_ claim-many {{:the :demo.grocery/label :of ?i :is ?n{by}}})}}

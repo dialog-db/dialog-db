@@ -1219,10 +1219,7 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
             let rule = matches!(tree.applies(), Some("deduce" | WHILE));
             (rule && reads_form(tree)).then(|| about_syntax(tree))
         };
-        if let Some(error) = super::core::unwritten(tree)
-            .or_else(about_syntax)
-            .or_else(|| super::answer::headless(tree))
-        {
+        if let Some(error) = super::core::unwritten(tree).or_else(about_syntax) {
             trees[at] = Syntax::Blank;
             refused.push((at, (Path::new(), error)));
         } else if !words.is_lowered()
@@ -1254,18 +1251,12 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
     // premises is a fold and no spread; the claims the document declares
     // say what each relation folded holds.
     let mut folds: BTreeMap<usize, Vec<Syntax>> = BTreeMap::new();
-    // The domain of what each select's head gathers, and the claims of it,
-    // which are named by what they gather once the premises are resolved
-    // ([`super::fold::named`]).
-    let mut heads: BTreeMap<usize, (String, Vec<Syntax>)> = BTreeMap::new();
     // What the claims say is read only where a form folds: a document
     // with no fold, nearly every one, copies nothing.
     let display = |word: &str| words.builtin(word).is_some();
-    let folding = trees.iter().any(|tree| {
-        super::fold::reads_a_fold(tree, &display)
-            || super::unranked::elects(tree)
-            || tree.applies() == Some(ASK)
-    });
+    let folding = trees
+        .iter()
+        .any(|tree| super::fold::reads_a_fold(tree, &display) || super::unranked::elects(tree));
     let mut declared = match folding {
         true => relations.clone(),
         false => Relations::default(),
@@ -1302,15 +1293,6 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
         if refused.iter().any(|(held, _)| *held == at) {
             continue;
         }
-        if let Some(refusal) =
-            super::answer::check(tree, &declared).or_else(|| super::answer::unruled(tree))
-        {
-            refused.push((at, refusal));
-            continue;
-        }
-        if let Some(said) = super::answer::saying(tree) {
-            *tree = said;
-        }
         let mut rules: Vec<Syntax> = Vec::new();
         match super::fold::lift(tree, &declared, &display) {
             Ok(Some(lifted)) => {
@@ -1328,33 +1310,6 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
                     }
                 }
                 *tree = lifted.tree;
-            }
-            Ok(None) => {}
-            Err(refusal) => {
-                refused.push((at, refusal));
-                continue;
-            }
-        }
-        // What a select's head gathers is worked out by rules of its own, over
-        // what its premises are read as by now.
-        let lifted = super::fold::laid_domain(at)
-            .map_err(|error| (Path::new(), error))
-            .and_then(|domain| {
-                let lifted = super::answer::lift(tree, &domain, &super::fold::short(&domain))?;
-                Ok(lifted.map(|lifted| (domain, lifted)))
-            });
-        match lifted {
-            Ok(Some((domain, lifted))) => {
-                for claim in &lifted.claims {
-                    match Claim::held(claim) {
-                        Ok((claim, _)) => relations.declare_transient(claim),
-                        Err(refusal) => refused.push((at, refusal)),
-                    }
-                }
-                *tree = lifted.tree;
-                rules.extend(lifted.rules);
-                phased.laid.insert(at);
-                heads.insert(at, (domain, lifted.claims));
             }
             Ok(None) => {}
             Err(refusal) => {
@@ -1418,24 +1373,10 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
             *tree = equated_right(tree);
         }
     }
-    // And so is one among the premises of a rule a select's head gathers by,
-    // which holds them as the select's author wrote them. It is closed as a
-    // rule written so is, below.
-    for (at, laid) in &mut folds {
+    for laid in folds.values_mut() {
         for rule in laid.iter_mut() {
             if equates_left(rule) {
                 *rule = equated_right(rule);
-            }
-            if !heads.contains_key(at) {
-                continue;
-            }
-            match crate::view::shape::spread::collapsed(rule) {
-                Ok(read) => *rule = read,
-                Err(error) => refused.push((*at, (Vec::new(), error.into()))),
-            }
-            // What cannot hold together is said of the select.
-            if let Ok(closed) = super::closure::closed_core(rule) {
-                *rule = closed;
             }
         }
     }
@@ -1689,7 +1630,7 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
                 phased.refuse(at, &written[at], refusal);
             }
         }
-        let mut asked = match ask::lower(tree, relations) {
+        let asked = match ask::lower(tree, relations) {
             Ok(asked) => asked,
             Err(refusals) => {
                 refused = true;
@@ -1716,29 +1657,6 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
             if !refused {
                 for (read, stored) in super::fold::renamed_by_rule(&mut laid) {
                     relations.store_fold(read, stored);
-                }
-                if let Some((domain, claims)) = heads.remove(&at) {
-                    for rule in &mut laid {
-                        let read = std::mem::replace(rule, Syntax::Blank);
-                        *rule = relations.fold_as_stored(read);
-                    }
-                    let named = super::fold::named(&domain, claims, &mut laid, asked.as_mut())
-                        .map_err(|error| (Path::new(), error))
-                        .and_then(|claims| {
-                            let held = claims.iter().map(Claim::held);
-                            held.collect::<Result<Vec<_>, _>>()
-                        });
-                    match named {
-                        Ok(claims) => {
-                            for (claim, _) in claims {
-                                relations.declare_transient(claim);
-                            }
-                        }
-                        Err(refusal) => {
-                            phased.refuse(at, tree, refusal);
-                            continue;
-                        }
-                    }
                 }
                 phased.folds.insert(at, laid);
             }

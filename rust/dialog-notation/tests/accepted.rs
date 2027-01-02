@@ -203,8 +203,7 @@ async fn it_refuses_at_check_or_runs_whatever_failed_after_it() -> Result<()> {
                 notebook
                     .submit(r#"(assert (app:main :app/title "Home"))"#)
                     .await?;
-                let (rows, diagnostics) =
-                    notebook.submit("(app:main :app/page ?v)").await?;
+                let (rows, diagnostics) = notebook.submit("(app:main :app/page ?v)").await?;
                 assert!(diagnostics.is_empty(), "{case}: {diagnostics:?}");
                 assert_eq!(rows, [answer], "{case}");
                 let mut page = notebook
@@ -436,9 +435,7 @@ async fn it_runs_a_write_between_numbers_of_any_size() -> Result<()> {
                 "(assert (e:1 :a/n {value}))\n(assert (e:1 :c/t \"beside\"))"
             ))
             .await?;
-        let (rows, _) = notebook
-            .submit("(?x :b/n ?n)\n(?x :c/t ?t)")
-            .await?;
+        let (rows, _) = notebook.submit("(?x :b/n ?n)\n(?x :c/t ?t)").await?;
         let mut expected: Vec<String> = shown
             .ok()
             .map(|shown| format!("(e:1 :b/n {shown})"))

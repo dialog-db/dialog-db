@@ -221,8 +221,10 @@ async fn the_rows_of_a_wider_pattern_are_given_once() -> Result<()> {
 /// or after it, and the whole may be written again. Each answers its own.
 #[dialog_common::test]
 async fn a_select_beside_one_of_its_expansions_answers_its_own() -> Result<()> {
-    let either = "(query (deduce (my:row :my/row* {:t ?t :x ?x})) (?t :todo/title ?x) (app/over ?t))";
-    let done = "(query (deduce (my:row :my/row* {:t ?t :x ?x})) (?t :todo/title ?x) (?t :todo/done true))";
+    let either =
+        "(query (deduce (my:row :my/row* {:t ?t :x ?x})) (?t :todo/title ?x) (app/over ?t))";
+    let done =
+        "(query (deduce (my:row :my/row* {:t ?t :x ?x})) (?t :todo/title ?x) (?t :todo/done true))";
     let over = ROWS[..3].to_vec();
     let only = vec![ROWS[0], ROWS[2]];
     let distinct = |answers: Vec<Vec<String>>| {
@@ -429,10 +431,7 @@ async fn one_fact_of_several_relations_is_read_whole() -> Result<()> {
             "(query (deduce (my:row :my/row* {:t ?t :x ?x})) (?t :todo/title ?x) (unless (app/both ?t)))",
             "(query (deduce (my:row :my/row* {:t ?t :x ?x})) (?t :todo/title ?x) (unless (?t :todo/done true :todo/dropped true)))",
         ),
-        (
-            "(app/listed ?t ?x)",
-            "(?t :todo/title ?x :todo/done true)",
-        ),
+        ("(app/listed ?t ?x)", "(?t :todo/title ?x :todo/done true)"),
     ] {
         let (formed, warned) = asked(&format!("{rules}{form}")).await?;
         let (written, _) = asked(fact).await?;

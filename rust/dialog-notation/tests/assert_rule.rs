@@ -159,11 +159,7 @@ async fn it_concludes_through_the_claim_of_its_relation() -> Result<()> {
              (assert (item:1 :grocery/name \"milk\"))",
         )
         .await?;
-    let entries = rows(
-        &mut notebook,
-        "(?item :grocery/aisle* {?name ?aisle})",
-    )
-    .await?;
+    let entries = rows(&mut notebook, "(?item :grocery/aisle* {?name ?aisle})").await?;
     assert_eq!(entries.len(), 1, "{entries:?}");
     let weight = "(rule (deduce (?item :grocery/weight ?count)) (?item :grocery/count ?count))";
     let error = refused(&format!("{MORE} {weight}"))?;

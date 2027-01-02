@@ -197,10 +197,7 @@ async fn it_keeps_the_words_of_the_sized_floats_as_names() -> Result<()> {
         )
         .await?;
     for (read, row) in [
-        (
-            "(?f :format/kind ?k)",
-            "(format:a :format/kind :float32)",
-        ),
+        ("(?f :format/kind ?k)", "(format:a :format/kind :float32)"),
         (
             "(?f :format/widths {:float32 ?n})",
             "(format:a :format/widths {:float32 4})",
@@ -230,10 +227,7 @@ async fn it_reads_back_what_it_writes_under_a_sized_type() -> Result<()> {
         )
         .await?;
     assert_eq!(
-        notebook
-            .submit("(?r :reading/item {:size ?size})")
-            .await?
-            .0,
+        notebook.submit("(?r :reading/item {:size ?size})").await?.0,
         vec!["(reading:a :reading/item {:size 25})"]
     );
     Ok(())

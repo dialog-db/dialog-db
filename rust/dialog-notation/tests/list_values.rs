@@ -90,10 +90,7 @@ async fn it_answers_a_list_another_writer_stored() -> Result<()> {
     notebook.branch.refresh(&notebook.operator).await?;
     let tuple = "(x:tuple :t/pair [1 2 3])";
     for (select, expected) in [
-        (
-            "(?x :t/pair _)",
-            vec!["(x:list :t/pair '(1 2 3))", tuple],
-        ),
+        ("(?x :t/pair _)", vec!["(x:list :t/pair '(1 2 3))", tuple]),
         ("(?x :t/pair [?a ?b ?c])", vec![tuple]),
         ("(?x :t/pair [?a ... ?more])", vec![tuple]),
         ("(?x :t/pair [1 2 3])", vec![tuple]),
@@ -132,16 +129,12 @@ async fn it_folds_into_a_tuple_that_reads_back() -> Result<()> {
         }
         let (rows, said) = notebook.submit("(?g :o/u _)").await?;
         assert_eq!(rows, vec![format!("(g:1 :o/u {folded})")], "{said:?}");
-        let (rows, said) = notebook
-            .submit(&format!("(?g :o/u {folded})"))
-            .await?;
+        let (rows, said) = notebook.submit(&format!("(?g :o/u {folded})")).await?;
         assert_eq!(rows, vec![format!("(g:1 :o/u {folded})")], "{said:?}");
         notebook
             .submit(&format!("(assert (x:back :t/p {folded}))"))
             .await?;
-        let (rows, said) = notebook
-            .submit(&format!("(?x :t/p {folded})"))
-            .await?;
+        let (rows, said) = notebook.submit(&format!("(?x :t/p {folded})")).await?;
         assert_eq!(rows, vec![format!("(x:back :t/p {folded})")], "{said:?}");
     }
     Ok(())

@@ -201,9 +201,7 @@ async fn it_keeps_a_quotient_concluded_into_a_float_field() -> Result<()> {
         );
     }
     for (number, found) in [("0.3333333333333333", 1), ("0.33333333333333337", 0)] {
-        let (rows, _) = notebook
-            .submit(&format!("(?p :dst/f2 {number})"))
-            .await?;
+        let (rows, _) = notebook.submit(&format!("(?p :dst/f2 {number})")).await?;
         assert_eq!(rows.len(), found, "{number}: {rows:?}");
     }
     Ok(())

@@ -171,11 +171,7 @@ fn all(done: [bool; 3]) -> Vec<(String, bool)> {
 
 /// The flour's item: the entity of the line named "Flour".
 async fn flour(notebook: &mut Notebook) -> Result<String> {
-    let rows = run(
-        notebook,
-        r#"(?item :grocery/item {:name "Flour"})"#,
-    )
-    .await?;
+    let rows = run(notebook, r#"(?item :grocery/item {:name "Flour"})"#).await?;
     let [row] = rows.as_slice() else {
         anyhow::bail!("one flour: {rows:?}");
     };
@@ -372,11 +368,7 @@ async fn it_clears_a_need_that_is_got() -> Result<()> {
     assert!(rows.iter().any(|row| row.contains(r#":name "Eggs""#)));
     assert!(rows.iter().any(|row| row.contains(r#":name "Milk""#)));
     assert_eq!(
-        run(
-            &mut notebook,
-            &format!("({item} :grocery/got ?got)")
-        )
-        .await?,
+        run(&mut notebook, &format!("({item} :grocery/got ?got)")).await?,
         [format!("({item} :grocery/got true)")]
     );
     Ok(())

@@ -76,11 +76,7 @@ async fn it_defines_a_concept_and_runs_a_command_through_it() -> Result<()> {
         .await?;
 
     assert_eq!(
-        report(
-            &mut notebook,
-            "(?t :todo/item {:text ?x :state ?s})"
-        )
-        .await?,
+        report(&mut notebook, "(?t :todo/item {:text ?x :state ?s})").await?,
         vec![
             r#"(todo:1 :todo/item {:list list:home :state :open :text "Buy milk"})"#,
             r#"(todo:2 :todo/item {:list list:home :state :open :text "Call mum"})"#,
@@ -102,12 +98,9 @@ async fn it_defines_a_concept_and_runs_a_command_through_it() -> Result<()> {
     // The command held for one round and is not on the branch: read
     // as any relation is, it has no rows.
     assert!(
-        report(
-            &mut notebook,
-            "(?c :todo/add! {:todo ?t :text ?x})"
-        )
-        .await?
-        .is_empty()
+        report(&mut notebook, "(?c :todo/add! {:todo ?t :text ?x})")
+            .await?
+            .is_empty()
     );
     Ok(())
 }
@@ -142,11 +135,7 @@ async fn it_runs_a_document_whose_uses_stand_above_its_declarations() -> Result<
         .submit(r#"(:todo/add! {:todo todo:2 :list list:home :text "Call mum"})"#)
         .await?;
     assert_eq!(
-        report(
-            &mut notebook,
-            "(?t :todo/item {:text ?x :state :open})"
-        )
-        .await?,
+        report(&mut notebook, "(?t :todo/item {:text ?x :state :open})").await?,
         vec![
             r#"(todo:1 :todo/item {:list list:home :state :open :text "Buy milk"})"#,
             r#"(todo:2 :todo/item {:list list:home :state :open :text "Call mum"})"#,
@@ -225,22 +214,14 @@ async fn it_reads_and_writes_the_entries_of_a_collection() -> Result<()> {
         .await?;
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
     assert_eq!(
-        report(
-            &mut notebook,
-            "(notebook:1 :notebook/entry* {?p ?x})"
-        )
-        .await?,
+        report(&mut notebook, "(notebook:1 :notebook/entry* {?p ?x})").await?,
         vec![
             r#"(notebook:1 :notebook/entry* {"N1" block:a})"#,
             r#"(notebook:1 :notebook/entry* {"N2" block:b})"#,
         ]
     );
     assert_eq!(
-        report(
-            &mut notebook,
-            r#"(?e :element/method {"update" ?s})"#
-        )
-        .await?,
+        report(&mut notebook, r#"(?e :element/method {"update" ?s})"#).await?,
         vec![r#"(element:x :element/method {"update" "return 2"})"#]
     );
     // One entry written by its key, as tonk's element writes its
@@ -249,20 +230,12 @@ async fn it_reads_and_writes_the_entries_of_a_collection() -> Result<()> {
         .submit(r#"(assert (element:x :element/method {"released" "return 3"}))"#)
         .await?;
     assert_eq!(
-        report(
-            &mut notebook,
-            r#"(?e :element/method {"released" ?s})"#
-        )
-        .await?,
+        report(&mut notebook, r#"(?e :element/method {"released" ?s})"#).await?,
         vec![r#"(element:x :element/method {"released" "return 3"})"#]
     );
     // One entry, by its key.
     assert_eq!(
-        report(
-            &mut notebook,
-            r#"(notebook:1 :notebook/entry* {"N2" ?x})"#
-        )
-        .await?,
+        report(&mut notebook, r#"(notebook:1 :notebook/entry* {"N2" ?x})"#).await?,
         vec![r#"(notebook:1 :notebook/entry* {"N2" block:b})"#]
     );
 
@@ -334,11 +307,7 @@ async fn it_reads_and_writes_the_entries_of_a_collection() -> Result<()> {
         .submit(r#"(retract (notebook:1 :notebook/entry* {"N1" block:a}))"#)
         .await?;
     assert_eq!(
-        report(
-            &mut notebook,
-            "(notebook:1 :notebook/entry* {?p ?x})"
-        )
-        .await?,
+        report(&mut notebook, "(notebook:1 :notebook/entry* {?p ?x})").await?,
         vec![
             r#"(notebook:1 :notebook/entry* {"N2" block:b})"#,
             r#"(notebook:1 :notebook/entry* {"N3" block:c})"#,
@@ -362,11 +331,7 @@ async fn it_reads_and_writes_the_entries_of_a_collection() -> Result<()> {
         .submit(r#"(:block/place! {:subject block:b :notebook notebook:1 :key "N4"})"#)
         .await?;
     assert_eq!(
-        report(
-            &mut notebook,
-            "(notebook:1 :notebook/entry* {?p ?x})"
-        )
-        .await?,
+        report(&mut notebook, "(notebook:1 :notebook/entry* {?p ?x})").await?,
         vec![
             r#"(notebook:1 :notebook/entry* {"N3" block:c})"#,
             r#"(notebook:1 :notebook/entry* {"N4" block:b})"#,
@@ -514,11 +479,7 @@ async fn it_places_an_entry_between_two_with_dialog_position() -> Result<()> {
                (:block/insert! {{:block block:a :notebook notebook:1 :after "" :before ""}})"#
         ))
         .await?;
-    let first = report(
-        &mut notebook,
-        "(notebook:1 :notebook/entry* {?k block:a})",
-    )
-    .await?;
+    let first = report(&mut notebook, "(notebook:1 :notebook/entry* {?k block:a})").await?;
     assert_eq!(first.len(), 1, "{first:?}");
     // `(notebook:1 :notebook/entry* {"N1" block:a})`: the key.
     let key = |row: &str| {
@@ -533,11 +494,7 @@ async fn it_places_an_entry_between_two_with_dialog_position() -> Result<()> {
             r#"(:block/insert! {{:block block:c :notebook notebook:1 :after "{a}" :before ""}})"#
         ))
         .await?;
-    let last = report(
-        &mut notebook,
-        "(notebook:1 :notebook/entry* {?k block:c})",
-    )
-    .await?;
+    let last = report(&mut notebook, "(notebook:1 :notebook/entry* {?k block:c})").await?;
     let c = key(&last[0]);
     assert!(a < c, "{a} {c}");
     notebook
@@ -1460,11 +1417,7 @@ async fn it_runs_a_concept_written_as_lines() -> Result<()> {
         )
         .await?;
     assert_eq!(
-        report(
-            &mut notebook,
-            "(?i :todo/item {:title ?t :state ?s})"
-        )
-        .await?,
+        report(&mut notebook, "(?i :todo/item {:title ?t :state ?s})").await?,
         vec![
             r#"(todo:1 :todo/item {:list list:home :state :open :title "Buy milk"})"#,
             r#"(todo:2 :todo/item {:list list:home :state :open :title "Call mum"})"#,
@@ -1479,11 +1432,7 @@ async fn it_runs_a_concept_written_as_lines() -> Result<()> {
         vec!["(todo:1 :todo/state :open)", "(todo:2 :todo/state :done)",]
     );
     assert_eq!(
-        report(
-            &mut notebook,
-            "(?i :todo/item {:title ?t :state :open})"
-        )
-        .await?,
+        report(&mut notebook, "(?i :todo/item {:title ?t :state :open})").await?,
         vec![r#"(todo:1 :todo/item {:list list:home :state :open :title "Buy milk"})"#]
     );
 
@@ -1544,11 +1493,7 @@ async fn it_elects_a_claim_by_the_elector_in_a_concepts_head() -> Result<()> {
         vec!["(acct:1 :account/latest {:status :archived})"]
     );
     assert_eq!(
-        report(
-            &mut notebook,
-            "(?a :account/statuses* {:status ?s})"
-        )
-        .await?,
+        report(&mut notebook, "(?a :account/statuses* {:status ?s})").await?,
         vec![
             "(acct:1 :account/statuses* {:status :active})",
             "(acct:1 :account/statuses* {:status :archived})",
@@ -1593,11 +1538,7 @@ async fn it_elects_by_the_elector_on_a_premise_as_the_head_does() -> Result<()> 
         .submit("(assert (acct:2 :account/status* :registered))")
         .await?;
     let elect = async |notebook: &mut Notebook, premise: &str, head: &str| -> Result<()> {
-        let elected = report(
-            notebook,
-            &format!("(?a :{premise} {{:status ?s}})"),
-        )
-        .await?;
+        let elected = report(notebook, &format!("(?a :{premise} {{:status ?s}})")).await?;
         let chosen = report(notebook, &format!("(?a :{head} {{:status ?s}})")).await?;
         assert_eq!(elected.len(), 2, "one row an account: {elected:?}");
         assert_eq!(
@@ -1753,11 +1694,7 @@ async fn it_reads_a_name_the_document_declares_after_it_once_declared() -> Resul
         matches!(&refused, Err(Ok(Error::Undeclared(name))) if name == ":memo/note"),
         "{refused:?}"
     );
-    assert!(
-        report(&mut notebook, "(?t :out/v ?x)")
-            .await?
-            .is_empty()
-    );
+    assert!(report(&mut notebook, "(?t :out/v ?x)").await?.is_empty());
     Ok(())
 }
 
@@ -2304,11 +2241,7 @@ async fn it_derives_a_relation_and_reports_rows_of_several_premises() -> Result<
         ]
     );
     assert_eq!(
-        report(
-            &mut notebook,
-            "(?a :shop/pair* {:with ?b :total ?t})"
-        )
-        .await?,
+        report(&mut notebook, "(?a :shop/pair* {:with ?b :total ?t})").await?,
         vec!["(item:tea :shop/pair* {:total 13 :with item:cup})"]
     );
     Ok(())
@@ -2589,11 +2522,7 @@ async fn it_lets_a_rule_issue_a_command_another_rule_reads() -> Result<()> {
         .submit("(:list/archive! {:list list:home})")
         .await?;
     assert_eq!(
-        report(
-            &mut notebook,
-            "(?t :todo/item {:text ?x :state :open})"
-        )
-        .await?,
+        report(&mut notebook, "(?t :todo/item {:text ?x :state :open})").await?,
         vec![r#"(todo:3 :todo/item {:list list:work :state :open :text "Ship it"})"#]
     );
     // Neither command is on the branch.
@@ -2710,19 +2639,11 @@ async fn it_keeps_a_struct_and_takes_it_apart_by_a_pattern() -> Result<()> {
     // A trailing `...` says the same, and so does a struct with no
     // variable in it: read, it is not the value but what a record holds.
     assert_eq!(
-        report(
-            &mut notebook,
-            "(?n :note/about {:author ?who ...})"
-        )
-        .await?,
+        report(&mut notebook, "(?n :note/about {:author ?who ...})").await?,
         both
     );
     assert_eq!(
-        report(
-            &mut notebook,
-            r#"(?n :note/about {:author "Ada"})"#
-        )
-        .await?,
+        report(&mut notebook, r#"(?n :note/about {:author "Ada"})"#).await?,
         both[..1]
     );
     assert_eq!(
@@ -2736,11 +2657,7 @@ async fn it_keeps_a_struct_and_takes_it_apart_by_a_pattern() -> Result<()> {
     // With a rest it is a map of at least its entries, and the rest is
     // the others, as a struct: both notes have an author.
     assert_eq!(
-        report(
-            &mut notebook,
-            "(?n :note/about {:author ?who ... ?others})"
-        )
-        .await?,
+        report(&mut notebook, "(?n :note/about {:author ?who ... ?others})").await?,
         vec![
             r#"(note:1 :note/about {:author "Ada" :pinned true :tags ["math" "engines"]})"#,
             r#"(note:2 :note/about {:author "Grace"})"#,
@@ -2888,12 +2805,7 @@ async fn it_tells_a_name_that_was_repointed_from_one_claimed_twice() -> Result<(
             "(xyz.name {:of name:todo :referent concept:b})",
         ]
     );
-    assert_eq!(
-        report(&mut twice, "(?n :name/referent ?r)")
-            .await?
-            .len(),
-        1
-    );
+    assert_eq!(report(&mut twice, "(?n :name/referent ?r)").await?.len(), 1);
     Ok(())
 }
 
@@ -2979,9 +2891,8 @@ async fn it_finds_a_kept_form_by_a_pattern_over_its_tree() -> Result<()> {
     notebook.branch.refresh(&notebook.operator).await?;
 
     let found = async |notebook: &mut Notebook, pattern: &str| -> Result<Vec<String>> {
-        let select = format!(
-            "(concept :form/is :the syntax.form/is :as any) (?f :form/is {pattern})"
-        );
+        let select =
+            format!("(concept :form/is :the syntax.form/is :as any) (?f :form/is {pattern})");
         let mut rows = report(notebook, &select).await?;
         rows.sort();
         Ok(rows)
@@ -3066,13 +2977,7 @@ async fn it_keeps_a_list_and_takes_it_apart_by_its_first_items() -> Result<()> {
     // With a run it is a list that starts with them. A run may take
     // nothing.
     assert_eq!(
-        sorted(
-            report(
-                &mut notebook,
-                "(?n :note/tags [?first ?second ... ?more])"
-            )
-            .await?
-        ),
+        sorted(report(&mut notebook, "(?n :note/tags [?first ?second ... ?more])").await?),
         vec![one, three]
     );
     assert_eq!(
@@ -3091,11 +2996,7 @@ async fn it_keeps_a_list_and_takes_it_apart_by_its_first_items() -> Result<()> {
     );
     // Inside a struct, and a struct inside it.
     assert_eq!(
-        report(
-            &mut notebook,
-            "(?n :note/about {:tags [_ {:by ?who}]})"
-        )
-        .await?,
+        report(&mut notebook, "(?n :note/about {:tags [_ {:by ?who}]})").await?,
         vec![r#"(note:4 :note/about {:tags ["math" {:by "Ada"}]})"#]
     );
     // A list may start with anything, a label too.
@@ -3139,20 +3040,13 @@ async fn it_reads_a_quoted_form_as_the_form_as_data() -> Result<()> {
     // Equal by content where a value stands, and the variable in it is
     // literal: another name is another form.
     assert_eq!(
-        report(
-            &mut notebook,
-            r#"(?n :note/form '(?t :todo/title "x"))"#
-        )
-        .await?
-        .len(),
+        report(&mut notebook, r#"(?n :note/form '(?t :todo/title "x"))"#)
+            .await?
+            .len(),
         1
     );
     assert_eq!(
-        report(
-            &mut notebook,
-            r#"(?n :note/form '(?u :todo/title "x"))"#
-        )
-        .await?,
+        report(&mut notebook, r#"(?n :note/form '(?u :todo/title "x"))"#).await?,
         Vec::<String>::new()
     );
     // A form is no list, and a list is no form.
@@ -3857,10 +3751,7 @@ async fn it_runs_a_document_at_the_limits_of_a_name() -> Result<()> {
         .await?;
     // The claim is read and said as the fact of its relation.
     let kept = r#"(t:1 :t/name "kept")"#.to_string();
-    assert_eq!(
-        report(&mut notebook, "(?x :t/name ?n)").await?,
-        vec![kept]
-    );
+    assert_eq!(report(&mut notebook, "(?x :t/name ?n)").await?, vec![kept]);
     assert_eq!(
         report(&mut notebook, "(?x :t/card {:name ?n})").await?,
         vec![r#"(t:1 :t/card {:name "kept"})"#]
@@ -4375,7 +4266,10 @@ async fn it_folds_a_selects_rows_by_a_max_in_its_head() -> Result<()> {
             "(query (deduce (my:row :my/row* {:t ?t :m (max ?v)})) (?t :c/v* ?v) (?t :c/name _))",
             vec!["{:t c:1 :m 3}"],
         ),
-        ("(query (deduce (my:row :my/row* {:m (max ?v)})) (c:1 :c/v* ?v))", vec!["{:m 3}"]),
+        (
+            "(query (deduce (my:row :my/row* {:m (max ?v)})) (c:1 :c/v* ?v))",
+            vec!["{:m 3}"],
+        ),
         // The author's own `?s`, a name the lowering's templates use too.
         (
             "(query (deduce (my:row :my/row* {:t ?t :m (max ?s)})) (?t :c/v* ?s))",
@@ -4582,11 +4476,16 @@ async fn it_folds_a_selects_head_in_the_layer_its_premises_read() -> Result<()> 
         "the premises alone read the primary"
     );
     assert_eq!(
-        report(&mut notebook, "(query (deduce (my:row :my/row* {:t ?t :m (max ?v)})) (?t :c/v* ?v))").await?,
+        report(
+            &mut notebook,
+            "(query (deduce (my:row :my/row* {:t ?t :m (max ?v)})) (?t :c/v* ?v))"
+        )
+        .await?,
         vec!["{:t c:1 :m 3}"],
         "the head fold folds what the premises read"
     );
-    let session = "(query (deduce (my:row :my/row* {:t ?t :m (max ?v)})) (?t :c/v* ?v :in :session))";
+    let session =
+        "(query (deduce (my:row :my/row* {:t ?t :m (max ?v)})) (?t :c/v* ?v :in :session))";
     assert_eq!(
         report(&mut notebook, session).await?,
         vec!["{:t c:1 :m 100}", "{:t c:2 :m 9}"],
@@ -4670,7 +4569,7 @@ async fn it_folds_a_selects_head_by_a_claim_a_rule_about_syntax_declares() -> Re
 }
 
 /// A select's head fold derives its rows into a relation of a family
-/// laid over its query alone (`dialog_query::notation::HEAD_FOLDED`): a
+/// laid over its query alone (`dialog_query::notation::QUERIED`): a
 /// fact a peer stored under that relation, which the select's text
 /// names, is no row of it. Written as a peer's data arrives, unchecked:
 /// the select answers the fold of its premises as before, and an
@@ -4699,8 +4598,8 @@ async fn it_folds_a_selects_head_past_a_peers_fact_of_its_fold() -> Result<()> {
                 .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '/' | '-'))
                 .collect::<String>()
         })
-        .find(|name| name.ends_with("/max-0"))
-        .ok_or_else(|| anyhow::anyhow!("no head fold laid: {described}"))?;
+        .find(|name| name.ends_with("/is-0"))
+        .ok_or_else(|| anyhow::anyhow!("nothing laid: {described}"))?;
     let statement = dialog_query::AttributeStatement {
         the: dialog_query::attribute::Relation::from(dialog_corpus::Relation::try_from(
             attribute.clone(),
@@ -4746,7 +4645,10 @@ async fn it_refuses_a_fold_in_a_selects_head_or_a_writing_rules_head() -> Result
         )
         .await?;
     for (text, says) in [
-        ("(query (deduce (my:row :my/row* {:t ?t :m (sum ?v)})) (?t :c/v* ?v))", "(sum ?v)"),
+        (
+            "(query (deduce (my:row :my/row* {:t ?t :m (sum ?v)})) (?t :c/v* ?v))",
+            "(sum ?v)",
+        ),
         (
             "(induce {:when   #{(?t :c/v* ?v)}
                       :assert #{(?t :out/m (max ?v))}})",

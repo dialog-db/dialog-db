@@ -134,10 +134,7 @@ async fn concluded(program: &str, out: &str) -> Result<Vec<String>> {
              (assert (c:1 :in/list {:a :y}))",
         )
         .await?;
-    Ok(notebook
-        .submit(&format!("(?x :{out} ?v)"))
-        .await?
-        .0)
+    Ok(notebook.submit(&format!("(?x :{out} ?v)")).await?.0)
 }
 
 /// What a refusal says to write is taken, and concludes the records the
@@ -760,9 +757,7 @@ async fn it_takes_a_whole_record_its_claim_describes() -> Result<()> {
                 "(rule (deduce (?t :{into} ?v)) (?t :{source} ?v)) (assert (c:1 :{source} {record}))"
             ))
             .await?;
-        let (rows, _) = notebook
-            .submit(&format!("(?t :{into} ?v)"))
-            .await?;
+        let (rows, _) = notebook.submit(&format!("(?t :{into} ?v)")).await?;
         assert_eq!(rows.len(), 1, "{source} into {into}: {rows:?}");
     }
     Ok(())

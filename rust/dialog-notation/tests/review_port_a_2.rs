@@ -69,9 +69,7 @@ async fn holding() -> Result<Notebook> {
 async fn a_keyed_entry_written_with_a_blank_among_several_relations_answers_the_entry() -> Result<()>
 {
     let mut notebook = holding().await?;
-    let (rows, _) = notebook
-        .submit(r#"(?x :t/name ?a :t/at* {"k" _})"#)
-        .await?;
+    let (rows, _) = notebook.submit(r#"(?x :t/name ?a :t/at* {"k" _})"#).await?;
     assert_eq!(rows, vec![r#"(x:1 :t/name "A" :t/at* {"k" y:1})"#]);
     Ok(())
 }
@@ -201,10 +199,7 @@ async fn selects_that_hit_neither_m1_nor_m2_answer_as_before() -> Result<()> {
             "(?x :t/tag* ?v)",
             vec![r#"(x:1 :t/tag* "p")"#, r#"(x:1 :t/tag* "q")"#],
         ),
-        (
-            "(?x :t/at* {?k ?v})",
-            vec![r#"(x:1 :t/at* {"k" y:1})"#],
-        ),
+        ("(?x :t/at* {?k ?v})", vec![r#"(x:1 :t/at* {"k" y:1})"#]),
         (
             "(?x :t/name ?a :t/num 7)",
             vec![r#"(x:1 :t/name "A" :t/num 7)"#],

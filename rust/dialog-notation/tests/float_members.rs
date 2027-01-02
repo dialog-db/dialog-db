@@ -130,10 +130,7 @@ async fn it_keeps_a_variable_written_into_a_float_member() -> Result<()> {
     ] {
         for (head, read) in [
             ("(?p :x/rec {:a ?v :b \"t\"})", "(?p :wide/rec ?r)"),
-            (
-                "(?p :x/keyed {\"k\" ?v})",
-                "(?p :wide/keyed {\"k\" ?r})",
-            ),
+            ("(?p :x/keyed {\"k\" ?v})", "(?p :wide/keyed {\"k\" ?r})"),
         ] {
             for rule in [
                 format!("(rule (deduce {head}) {premises})"),
@@ -279,7 +276,9 @@ async fn it_reads_a_peers_member_by_the_number_it_holds() -> Result<()> {
             ("(?p :hit/a ?n)".to_string(), &held),
             ("(?p :app/page ?h)".to_string(), &held),
             (
-                format!("(query (deduce (my:row :my/row* [?p ?t])) (?p :app/title ?t) (unless {pattern}))"),
+                format!(
+                    "(query (deduce (my:row :my/row* [?p ?t])) (?p :app/title ?t) (unless {pattern}))"
+                ),
                 &other,
             ),
         ] {

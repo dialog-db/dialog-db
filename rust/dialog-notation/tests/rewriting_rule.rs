@@ -40,9 +40,7 @@ const OPENED: &str = r#"(rule (deduce (?p :n/e "yes")) (?p :n/e "open"))"#;
 
 /// How many rules are set aside, and the rows of `pattern`.
 async fn said(notebook: &mut Notebook, pattern: &str) -> Result<(usize, Vec<String>)> {
-    let (aside, _) = notebook
-        .submit("(?r :rule/quarantined* ?c)")
-        .await?;
+    let (aside, _) = notebook.submit("(?r :rule/quarantined* ?c)").await?;
     let (mut rows, _) = notebook.submit(&asking(pattern)).await?;
     rows.sort();
     Ok((aside.len(), rows))

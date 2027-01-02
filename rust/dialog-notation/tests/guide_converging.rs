@@ -115,12 +115,7 @@ async fn it_elects_one_name_on_both_replicas() -> Result<()> {
         elected[0].contains("Rye bread") || elected[0].contains("Sourdough"),
         "{elected:?}"
     );
-    let lines = both(
-        &mut bob,
-        &mut alice,
-        "(item:3 :grocery/item ?line)",
-    )
-    .await?;
+    let lines = both(&mut bob, &mut alice, "(item:3 :grocery/item ?line)").await?;
     assert_eq!(lines.len(), 1, "{lines:?}");
 
     run(
@@ -145,12 +140,7 @@ async fn it_ticks_once_what_both_ticked() -> Result<()> {
     run(&mut alice, "(:grocery/toggle! {:item item:3})").await?;
     sync(&mut bob, &mut alice).await?;
     assert_eq!(
-        both(
-            &mut bob,
-            &mut alice,
-            "(item:3 :grocery/done ?done)"
-        )
-        .await?,
+        both(&mut bob, &mut alice, "(item:3 :grocery/done ?done)").await?,
         ["(item:3 :grocery/done true)"]
     );
     Ok(())
@@ -168,33 +158,18 @@ async fn it_keeps_both_amounts_and_picks_the_greatest() -> Result<()> {
     run(&mut alice, "(assert (item:3 :grocery/want* 3))").await?;
     sync(&mut bob, &mut alice).await?;
 
-    let one = both(
-        &mut bob,
-        &mut alice,
-        "(item:3 :grocery/quantity ?n)",
-    )
-    .await?;
+    let one = both(&mut bob, &mut alice, "(item:3 :grocery/quantity ?n)").await?;
     assert_eq!(one.len(), 1, "{one:?}");
     assert_eq!(
         both(&mut bob, &mut alice, "(item:3 :grocery/want* ?n)").await?,
         ["(item:3 :grocery/want* 2)", "(item:3 :grocery/want* 3)"]
     );
     assert_eq!(
-        both(
-            &mut bob,
-            &mut alice,
-            "(item:3 :grocery/want* (max ?n))"
-        )
-        .await?,
+        both(&mut bob, &mut alice, "(item:3 :grocery/want* (max ?n))").await?,
         ["(item:3 :grocery/want* 3)"]
     );
     assert_eq!(
-        both(
-            &mut bob,
-            &mut alice,
-            "(item:3 :grocery/want* (min ?n))"
-        )
-        .await?,
+        both(&mut bob, &mut alice, "(item:3 :grocery/want* (min ?n))").await?,
         ["(item:3 :grocery/want* 2)"]
     );
     assert_eq!(

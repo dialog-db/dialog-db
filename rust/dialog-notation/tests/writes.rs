@@ -921,11 +921,7 @@ async fn it_reads_a_member_as_it_reads_the_record() -> Result<()> {
                         "{at}"
                     );
                     assert_eq!(
-                        notebook
-                            .submit("(?t :out/derived* ?a)")
-                            .await?
-                            .0
-                            .len(),
+                        notebook.submit("(?t :out/derived* ?a)").await?.0.len(),
                         whole.len(),
                         "{at}: the rule"
                     );

@@ -117,10 +117,7 @@ async fn said<E: Writer>(notebook: &mut Notebook<E>, form: &str) -> String {
 
 /// The value a reader of no type gets: the winner of all of them.
 async fn winner<E: Writer>(notebook: &mut Notebook<E>) -> &'static str {
-    match said(notebook, "(?x :k/p ?r)")
-        .await
-        .contains(":done")
-    {
+    match said(notebook, "(?x :k/p ?r)").await.contains(":done") {
         true => ":done",
         false => "\"done\"",
     }
@@ -592,14 +589,8 @@ async fn it_elects_a_record_without_a_member_that_may_be_absent() -> Result<()> 
             let whole = said(&mut here, "(?x :k/p ?r)").await;
             assert_eq!(whole, format!("(c:1 :k/p {winner})"), "derived {derived}");
             for (read, expected) in [
-                (
-                    format!("(?x :k/p {READ})"),
-                    format!("(c:1 :k/p {wanted})"),
-                ),
-                (
-                    "(?x :o/v* ?v)".to_string(),
-                    format!("(c:1 :o/v* {number})"),
-                ),
+                (format!("(?x :k/p {READ})"), format!("(c:1 :k/p {wanted})")),
+                ("(?x :o/v* ?v)".to_string(), format!("(c:1 :o/v* {number})")),
             ] {
                 let answered = said(&mut here, &read).await;
                 if answered != expected {

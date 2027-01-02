@@ -180,9 +180,7 @@ async fn a_positional_read_over_a_shared_domain_reads_positions_only() -> Result
         dialog_query::Value::String("no entity".into()),
     )
     .await?;
-    let (rows, _) = notebook
-        .submit("(list:1 :list/item* {?at ?t})")
-        .await?;
+    let (rows, _) = notebook.submit("(list:1 :list/item* {?at ?t})").await?;
     assert_eq!(rows.len(), 1, "the appended member alone: {rows:?}");
     assert!(rows[0].contains("todo:a"), "{rows:?}");
     let (notes, _) = notebook.submit("(list:1 :list/note ?n)").await?;

@@ -62,10 +62,7 @@ const DEEP: &str = r#"(x:1 :t/name "A" :t/deep {:a {:b {:c {:d "D" :e 5}} :f 1}}
 fn deep_selects() -> Vec<(&'static str, Vec<&'static str>)> {
     vec![
         // Depth three and four in an open map.
-        (
-            r#"(?x :t/name ?a :t/deep {:a {:b {:c _}}})"#,
-            vec![DEEP],
-        ),
+        (r#"(?x :t/name ?a :t/deep {:a {:b {:c _}}})"#, vec![DEEP]),
         (
             r#"(?x :t/name ?a :t/deep {:a {:b {:c {:d _}}}})"#,
             vec![DEEP],

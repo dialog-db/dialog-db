@@ -173,8 +173,14 @@ async fn it_compares_non_numbers_as_before() -> Result<()> {
             "(query (deduce (my:row :my/row* [?p ?v])) (?p :a/any ?v) (?v = 1))",
             set(&["x:2", "x:5"]),
         ),
-        ("(query (deduce (my:row :my/row* [?p ?v])) (?p :a/any ?v) (?v = true))", set(&["x:3"])),
-        ("(query (deduce (my:row :my/row* [?p ?v])) (?p :a/any ?v) (?v = x:1))", set(&["x:4"])),
+        (
+            "(query (deduce (my:row :my/row* [?p ?v])) (?p :a/any ?v) (?v = true))",
+            set(&["x:3"]),
+        ),
+        (
+            "(query (deduce (my:row :my/row* [?p ?v])) (?p :a/any ?v) (?v = x:1))",
+            set(&["x:4"]),
+        ),
         (
             r#"(query (deduce (my:row :my/row* [?p ?v])) (?p :a/any ?v) (unless (?v = "1")))"#,
             set(&["x:2", "x:3", "x:4", "x:5"]),

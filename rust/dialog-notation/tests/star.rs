@@ -531,11 +531,7 @@ async fn it_elects_by_max_on_a_relation_written_in_full() -> Result<()> {
         .submit(r#"(assert (doc:a :doc/shared* {:rank 2 :title "Zebra"}))"#)
         .await?;
     assert_eq!(
-        rows(
-            &mut notebook,
-            "(?d :app-doc/card {:rank ?r :title ?t})"
-        )
-        .await?,
+        rows(&mut notebook, "(?d :app-doc/card {:rank ?r :title ?t})").await?,
         [r#"(doc:a :app-doc/card {:rank 10 :title "Ant"})"#]
     );
     Ok(())
@@ -585,27 +581,15 @@ async fn it_filters_on_the_elected_record_after_the_election() -> Result<()> {
     notebook.submit(ZEBRA).await?;
     notebook.submit(ANT).await?;
     assert_eq!(
-        rows(
-            &mut notebook,
-            r#"(?d :doc/card {:rank ?r :title "Ant"})"#
-        )
-        .await?,
+        rows(&mut notebook, r#"(?d :doc/card {:rank ?r :title "Ant"})"#).await?,
         [card("doc:a", 10, "Ant")]
     );
     assert_eq!(
-        rows(
-            &mut notebook,
-            "(?d :doc/card {:rank 10 :title ?t})"
-        )
-        .await?,
+        rows(&mut notebook, "(?d :doc/card {:rank 10 :title ?t})").await?,
         [card("doc:a", 10, "Ant")]
     );
     assert_eq!(
-        rows(
-            &mut notebook,
-            r#"(?d :doc/card {:rank ?r :title "Zebra"})"#
-        )
-        .await?,
+        rows(&mut notebook, r#"(?d :doc/card {:rank ?r :title "Zebra"})"#).await?,
         Vec::<String>::new(),
         "the losing title is no card"
     );
@@ -633,9 +617,7 @@ async fn it_picks_a_record_in_the_layer_the_head_names() -> Result<()> {
         .await?;
     let (plain, _) = book.submit("(?t :a/best {:rank ?r})").await?;
     assert_eq!(plain, Vec::<String>::new());
-    let (there, _) = book
-        .submit("(?t :a/best {:rank ?r} :in :session)")
-        .await?;
+    let (there, _) = book.submit("(?t :a/best {:rank ?r} :in :session)").await?;
     assert_eq!(there.len(), 1, "{there:?}");
     assert!(there[0].contains(":rank 4"), "{there:?}");
     Ok(())
@@ -672,9 +654,7 @@ async fn it_picks_among_values_of_several_types() -> Result<()> {
 /// `attribute`.
 async fn rules_reading(notebook: &mut Notebook, attribute: &str) -> Result<Vec<String>> {
     let rows = notebook
-        .submit(
-            "(concept :rule/reads :the dialog.rule/reads :as any) (?r :rule/reads* ?v)",
-        )
+        .submit("(concept :rule/reads :the dialog.rule/reads :as any) (?r :rule/reads* ?v)")
         .await?
         .0;
     let mut rules: Vec<String> = rows

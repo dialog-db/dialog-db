@@ -105,18 +105,13 @@ async fn it_reads_a_view_in_the_layer_its_premises_name() -> Result<()> {
         ("there", false, true),
         ("both", true, true),
     ] {
-        let rows = answered(&format!(
-            "{views} (todo:1 :todo/{view} {{:html ?h}})"
-        ))
-        .await?;
+        let rows = answered(&format!("{views} (todo:1 :todo/{view} {{:html ?h}})")).await?;
         assert_eq!(rows.len(), 1, "{view}: {rows:?}");
         assert_eq!(rows[0].contains("\"memory\""), memory, "{view}: {rows:?}");
         assert_eq!(rows[0].contains("\"session\""), session, "{view}: {rows:?}");
     }
     assert!(
-        answered("(todo:2 :todo/item {:html ?h})")
-            .await?
-            .is_empty(),
+        answered("(todo:2 :todo/item {:html ?h})").await?.is_empty(),
         "the title the session alone holds is not in the primary"
     );
     Ok(())
@@ -146,9 +141,7 @@ async fn it_reads_the_primary_where_a_rule_premise_names_no_layer() -> Result<()
         )
         .await?;
     let mut rows = notebook
-        .submit(
-            "(concept :todo/copied :the app.todo/copied :as text) (?t :todo/copied ?x)",
-        )
+        .submit("(concept :todo/copied :the app.todo/copied :as text) (?t :todo/copied ?x)")
         .await?
         .0;
     rows.sort();
@@ -231,9 +224,7 @@ async fn it_refuses_a_claim_that_says_a_layer() -> Result<()> {
             "{claim}: {refused:?}"
         );
         let held = notebook
-            .submit(
-                "(concept :todo/note :the app.todo/note :as text) (?t :todo/note ?x :in _)",
-            )
+            .submit("(concept :todo/note :the app.todo/note :as text) (?t :todo/note ?x :in _)")
             .await?
             .0;
         assert!(held.is_empty(), "{claim}: nothing is written: {held:?}");
@@ -346,9 +337,7 @@ async fn it_answers_a_rule_stored_with_a_blank_premise_as_stored() -> Result<()>
         .submit(&format!("{CLAIMS} (:grocery/toggle! {{:item item:1}})"))
         .await?;
     let rows = local
-        .submit(&format!(
-            "{CLAIMS} (item:1 :grocery/done ?d :in :memory)"
-        ))
+        .submit(&format!("{CLAIMS} (item:1 :grocery/done ?d :in :memory)"))
         .await?
         .0;
     assert_eq!(
@@ -385,10 +374,7 @@ async fn it_folds_what_the_primary_holds_where_a_direct_read_names_no_layer() ->
             "(?t :todo/tag* (distinct ?g))",
             r#"(todo:1 :todo/tag* #{"mtag"})"#,
         ),
-        (
-            "(?t :todo/tag* (count ?n))",
-            "(todo:1 :todo/tag* 1)",
-        ),
+        ("(?t :todo/tag* (count ?n))", "(todo:1 :todo/tag* 1)"),
     ] {
         let rows = notebook.submit(&format!("{tags} {select}")).await?.0;
         assert_eq!(rows, [expected], "{select}");
@@ -397,10 +383,7 @@ async fn it_folds_what_the_primary_holds_where_a_direct_read_names_no_layer() ->
         .submit(&format!("{tags} (:todo/poke! {{:item todo:1}})"))
         .await?;
     for (select, expected) in [
-        (
-            "(todo:1 :todo/counted ?n)",
-            "(todo:1 :todo/counted 1)",
-        ),
+        ("(todo:1 :todo/counted ?n)", "(todo:1 :todo/counted 1)"),
         (
             "(todo:1 :todo/tagged ?s)",
             r#"(todo:1 :todo/tagged #{"mtag"})"#,
@@ -430,10 +413,7 @@ async fn it_counts_in_the_premises_of_a_rule_that_writes() -> Result<()> {
     ] {
         notebook.submit(text).await?;
     }
-    let held = notebook
-        .submit("(?t :todo/counted ?n :in _)")
-        .await?
-        .0;
+    let held = notebook.submit("(?t :todo/counted ?n :in _)").await?.0;
     assert_eq!(held.len(), 2, "{held:?}");
     assert!(held[0].contains("(todo:8 :todo/counted 2"), "{held:?}");
     assert!(held[1].contains("(todo:9 :todo/counted 0"), "{held:?}");
@@ -480,9 +460,7 @@ async fn it_refuses_a_view_read_in_a_layer_a_variable_names() -> Result<()> {
             "{read}: {refused:?}"
         );
         let held = notebook
-            .submit(
-                "(concept :todo/note :the app.todo/note :as text) (?t :todo/note ?x :in _)",
-            )
+            .submit("(concept :todo/note :the app.todo/note :as text) (?t :todo/note ?x :in _)")
             .await?
             .0;
         assert!(held.is_empty(), "{read}: nothing is written: {held:?}");

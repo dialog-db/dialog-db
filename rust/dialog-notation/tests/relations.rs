@@ -86,10 +86,7 @@ async fn it_reads_back_facts_written_in_the_agreed_spelling() -> Result<()> {
         ]
     );
     assert_eq!(
-        notebook
-            .submit("(?i :grocery/card {:title ?t})")
-            .await?
-            .0,
+        notebook.submit("(?i :grocery/card {:title ?t})").await?.0,
         [r#"(item:1 :grocery/card {:title "Milk"})"#]
     );
     notebook.submit("(:grocery/pick! {:item item:1})").await?;
@@ -417,20 +414,8 @@ async fn it_refuses_a_claim_of_a_relation_named_in_full() -> Result<()> {
                  (concept :other/done :the demo.other/done :as boolean)",
             )
             .await?;
-        assert!(
-            notebook
-                .submit("(?i :grocery/done ?d)")
-                .await?
-                .0
-                .is_empty()
-        );
-        assert!(
-            notebook
-                .submit("(?i :other/done ?d)")
-                .await?
-                .0
-                .is_empty()
-        );
+        assert!(notebook.submit("(?i :grocery/done ?d)").await?.0.is_empty());
+        assert!(notebook.submit("(?i :other/done ?d)").await?.0.is_empty());
     }
     Ok(())
 }

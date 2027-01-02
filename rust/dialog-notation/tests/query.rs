@@ -129,10 +129,7 @@ async fn it_parts_a_set_a_read_names_members_of_and_builds_one_a_rule_concludes(
         report(&mut notebook, "(?e :s/v #{1 5})").await?,
         vec!["(s:1 :s/v #{1 5})"]
     );
-    for text in [
-        "(?e :s/v #{... ?a 5})",
-        "(?e :s/v #{5 ... ?a})",
-    ] {
+    for text in ["(?e :s/v #{... ?a 5})", "(?e :s/v #{5 ... ?a})"] {
         assert_eq!(
             report(&mut notebook, text).await?,
             vec!["(s:1 :s/v #{1 5})"],
@@ -596,31 +593,20 @@ async fn it_reads_and_writes_a_collection_an_entry_at_a_time() -> Result<()> {
         ]
     );
     assert!(
-        report(
-            &mut notebook,
-            "(notebook:2 :notebook/blocks* {?k ?b})"
-        )
-        .await?
-        .is_empty()
+        report(&mut notebook, "(notebook:2 :notebook/blocks* {?k ?b})")
+            .await?
+            .is_empty()
     );
     // The key as a constant reads one entry.
     assert_eq!(
-        report(
-            &mut notebook,
-            r#"(notebook:1 :notebook/blocks* {"N2" ?b})"#
-        )
-        .await?,
+        report(&mut notebook, r#"(notebook:1 :notebook/blocks* {"N2" ?b})"#).await?,
         vec![r#"(notebook:1 :notebook/blocks* {"N2" block:b})"#]
     );
     notebook
         .submit(r#"(assert (notebook:2 :notebook/blocks* {"N1" block:d}))"#)
         .await?;
     assert_eq!(
-        report(
-            &mut notebook,
-            "(notebook:2 :notebook/blocks* {?k ?b})"
-        )
-        .await?,
+        report(&mut notebook, "(notebook:2 :notebook/blocks* {?k ?b})").await?,
         vec![r#"(notebook:2 :notebook/blocks* {"N1" block:d})"#]
     );
     notebook

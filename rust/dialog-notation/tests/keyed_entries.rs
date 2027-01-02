@@ -147,10 +147,7 @@ async fn rules_on_different_text_keys_close_no_cycle() -> Result<()> {
         for done_first in [true, false] {
             let mut notebook = installed(LIST, &rules).await?;
             if done_first {
-                assert_eq!(
-                    answers(&mut notebook, "(?t :todo/done ?v)").await?,
-                    done
-                );
+                assert_eq!(answers(&mut notebook, "(?t :todo/done ?v)").await?, done);
             }
             assert_eq!(
                 answers(&mut notebook, r#"(?l :list/item* {"c" ?t})"#).await?,
@@ -194,10 +191,7 @@ async fn a_named_relation_and_an_entry_of_its_domain_close_no_cycle() -> Result<
         for done_first in [true, false] {
             let mut notebook = installed(DOMAIN, &rules).await?;
             if done_first {
-                assert_eq!(
-                    answers(&mut notebook, "(?t :todo/done ?v)").await?,
-                    done
-                );
+                assert_eq!(answers(&mut notebook, "(?t :todo/done ?v)").await?, done);
             }
             assert_eq!(
                 answers(&mut notebook, r#"(?t :todo/meta* {"seen" ?v})"#).await?,
@@ -287,9 +281,7 @@ async fn a_negation_cycle_through_one_entry_is_set_aside_from_every_end() -> Res
 async fn a_negation_cycle_through_one_entry_answers_without_the_newest_rule() -> Result<()> {
     let mut notebook = installed(LIST, &[READ_C, CONCLUDE_C]).await?;
     assert_eq!(
-        read(&mut notebook, r#"(?l :list/item* {"c" ?t})"#)
-            .await?
-            .0,
+        read(&mut notebook, r#"(?l :list/item* {"c" ?t})"#).await?.0,
         Vec::<String>::new()
     );
     assert_eq!(
@@ -299,9 +291,7 @@ async fn a_negation_cycle_through_one_entry_answers_without_the_newest_rule() ->
 
     let mut notebook = installed(LIST, &[CONCLUDE_C, READ_C]).await?;
     assert_eq!(
-        read(&mut notebook, r#"(?l :list/item* {"c" ?t})"#)
-            .await?
-            .0,
+        read(&mut notebook, r#"(?l :list/item* {"c" ?t})"#).await?.0,
         [
             r#"(list:todos :list/item* {"c" todo:x})"#,
             r#"(list:todos :list/item* {"c" todo:y})"#,
@@ -411,10 +401,7 @@ const TAG_RULES: [&str; 5] = [
 #[dialog_common::test]
 async fn a_recursion_of_an_entry_relation_alone_sets_nothing_aside_from_any_end() -> Result<()> {
     let ends: [(&str, &[&str]); 5] = [
-        (
-            "(?t :todo/done ?v)",
-            &[r#"(todo:x :todo/done "y")"#],
-        ),
+        ("(?t :todo/done ?v)", &[r#"(todo:x :todo/done "y")"#]),
         (
             r#"(?t :todo/meta* {"seen" ?v})"#,
             &[r#"(todo:y :todo/meta* {"seen" "x"})"#],
@@ -477,10 +464,7 @@ async fn an_entry_relation_reading_the_collection_whole_closes_no_cycle_from_any
         r#"(rule (deduce (?t :todo/tag* "from-meta")) (?t :todo/meta* {?k ?v}))"#,
     ];
     let ends: [(&str, &[&str]); 4] = [
-        (
-            "(?t :todo/done ?v)",
-            &[r#"(todo:x :todo/done "y")"#],
-        ),
+        ("(?t :todo/done ?v)", &[r#"(todo:x :todo/done "y")"#]),
         (
             r#"(?t :todo/meta* {"seen" ?v})"#,
             &[r#"(todo:y :todo/meta* {"seen" "x"})"#],
@@ -700,10 +684,7 @@ async fn it_sets_aside_no_rule_on_other_keys_of_a_collection_on_a_cycle() -> Res
       (?l :list/item* {"a" ?x})
       (?x :todo/next ?r))"#;
     let ends: [(&str, &[&str]); 4] = [
-        (
-            "(?t :todo/done ?v)",
-            &[r#"(todo:x :todo/done "y")"#],
-        ),
+        ("(?t :todo/done ?v)", &[r#"(todo:x :todo/done "y")"#]),
         (
             r#"(?l :list/item* {"c" ?t})"#,
             &[r#"(list:todos :list/item* {"c" todo:y})"#],

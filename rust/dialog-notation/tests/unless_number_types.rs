@@ -99,8 +99,12 @@ async fn it_hides_the_same_rows_over_few_as_over_many() -> Result<()> {
                         let mut notebook = notebook(&claims, &facts).await?;
                         for read in [
                             "(?p :a/v ?v)".to_string(),
-                            format!("(query (deduce (my:row :my/row* [?p ?v])) (?p :a/v ?v) (?p {over} ?v))"),
-                            format!("(query (deduce (my:row :my/row* [?p ?v])) (?p :a/v ?v) (unless (?p {over} ?v)))"),
+                            format!(
+                                "(query (deduce (my:row :my/row* [?p ?v])) (?p :a/v ?v) (?p {over} ?v))"
+                            ),
+                            format!(
+                                "(query (deduce (my:row :my/row* [?p ?v])) (?p :a/v ?v) (unless (?p {over} ?v)))"
+                            ),
                         ] {
                             let (found, _) = notebook.submit(&read).await?;
                             said.push(subjects(&found).len());

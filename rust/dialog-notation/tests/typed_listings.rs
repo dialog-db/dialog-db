@@ -211,10 +211,7 @@ async fn it_filters_before_the_election() -> Result<()> {
             .await?
             .0;
         assert_eq!(listed, [format!("(t:1 :x/state :{case})")]);
-        let written = main
-            .submit(&format!("(?t :x/state :{case})"))
-            .await?
-            .0;
+        let written = main.submit(&format!("(?t :x/state :{case})")).await?.0;
         passed += written.len();
     }
     assert_eq!(passed, 1, "a value written finds the elected one alone");
@@ -378,7 +375,9 @@ async fn it_matches_what_is_missing_from_listings_that_share_no_case() -> Result
         let body: Vec<&str> = order.iter().map(|at| reads[*at]).collect();
         let body = body.join(" ");
         let selected = notebook
-            .submit(&format!("(query (deduce (my:row :my/row* [?s ?u])) (?s :c/text ?u) {body})"))
+            .submit(&format!(
+                "(query (deduce (my:row :my/row* [?s ?u])) (?s :c/text ?u) {body})"
+            ))
             .await?
             .0;
         assert_eq!(selected, ["[s:none \"none\"]"], "{body}");
@@ -732,10 +731,7 @@ async fn it_answers_a_select_of_several_premises_as_a_rule() -> Result<()> {
 
     for (at, (body, held)) in asked.iter().enumerate() {
         let selected = main.submit(&asking(body)).await?.0;
-        let ruled = main
-            .submit(&format!("(?t :out/v* [{at}])"))
-            .await?
-            .0;
+        let ruled = main.submit(&format!("(?t :out/v* [{at}])")).await?.0;
         assert_eq!(selected.len(), *held, "{body}: {selected:?}");
         assert_eq!(ruled.len(), *held, "{body}: {ruled:?}");
     }
@@ -852,10 +848,7 @@ async fn it_reads_the_listing_of_a_variable_nothing_else_uses() -> Result<()> {
     let mut wrong = Vec::new();
     for (at, (body, holds)) in asked.iter().enumerate() {
         let rule = held.contains(&format!("(t:1 :out/holds* [:rule {at}])"));
-        let concept = notebook
-            .submit(&format!("(?t :k/c{at}* ?c)"))
-            .await?
-            .0;
+        let concept = notebook.submit(&format!("(?t :k/c{at}* ?c)")).await?.0;
         let select = notebook.submit(&asking(body)).await?.0;
         for (form, found) in [
             ("rule", rule),
@@ -915,10 +908,7 @@ async fn it_filters_before_the_election_within_unless() -> Result<()> {
                     format!("(?t :c/n* ?v) (unless (?t :{relation}/one (#[:{case}] {term})))");
                 main.submit(&format!("(rule (deduce (?t :out/v* [{at} ?v])) {body})"))
                     .await?;
-                let rule = main
-                    .submit(&format!("(?t :out/v* [{at} ?v])"))
-                    .await?
-                    .0;
+                let rule = main.submit(&format!("(?t :out/v* [{at} ?v])")).await?.0;
                 let expected: Vec<String> = expected
                     .iter()
                     .map(|held| format!("(t:1 :out/v* [{at} :{held}])"))

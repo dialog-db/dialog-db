@@ -208,10 +208,7 @@ async fn it_refuses_markup_and_handlers_a_page_must_not_get() -> Result<()> {
         assert!(variant(&refused), "{markup}: {refused:?}");
         assert!(format!("{refused}").contains(said), "{markup}: {refused:?}");
         assert!(
-            notebook
-                .submit("(item:4 :grocery/bad ?row)")
-                .await
-                .is_err(),
+            notebook.submit("(item:4 :grocery/bad ?row)").await.is_err(),
             "{markup}: a view was kept"
         );
     }
@@ -415,11 +412,7 @@ async fn it_leaves_out_what_is_marked_where_a_quantity_is_missing() -> Result<()
     .await?;
     run(&mut notebook, LINE).await?;
     assert_eq!(
-        run(
-            &mut notebook,
-            "(?item :grocery/line {:html ?line})"
-        )
-        .await?,
+        run(&mut notebook, "(?item :grocery/line {:html ?line})").await?,
         [
             r#"(item:1 :grocery/line {:html [:li "Oat milk" [:b 2]]})"#,
             r#"(item:2 :grocery/line {:html [:li "Eggs"]})"#

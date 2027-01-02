@@ -794,8 +794,14 @@ async fn it_types_a_variable_read_by_several_claims_by_all_of_them() -> Result<(
     )
     .await?;
     for (read, expected) in [
-        ("(query (deduce (my:row :my/row* [?p ?x])) (?p :a/any ?x) (?p :a/f2 ?x))", vec!["x:1"]),
-        ("(query (deduce (my:row :my/row* [?p ?x])) (?p :a/f2 ?x) (?p :a/any ?x))", vec!["x:1"]),
+        (
+            "(query (deduce (my:row :my/row* [?p ?x])) (?p :a/any ?x) (?p :a/f2 ?x))",
+            vec!["x:1"],
+        ),
+        (
+            "(query (deduce (my:row :my/row* [?p ?x])) (?p :a/f2 ?x) (?p :a/any ?x))",
+            vec!["x:1"],
+        ),
         (
             "(query (deduce (my:row :my/row* [?p ?x])) (?p :a/any ?x) (?p :a/f2 ?x) (?x <= 0.1) (?x >= 0.1))",
             vec!["x:1"],
@@ -845,7 +851,10 @@ async fn it_types_a_variable_read_by_several_claims_by_all_of_them() -> Result<(
         ));
     }
     for (read, expected) in [
-        ("(query (deduce (my:row :my/row* [?p ?v])) (?p :dst/any ?v) (?v = 0.1))", vec!["x:1"]),
+        (
+            "(query (deduce (my:row :my/row* [?p ?v])) (?p :dst/any ?v) (?v = 0.1))",
+            vec!["x:1"],
+        ),
         (
             "(query (deduce (my:row :my/row* [?p ?v])) (?p :dst/any ?v) (?v = 0.10000000149011612))",
             vec![],

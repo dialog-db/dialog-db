@@ -152,13 +152,7 @@ async fn answers_however_deep<E: Writer>(
         "the branch opened again answers"
     );
     assert_eq!(
-        answers(
-            &mut analyzer,
-            &branch,
-            operator,
-            "(?n :note/body ?b)"
-        )
-        .await?,
+        answers(&mut analyzer, &branch, operator, "(?n :note/body ?b)").await?,
         [r#"(note:a :note/body "kept")"#],
         "an unrelated read answers as before"
     );

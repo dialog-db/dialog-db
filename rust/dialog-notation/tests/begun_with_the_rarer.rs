@@ -251,10 +251,22 @@ async fn it_waits_for_a_few_trips_whichever_relation_has_the_rarer_value() -> Re
     let _alone = simulation::counting().await;
     let joins = [
         // 900 is of the entity at 800, which has 4 as well.
-        ("(query (deduce (my:row :my/row* {:p ?p})) (?p :a/v* 4) (?p :b/v* 900))", 3),
-        ("(query (deduce (my:row :my/row* {:p ?p})) (?p :a/v* 900) (?p :b/v* 4))", 3),
-        ("(query (deduce (my:row :my/row* {:p ?p})) (?p :b/v* 900) (?p :a/v* 4))", 3),
-        ("(query (deduce (my:row :my/row* {:p ?p})) (?p :b/v* 4) (?p :a/v* 900))", 3),
+        (
+            "(query (deduce (my:row :my/row* {:p ?p})) (?p :a/v* 4) (?p :b/v* 900))",
+            3,
+        ),
+        (
+            "(query (deduce (my:row :my/row* {:p ?p})) (?p :a/v* 900) (?p :b/v* 4))",
+            3,
+        ),
+        (
+            "(query (deduce (my:row :my/row* {:p ?p})) (?p :b/v* 900) (?p :a/v* 4))",
+            3,
+        ),
+        (
+            "(query (deduce (my:row :my/row* {:p ?p})) (?p :b/v* 4) (?p :a/v* 900))",
+            3,
+        ),
         (
             "(query (deduce (my:row :my/row* {:p ?p})) (?p :a/v* \"most\") (?p :b/v* \"t900\"))",
             3,

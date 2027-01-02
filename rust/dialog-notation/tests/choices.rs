@@ -229,10 +229,7 @@ async fn it_refuses_a_choice_where_a_value_stands() -> Result<()> {
     notebook
         .submit("(assert (t:1 :t/any '#[:open :done]))")
         .await?;
-    for select in [
-        "(?t :t/any ?form)",
-        "(?t :t/any '(variant :open :done))",
-    ] {
+    for select in ["(?t :t/any ?form)", "(?t :t/any '(variant :open :done))"] {
         assert_eq!(
             answers(&mut notebook, select).await?,
             ["(t:1 :t/any '#[:open :done])"],

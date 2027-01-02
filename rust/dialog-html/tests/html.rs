@@ -562,12 +562,7 @@ async fn it_writes_a_boolean_into_an_aria_or_data_attribute_as_text() -> Result<
     )
     .await?;
     assert_eq!(
-        once(
-            &notebook,
-            PRESSED,
-            "(?t :toggle/item {:html ?item})"
-        )
-        .await?,
+        once(&notebook, PRESSED, "(?t :toggle/item {:html ?item})").await?,
         concat!(
             r#"<button aria-pressed="false" data-active="false">Bold</button>"#,
             r#"<button aria-pressed="true" data-active="true" hidden="">Italic</button>"#
@@ -604,12 +599,7 @@ async fn it_draws_an_absent_optional_field_as_nothing() -> Result<()> {
     )
     .await?;
     assert_eq!(
-        once(
-            &notebook,
-            ACCOUNTS,
-            "(?a :account/row {:html ?row})"
-        )
-        .await?,
+        once(&notebook, ACCOUNTS, "(?a :account/row {:html ?row})").await?,
         r#"<li>ann<span title="2026">2026</span></li><li>bob</li>"#
     );
     Ok(())
@@ -639,12 +629,7 @@ async fn it_draws_what_is_marked_only_where_it_has_a_value() -> Result<()> {
     )
     .await?;
     assert_eq!(
-        once(
-            &notebook,
-            marked,
-            "(?a :account/line {:html ?line})"
-        )
-        .await?,
+        once(&notebook, marked, "(?a :account/line {:html ?line})").await?,
         concat!(
             r#"<li title="late" data-note="n:late">ann<b>late</b><i>late</i></li>"#,
             r#"<li>bob<i></i></li>"#,
@@ -668,12 +653,7 @@ async fn it_draws_an_empty_optional_field_as_there() -> Result<()> {
     )
     .await?;
     assert_eq!(
-        once(
-            &notebook,
-            ACCOUNTS,
-            "(?a :account/row {:html ?row})"
-        )
-        .await?,
+        once(&notebook, ACCOUNTS, "(?a :account/row {:html ?row})").await?,
         r#"<li>ann<span title=""></span></li><li>bob</li>"#
     );
     Ok(())

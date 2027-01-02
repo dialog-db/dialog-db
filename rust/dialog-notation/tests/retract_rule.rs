@@ -125,10 +125,7 @@ async fn stored<E: Writer>(
             analyzer,
             branch,
             operator,
-            &format!(
-                "{} ({rule} :rule/{attribute}* ?v)",
-                index_claim(attribute)
-            ),
+            &format!("{} ({rule} :rule/{attribute}* ?v)", index_claim(attribute)),
         )
         .await?
         {
@@ -724,13 +721,7 @@ async fn refuses_where_no_rule_is<E: Writer>(branch: &Branch, operator: &E) -> R
         }
     }
     assert_eq!(
-        submit(
-            &mut analyzer,
-            branch,
-            operator,
-            "(?t :todo/title ?x)"
-        )
-        .await?,
+        submit(&mut analyzer, branch, operator, "(?t :todo/title ?x)").await?,
         vec![r#"(todo:1 :todo/title "milk")"#],
         "todo:1 is untouched, and nothing beside is written"
     );

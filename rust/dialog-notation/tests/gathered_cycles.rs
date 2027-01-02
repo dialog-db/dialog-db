@@ -71,9 +71,7 @@ async fn it_sets_aside_a_rule_of_a_gathering_cycle_two_replicas_close() -> Resul
             let pull = other.branch.pull(Download::MinimalRanges);
             pull.perform(&other.operator).await?;
 
-            let (aside, _) = other
-                .submitted("(?r :rule/quarantined* ?c)")
-                .await?;
+            let (aside, _) = other.submitted("(?r :rule/quarantined* ?c)").await?;
             let [aside] = &aside[..] else {
                 anyhow::bail!("{theirs} {ours}: {aside:?}");
             };

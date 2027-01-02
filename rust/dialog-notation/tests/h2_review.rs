@@ -189,8 +189,14 @@ async fn it_narrows_only_undeclared_fields_and_keeps_text_and_bounds_apart() -> 
             "(query (deduce (my:row :my/row* [?p ?v])) (?p :a/any ?v) (?v > 0.2) (?q :r/f2 ?v))",
             vec!["x:4"],
         ),
-        ("(query (deduce (my:row :my/row* [?q ?v])) (?q :r/f2 ?v) (?p :a/n ?v))", vec!["y:3"]),
-        ("(query (deduce (my:row :my/row* [?p ?v])) (?p :a/n ?v) (?q :r/f2 ?v))", vec!["n:1"]),
+        (
+            "(query (deduce (my:row :my/row* [?q ?v])) (?q :r/f2 ?v) (?p :a/n ?v))",
+            vec!["y:3"],
+        ),
+        (
+            "(query (deduce (my:row :my/row* [?p ?v])) (?p :a/n ?v) (?q :r/f2 ?v))",
+            vec!["n:1"],
+        ),
         (
             r#"(query (deduce (my:row :my/row* [?p ?v])) (?p :a/any ?v) (?v = "0.1"))"#,
             vec!["x:3"],

@@ -469,7 +469,9 @@ async fn it_sets_aside_a_stored_rule_that_writes_what_it_counts() -> Result<()> 
     let (rows, _) = notebook.submit("(?l :list/name ?v)").await?;
     assert_eq!(rows.len(), 2, "{rows:?}");
     let (said, _) = notebook
-        .submit("(concept :rule/invalid :the dialog.rule/invalid :as text) (?r :rule/invalid* ?why)")
+        .submit(
+            "(concept :rule/invalid :the dialog.rule/invalid :as text) (?r :rule/invalid* ?why)",
+        )
         .await?;
     assert!(
         matches!(&said[..], [why] if why.contains(named.entity().as_str())

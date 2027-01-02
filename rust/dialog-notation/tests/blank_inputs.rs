@@ -350,7 +350,9 @@ async fn it_runs_a_blank_that_needs_no_value() -> Result<()> {
         assert_eq!(answered.0, ["(c:1 :o/r* 1)"], "{premise}");
         // A select answers by the same premises as the rule.
         let answered = notebook
-            .submit(&format!("(query (deduce (my:row :my/row* [?e ?a])) (?e :c/v ?a) {premise})"))
+            .submit(&format!(
+                "(query (deduce (my:row :my/row* [?e ?a])) (?e :c/v ?a) {premise})"
+            ))
             .await?;
         assert_eq!(answered.0, ["[c:1 3]"], "{premise}");
     }

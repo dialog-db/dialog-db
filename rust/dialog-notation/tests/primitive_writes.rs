@@ -256,12 +256,7 @@ async fn it_writes_what_a_claim_takes() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     notebook.submit(&held()).await?;
     for (the, is, select, row) in [
-        (
-            ":xyz.c/t",
-            r#""x""#,
-            "(?e :c/t ?x)",
-            r#"(c:1 :c/t "x")"#,
-        ),
+        (":xyz.c/t", r#""x""#, "(?e :c/t ?x)", r#"(c:1 :c/t "x")"#),
         (":xyz.c/n", "7", "(?e :c/n ?x)", "(c:1 :c/n 7)"),
         (
             ":xyz.c/r",
@@ -276,18 +271,8 @@ async fn it_writes_what_a_claim_takes() -> Result<()> {
             "(?e :c/two ?x)",
             r#"(c:1 :c/two "x")"#,
         ),
-        (
-            ":xyz.c/two",
-            "9",
-            "(?e :c/deux ?x)",
-            "(c:1 :c/deux 9)",
-        ),
-        (
-            ":xyz.c/any",
-            "true",
-            "(?e :c/any ?x)",
-            "(c:1 :c/any true)",
-        ),
+        (":xyz.c/two", "9", "(?e :c/deux ?x)", "(c:1 :c/deux 9)"),
+        (":xyz.c/any", "true", "(?e :c/any ?x)", "(c:1 :c/any true)"),
     ] {
         let text = wrote(the, is);
         let (_, said) = notebook.submit(&text).await?;
@@ -418,11 +403,7 @@ async fn it_asks_the_claims_of_an_entry_and_of_its_collection() -> Result<()> {
         );
         for (is, select, row) in [
             (r#""x""#, "(?e :k/a ?x)", r#"(c:1 :k/a "x")"#),
-            (
-                "7",
-                r#"(?e :c/k {"a" ?x})"#,
-                r#"(c:1 :c/k {"a" 7})"#,
-            ),
+            ("7", r#"(?e :c/k {"a" ?x})"#, r#"(c:1 :c/k {"a" 7})"#),
         ] {
             let text = wrote(the, is);
             notebook.submit(&text).await?;

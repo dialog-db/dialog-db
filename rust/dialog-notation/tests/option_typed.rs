@@ -309,8 +309,7 @@ async fn it_answers_option_reads_of_no_common_type_where_all_are_missing() -> Re
     assert_eq!(rows, [r#"(z:2 :c/x {:t "two"})"#], "{rows:?}");
     let rows = answered(&mut notebook, "(?p :dst/any ?v)").await?;
     assert_eq!(rows, [r#"(z:2 :dst/any "two")"#], "{rows:?}");
-    let tied =
-        "(query (deduce (my:row :my/row* {:p ?p :t ?t})) (?p :a/t ?t) (?p :a/n (option ?v)) (?p :a/b (option ?w)) (?v = ?w))";
+    let tied = "(query (deduce (my:row :my/row* {:p ?p :t ?t})) (?p :a/t ?t) (?p :a/n (option ?v)) (?p :a/b (option ?w)) (?v = ?w))";
     let refused = refusals(tied);
     assert!(refused.is_empty(), "{tied}: {refused:?}");
     let rows = answered(&mut notebook, tied).await?;

@@ -71,8 +71,9 @@ async fn grow(notebook: &mut Notebook) -> Result<Entity> {
             .collect();
         notebook.submit(&facts.join("\n")).await?;
         let root = root(notebook)?;
-        let index =
-            format!("(query (deduce (my:row :my/row* [?v])) (fill:0 :fill/v ?v) ({root} tree-node {{:kind \"index\"}}))");
+        let index = format!(
+            "(query (deduce (my:row :my/row* [?v])) (fill:0 :fill/v ?v) ({root} tree-node {{:kind \"index\"}}))"
+        );
         if !rows(notebook, &index).await?.is_empty() {
             return Ok(root);
         }
@@ -144,11 +145,7 @@ fn refused(text: &str) -> Result<Vec<Error>> {
 async fn it_reads_the_nodes_a_rule_is_given() -> Result<()> {
     let (mut notebook, root) = grown().await?;
     notebook.submit(RULES).await?;
-    assert!(
-        rows(&mut notebook, "(?n :node/kind ?k)")
-            .await?
-            .is_empty()
-    );
+    assert!(rows(&mut notebook, "(?n :node/kind ?k)").await?.is_empty());
 
     notebook
         .submit(&format!("(assert (look:1 :look/open* {root}))"))
@@ -182,10 +179,7 @@ async fn it_reads_the_nodes_a_rule_is_given() -> Result<()> {
             .submit(&format!("(retract (look:1 :look/open* {open}))"))
             .await?;
     }
-    for select in [
-        "(?n :node/kind ?k)",
-        "(?e :entry/state ?s)",
-    ] {
+    for select in ["(?n :node/kind ?k)", "(?e :entry/state ?s)"] {
         assert!(rows(&mut notebook, select).await?.is_empty(), "{select}");
     }
     Ok(())
@@ -210,7 +204,8 @@ async fn it_reads_a_node_in_a_select() -> Result<()> {
         let written = format!("(?n tree-span {{:at {at} :node ?c}})");
         let tied = format!("(?n tree-span {{:at ?at :node ?c}}) (?at = {at})");
         for read in [written, tied] {
-            let select = format!("(query (deduce (my:row :my/row* [?l ?n])) (?l :look/open* ?n) {read})");
+            let select =
+                format!("(query (deduce (my:row :my/row* [?l ?n])) (?l :look/open* ?n) {read})");
             let answered = rows(&mut notebook, &select).await?;
             assert_eq!(answered.len(), found, "{select}");
         }
@@ -320,10 +315,7 @@ fn it_refuses_a_read_of_no_node_named() -> Result<()> {
         );
     }
     let alone = refused("(?n tree-node {:kind ?k})")?;
-    assert!(
-        matches!(alone.as_slice(), [Error::Unshown(_, None)]),
-        "{alone:?}"
-    );
+    assert!(matches!(alone.as_slice(), [Error::Unshown(_)]), "{alone:?}");
     for text in [
         "(rule (deduce (look:1 :node/kind ?k)) (_ tree-node {:kind ?k}))",
         "(rule (deduce (look:1 :node/kind ?k)) ({:of _} tree-node {:kind ?k}))",

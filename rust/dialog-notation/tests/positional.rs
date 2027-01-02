@@ -79,10 +79,7 @@ const TITLES: &str = r#"
 /// first frame to.
 pub async fn folded(notebook: &Notebook) -> Result<String> {
     let analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
-    let checked = check(
-        &analyzer,
-        &format!("{LIST}\n(list:1 :list/view ?v)"),
-    );
+    let checked = check(&analyzer, &format!("{LIST}\n(list:1 :list/view ?v)"));
     let subscription: Subscription = Subscription::edits(&analyzer, &checked)?
         .into_iter()
         .next()
@@ -160,9 +157,7 @@ async fn it_writes_and_reads_members_at_positions() -> Result<()> {
         .await?;
     assert_eq!(at_b.len(), 1, "{at_b:?}");
     assert!(at_b[0].ends_with("todo:b})"), "{at_b:?}");
-    let (every, _) = notebook
-        .submit("(?l :list/item* {?at ?t})")
-        .await?;
+    let (every, _) = notebook.submit("(?l :list/item* {?at ?t})").await?;
     assert_eq!(every.len(), 3, "{every:?}");
     assert_eq!(
         folded(&notebook).await?,
@@ -401,9 +396,7 @@ async fn it_refuses_a_positional_relation_without_a_star() -> Result<()> {
         );
     }
     for name in [":list/item*", ":list/slot*"] {
-        let (every, _) = notebook
-            .submit(&format!("(?l {name} {{?at ?t}})"))
-            .await?;
+        let (every, _) = notebook.submit(&format!("(?l {name} {{?at ?t}})")).await?;
         assert!(every.is_empty(), "nothing was written: {every:?}");
     }
     Ok(())
@@ -425,9 +418,7 @@ async fn it_refuses_a_member_keyed_by_what_is_no_position() -> Result<()> {
             "{text}: {error:?}"
         );
     }
-    let (every, _) = notebook
-        .submit("(?l :list/item* {?at ?t})")
-        .await?;
+    let (every, _) = notebook.submit("(?l :list/item* {?at ?t})").await?;
     assert!(every.is_empty(), "nothing was written: {every:?}");
     Ok(())
 }

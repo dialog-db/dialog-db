@@ -27,9 +27,14 @@ fn is_resolver(item: &Syntax) -> bool {
 }
 
 /// Whether `form`, which stands by itself in a text, asks for the facts it
-/// fits: it is a fact, with a subject, and no command.
+/// fits: it is a fact with a subject. One of a command says a variable or `_`
+/// too: with neither, it was written to send the command.
 pub(crate) fn stands_alone(form: &Syntax) -> bool {
-    is_fact(form) && !super::subjectless(form) || is_resolver(form)
+    let sends = || {
+        let (_, relation, _) = super::fact_parts(form)?;
+        Some(relation.as_label()?.ends_with('!') && !super::core::open(form))
+    };
+    is_fact(form) && !super::subjectless(form) && sends() != Some(true) || is_resolver(form)
 }
 
 /// Whether any premise in `items` asks a supplied formula (`syntax-read`,
@@ -283,12 +288,7 @@ fn lowered(
             || super::typed(&first).is_some()
             || first.applies() == Some("unless");
         let error = match premise {
-            true => {
-                let shown = |item: &&Syntax| is_fact(item) || is_resolver(item);
-                let fact = operand.items.iter().find(shown);
-                let select = fact.map(|fact| super::answer::said(fact, &operand.items));
-                Error::Unshown(first.to_string(), select)
-            }
+            true => Error::Unshown(first.to_string()),
             false => Error::Unknown(first.to_string()),
         };
         return Err((vec![Segment::Item(0)], error).into());
@@ -304,7 +304,7 @@ fn lowered(
     // finds stored forms by a pattern, `(?def :syntax `(app/x ?y))`: it is read
     // by a supplied formula, which no stored rule may hold.
     let mut projected = if answered {
-        super::answer::row(tree, asks_supplied(&operand.items[1..]))
+        super::answer::row(tree)
     } else if asks_supplied(&operand.items[1..])
         && let Some((Some(subject), relation, mut value)) = super::fact_parts(first)
         && let Some(name) = relation.as_label()

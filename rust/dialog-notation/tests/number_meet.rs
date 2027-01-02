@@ -519,11 +519,26 @@ async fn it_joins_a_concluded_relation_by_exact_value() -> Result<()> {
             "(query (deduce (my:row :my/row* [?p ?y])) (?p :df/v ?y) (?q :a/n ?y))",
             set(&["f:1", "f:3"]),
         ),
-        ("(query (deduce (my:row :my/row* [n:2 ?y])) (n:2 :a/n ?y) (?p :df/v ?y))", set(&[])),
-        ("(query (deduce (my:row :my/row* [?q ?y])) (?q :a/i ?y) (?p :df/v ?y))", set(&["i:1"])),
-        ("(query (deduce (my:row :my/row* [?p ?y])) (?p :df/v ?y) (?q :a/i ?y))", set(&["f:1"])),
-        ("(query (deduce (my:row :my/row* [z:9 ?y])) (z:9 :a/n ?y) (?p :df/v ?y))", set(&[])),
-        ("(query (deduce (my:row :my/row* [?p ?y])) (?p :df/v ?y) (z:9 :dn/v ?y))", set(&[])),
+        (
+            "(query (deduce (my:row :my/row* [n:2 ?y])) (n:2 :a/n ?y) (?p :df/v ?y))",
+            set(&[]),
+        ),
+        (
+            "(query (deduce (my:row :my/row* [?q ?y])) (?q :a/i ?y) (?p :df/v ?y))",
+            set(&["i:1"]),
+        ),
+        (
+            "(query (deduce (my:row :my/row* [?p ?y])) (?p :df/v ?y) (?q :a/i ?y))",
+            set(&["f:1"]),
+        ),
+        (
+            "(query (deduce (my:row :my/row* [z:9 ?y])) (z:9 :a/n ?y) (?p :df/v ?y))",
+            set(&[]),
+        ),
+        (
+            "(query (deduce (my:row :my/row* [?p ?y])) (?p :df/v ?y) (z:9 :dn/v ?y))",
+            set(&[]),
+        ),
         (
             "(query (deduce (my:row :my/row* [z:9 ?y])) (z:9 :a/n ?y) (?p :di/v ?y))",
             set(&["z:9"]),

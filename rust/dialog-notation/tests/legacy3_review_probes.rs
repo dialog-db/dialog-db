@@ -365,7 +365,9 @@ async fn it_compares_a_peers_edge_values_as_they_are_stored() -> Result<()> {
                 answer(&|v| v == c),
             ),
             (
-                format!("(query (deduce (my:row :my/row* [?p ?v])) (?p :p/a ?v) (unless (?v = {literal})))"),
+                format!(
+                    "(query (deduce (my:row :my/row* [?p ?v])) (?p :p/a ?v) (unless (?v = {literal})))"
+                ),
                 answer(&|v| v != c),
             ),
             (
@@ -373,7 +375,9 @@ async fn it_compares_a_peers_edge_values_as_they_are_stored() -> Result<()> {
                 answer(&|v| v < c),
             ),
             (
-                format!("(query (deduce (my:row :my/row* [?p ?v])) (?p :p/a ?v) (?v <= {literal}))"),
+                format!(
+                    "(query (deduce (my:row :my/row* [?p ?v])) (?p :p/a ?v) (?v <= {literal}))"
+                ),
                 answer(&|v| v <= c),
             ),
             (
@@ -381,20 +385,28 @@ async fn it_compares_a_peers_edge_values_as_they_are_stored() -> Result<()> {
                 answer(&|v| v > c),
             ),
             (
-                format!("(query (deduce (my:row :my/row* [?p ?v])) (?p :p/a ?v) (?v >= {literal}))"),
+                format!(
+                    "(query (deduce (my:row :my/row* [?p ?v])) (?p :p/a ?v) (?v >= {literal}))"
+                ),
                 answer(&|v| v >= c),
             ),
             ("(?p :hit/a ?n)".to_string(), answer(&|v| v < c)),
             (
-                format!("(query (deduce (my:row :my/row* [?p ?t])) (?p :app/title ?t) (unless (?p :p/a {literal})))"),
+                format!(
+                    "(query (deduce (my:row :my/row* [?p ?t])) (?p :app/title ?t) (unless (?p :p/a {literal})))"
+                ),
                 without(answer(&|v| v == c)),
             ),
             (
-                format!("(query (deduce (my:row :my/row* [?p ?v])) (?p :p/a ?v) (unless (?v = {literal})))"),
+                format!(
+                    "(query (deduce (my:row :my/row* [?p ?v])) (?p :p/a ?v) (unless (?v = {literal})))"
+                ),
                 answer(&|v| v != c),
             ),
             (
-                format!("(query (deduce (my:row :my/row* [?p ?v])) (?p :p/a ?v) (unless (?v < {literal})))"),
+                format!(
+                    "(query (deduce (my:row :my/row* [?p ?v])) (?p :p/a ?v) (unless (?v < {literal})))"
+                ),
                 answer(&|v| v >= c),
             ),
         ];
@@ -475,11 +487,20 @@ async fn it_reads_unsized_claims_as_stored() -> Result<()> {
     .await?;
     for (read, expected) in [
         ("(?p :src/f 0.1)", vec!["x:1"]),
-        ("(query (deduce (my:row :my/row* [?p ?v])) (?p :src/f ?v) (?v = 0.1))", vec!["x:1"]),
-        ("(query (deduce (my:row :my/row* [?p ?v])) (?p :src/f ?v) (?v > 0.1))", vec!["x:2"]),
+        (
+            "(query (deduce (my:row :my/row* [?p ?v])) (?p :src/f ?v) (?v = 0.1))",
+            vec!["x:1"],
+        ),
+        (
+            "(query (deduce (my:row :my/row* [?p ?v])) (?p :src/f ?v) (?v > 0.1))",
+            vec!["x:2"],
+        ),
         ("(?p :src/any 0.1)", vec!["x:1"]),
         ("(?p :src/n 3)", vec!["x:1"]),
-        ("(query (deduce (my:row :my/row* [?p ?v])) (?p :src/n ?v) (?v < 4))", vec!["x:1"]),
+        (
+            "(query (deduce (my:row :my/row* [?p ?v])) (?p :src/n ?v) (?v < 4))",
+            vec!["x:1"],
+        ),
     ] {
         let (rows, _) = notebook.submit(read).await?;
         assert_eq!(subjects(&rows), expected, "{read}: {rows:?}");
@@ -627,7 +648,10 @@ async fn it_compares_a_float_read_with_a_literal_through_a_variable() -> Result<
     planted(&notebook, "xyz.p/a", "x:3", dialog_query::Value::Float(0.5)).await?;
     let mut wrong = Vec::new();
     for (read, expected) in [
-        ("(query (deduce (my:row :my/row* [?p ?v])) (?p :p/a ?v) (?v = 0.1))", vec!["x:1"]),
+        (
+            "(query (deduce (my:row :my/row* [?p ?v])) (?p :p/a ?v) (?v = 0.1))",
+            vec!["x:1"],
+        ),
         (
             "(query (deduce (my:row :my/row* [?p ?v])) (?p :p/a ?v) (?w = 0.1) (?v = ?w))",
             vec!["x:1"],
@@ -640,7 +664,10 @@ async fn it_compares_a_float_read_with_a_literal_through_a_variable() -> Result<
             "(query (deduce (my:row :my/row* [?p ?v])) (?p :p/a ?v) (?w = 0.1) (unless (?v = ?w)))",
             vec!["x:2", "x:3"],
         ),
-        ("(query (deduce (my:row :my/row* [?p ?v])) (?p :p/a ?v) (?w = 0.1) (?v < ?w))", vec![]),
+        (
+            "(query (deduce (my:row :my/row* [?p ?v])) (?p :p/a ?v) (?w = 0.1) (?v < ?w))",
+            vec![],
+        ),
         (
             "(query (deduce (my:row :my/row* [?p ?v])) (?p :p/a ?v) (?w = 0.1) (?v > ?w))",
             vec!["x:2", "x:3"],

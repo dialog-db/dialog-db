@@ -89,10 +89,7 @@ async fn notebook(steps: &[&str]) -> Result<Notebook> {
 /// written in, of its nearest `float`, or of any number of which it is
 /// the nearest `float`, and a comparison either way round.
 const READS: [(&str, &str); 9] = [
-    (
-        "(?p :dst/f2 9007199254740992)",
-        ":dst/f2 9007199254740992)",
-    ),
+    ("(?p :dst/f2 9007199254740992)", ":dst/f2 9007199254740992)"),
     (
         "(?p :dst/f2 9007199254740993)",
         ":dst/f2 9007199254740992.0)",

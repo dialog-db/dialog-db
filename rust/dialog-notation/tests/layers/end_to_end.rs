@@ -321,8 +321,7 @@ async fn runs_rules_that_name_layers<E: Writer>(branch: &Branch, operator: &E) -
         [r#"(xyz.note {:of n:1 :shown "one"})"#],
         "the deduction reads session:a alone"
     );
-    let copies =
-        |layer: &str| format!("({layer} claim-one {{:the :xyz.note/copy :of ?n :is ?t}})");
+    let copies = |layer: &str| format!("({layer} claim-one {{:the :xyz.note/copy :of ?n :is ?t}})");
     assert_eq!(
         layered.rows(&copies("session:b")).await?,
         [r#"(xyz.note {:of n:1 :copy "one"})"#],
@@ -440,12 +439,7 @@ async fn edits_a_todo_in_the_selected_durable_layer<E: Writer>(
     assert!(first[0].contains(r#""Milk""#), "{first:?}");
     app.write(r#"(:todo/create-layer! {:name "draft"})"#)
         .await?;
-    assert_eq!(
-        app.rows("(?layer :layer/label ?label)")
-            .await?
-            .len(),
-        2
-    );
+    assert_eq!(app.rows("(?layer :layer/label ?label)").await?.len(), 2);
     app.write("(:todo/select-layer! {:layer memory:draft})")
         .await?;
     app.write(r#"(:todo/rename! {:item todo:milk :title "Oat milk"})"#)
@@ -454,8 +448,7 @@ async fn edits_a_todo_in_the_selected_durable_layer<E: Writer>(
     let renamed = shown(&watched)?;
     assert!(renamed[0].contains("Oat milk"), "{renamed:?}");
     for (layer, title) in [("memory:draft", "Oat milk"), (":memory", "Milk")] {
-        let query =
-            format!("({layer} claim-one {{:the :app.todo/title :of ?todo :is ?title}})");
+        let query = format!("({layer} claim-one {{:the :app.todo/title :of ?todo :is ?title}})");
         let rows = app.rows(&query).await?;
         assert_eq!(
             rows,

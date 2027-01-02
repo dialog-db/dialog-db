@@ -114,8 +114,7 @@ impl<E: Writer + Pulls> Replica<E> {
 }
 
 /// The rules a branch reports it does not evaluate, each with why.
-const ERRORS: &str =
-    "(concept :rule/error :the dialog.rule/error :as text) (?r :rule/error* ?v)";
+const ERRORS: &str = "(concept :rule/error :the dialog.rule/error :as text) (?r :rule/error* ?v)";
 
 /// The counts each board's tally answers, as `b:N n` text.
 const TALLIES: [&str; 3] = [
@@ -283,9 +282,7 @@ async fn keeps_folds_of_two_claims_apart<E: Writer + Pulls + Clone>(
         ones: &str,
     ) -> Result<(Vec<String>, Vec<String>)> {
         Ok((
-            replica
-                .rows(&format!("(?b :p/{concept} ?v)"))
-                .await?,
+            replica.rows(&format!("(?b :p/{concept} ?v)")).await?,
             replica.rows(ones).await?,
         ))
     }
@@ -613,7 +610,9 @@ async fn joins_a_count_with_a_number_of_any_type<E: Writer>(
     ] {
         assert_eq!(
             replica
-                .rows(&format!("(query (deduce (my:row :my/row* [?b ?m])) (?b :board/name ?m) {premises})"))
+                .rows(&format!(
+                    "(query (deduce (my:row :my/row* [?b ?m])) (?b :board/name ?m) {premises})"
+                ))
                 .await?,
             ["[b:1 \"Home\"]"],
             "{premises}"
@@ -740,10 +739,7 @@ async fn folds_what_a_premise_reads_whatever_binds_it<E: Writer>(
             "(query (deduce (my:row :my/row* {:b ?b :n (count ?n)})) (?b :board/score* ?n) (?b :board/name ?m))",
             &["{:b b:1 :n 2}", "{:b b:2 :n 0}", "{:b b:3 :n 1}"],
         ),
-        (
-            "(b:2 :board/score* (count ?n))",
-            &["(b:2 :board/score* 0)"],
-        ),
+        ("(b:2 :board/score* (count ?n))", &["(b:2 :board/score* 0)"]),
     ];
     for (select, expected) in cases {
         assert_eq!(replica.rows(select).await?, expected, "{select}");
@@ -899,10 +895,7 @@ async fn shows_a_distinct_as_a_set_everywhere<E: Writer + Pulls + Clone>(
         "a view drawing it"
     );
     let home = ["(b:1 :p/body {:all #{1 3}})"];
-    for select in [
-        "(?b :p/body {:all #{1 3}})",
-        "(?b :p/body {:all #{3 1}})",
-    ] {
+    for select in ["(?b :p/body {:all #{1 3}})", "(?b :p/body {:all #{3 1}})"] {
         assert_eq!(here.rows(select).await?, home, "{select}");
     }
     assert_eq!(
@@ -1177,7 +1170,9 @@ fn it_borrows_the_rules_of_a_select_where_nothing_folds() -> Result<()> {
     let analyzer = Analyzer::new()?;
     let checked = check(
         &analyzer,
-        &format!("{SCORES}\n(query (deduce (my:row :my/row* [?b ?m])) (?b :board/name ?m) (?b :board/score* ?s))"),
+        &format!(
+            "{SCORES}\n(query (deduce (my:row :my/row* [?b ?m])) (?b :board/name ?m) (?b :board/score* ?s))"
+        ),
     );
     if let Some(refused) = checked.refusals().next() {
         bail!("{}", refused.message);
@@ -1522,8 +1517,7 @@ async fn it_answers_every_fold_it_stores() -> Result<()> {
                 _ => format!("#{{{value}}}"),
             };
             assert_eq!(
-                here.rows(&format!("(?n :{name} {{:v ?v}})"))
-                    .await?,
+                here.rows(&format!("(?n :{name} {{:v ?v}})")).await?,
                 [format!("(nb:1 :{name} {{:v {expected}}})")],
                 "{read}"
             );

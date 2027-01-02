@@ -152,7 +152,9 @@ async fn it_refuses_a_plain_variable_of_an_optional_member() -> Result<()> {
     assert_eq!(as_facts(rows), [bob]);
     // The record says which entity it is of.
     let (rows, _) = notebook
-        .submit("(query (deduce (my:row :my/row* {:p ?p})) (?p :app/name _) (?p :app/card {:nick _}))")
+        .submit(
+            "(query (deduce (my:row :my/row* {:p ?p})) (?p :app/name _) (?p :app/card {:nick _}))",
+        )
         .await?;
     assert_eq!(rows, [r#"{:p person:bob}"#]);
     Ok(())
@@ -221,10 +223,7 @@ async fn it_reports_a_subject_without_the_value_that_may_be_missing() -> Result<
             "(query (deduce (my:row :my/row* {:p ?p :n (option ?n)})) (?p :app/nick (option ?n)) (?p :app/name _))",
             vec!["{:p person:ada}", r#"{:p person:bob :n "B"}"#],
         ),
-        (
-            "(person:ada :app/nick (option ?n))",
-            vec!["(person:ada)"],
-        ),
+        ("(person:ada :app/nick (option ?n))", vec!["(person:ada)"]),
     ] {
         let (mut rows, _) = notebook.submit(text).await?;
         rows.sort();
@@ -276,14 +275,18 @@ async fn it_reads_a_constant_a_blank_and_an_unless_as_written() -> Result<()> {
         (r#"(unless (?p :app/nick "B"))"#, ada),
     ] {
         let (rows, _) = notebook
-            .submit(&format!("(query (deduce (my:row :my/row* [?p])) (?p :app/name _) {premise})"))
+            .submit(&format!(
+                "(query (deduce (my:row :my/row* [?p])) (?p :app/name _) {premise})"
+            ))
             .await?;
         assert_eq!(rows, [expected], "{premise}");
     }
     // A variable another premise binds is tested under `unless`, not bound:
     // nobody's nick is their name.
     let (rows, _) = notebook
-        .submit("(query (deduce (my:row :my/row* [?p])) (?p :app/name ?m) (unless (?p :app/nick ?m)))")
+        .submit(
+            "(query (deduce (my:row :my/row* [?p])) (?p :app/name ?m) (unless (?p :app/nick ?m)))",
+        )
         .await?;
     assert_eq!(rows, [ada, bob]);
     Ok(())
@@ -524,7 +527,10 @@ async fn it_refuses_a_constant_marked_as_one_that_may_be_missing() -> Result<()>
             format!(r#"(query (deduce (my:row :my/row* {name})) (?p :app/nick (option "B")))"#),
             r#""B""#,
         ),
-        (format!("(query (deduce (my:row :my/row* {name})) (?p :app/age (option 4)))"), "4"),
+        (
+            format!("(query (deduce (my:row :my/row* {name})) (?p :app/age (option 4)))"),
+            "4",
+        ),
         (
             format!("(query (deduce (my:row :my/row* {name})) (?p :app/age (option (integer 4))))"),
             "(integer 4)",
@@ -537,13 +543,18 @@ async fn it_refuses_a_constant_marked_as_one_that_may_be_missing() -> Result<()>
             format!("(query (deduce (my:row :my/row* {name})) (?p :app/any (option [1 2])))"),
             "[1 2]",
         ),
-        (format!("(query (deduce (my:row :my/row* {name})) (?p :app/any [_ (option 2)]))"), "2"),
+        (
+            format!("(query (deduce (my:row :my/row* {name})) (?p :app/any [_ (option 2)]))"),
+            "2",
+        ),
         (
             format!("(query (deduce (my:row :my/row* {name})) (?p :app/any {{:a (option 2)}}))"),
             "2",
         ),
         (
-            format!(r#"(query (deduce (my:row :my/row* {name})) (unless (?p :app/nick (option "B"))))"#),
+            format!(
+                r#"(query (deduce (my:row :my/row* {name})) (unless (?p :app/nick (option "B"))))"#
+            ),
             r#""B""#,
         ),
         (
@@ -662,7 +673,9 @@ async fn it_takes_a_mark_that_is_no_constants() -> Result<()> {
     assert_eq!(rows.len(), 2, "{rows:?}");
     // A type says of a member that it may be missing, by a type.
     for kind in ["{:a (option natural)}", "{:a (option #[:x :y])}"] {
-        let text = format!("(query (deduce (my:row :my/row* [?p])) (?p :app/name _) (?p :app/any ({kind} ?r)))");
+        let text = format!(
+            "(query (deduce (my:row :my/row* [?p])) (?p :app/name _) (?p :app/any ({kind} ?r)))"
+        );
         let (rows, _) = notebook.submit(&text).await.context(text)?;
         assert!(rows.is_empty(), "{rows:?}");
     }

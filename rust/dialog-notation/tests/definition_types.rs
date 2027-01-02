@@ -683,10 +683,7 @@ async fn reads_beside_a_typed_rule_of_a_peer<E: Writer>(mut notebook: Notebook<E
     assert_eq!(notebook.submit(select).await?.0, rows);
     notebook.submit("(assert (c:8 :c/i 8))").await?;
     assert_eq!(notebook.submit(select).await?.0.len(), 3);
-    assert_eq!(
-        notebook.submit("(?t :c/n ?v)").await?.0,
-        ["(c:5 :c/n 5)"]
-    );
+    assert_eq!(notebook.submit("(?t :c/n ?v)").await?.0, ["(c:5 :c/n 5)"]);
     Ok(())
 }
 

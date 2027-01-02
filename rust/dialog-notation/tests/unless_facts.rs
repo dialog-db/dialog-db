@@ -364,7 +364,9 @@ async fn it_keeps_what_the_fact_does_not_find() -> Result<()> {
         ] {
             let mut answers = Vec::new();
             for body in ["", fact, &format!("(unless {fact})")] {
-                let select = format!(r#"(query (deduce (my:row :my/row* [?x])) (?x :m/go "k") (?x :m/n ?n) {body})"#);
+                let select = format!(
+                    r#"(query (deduce (my:row :my/row* [?x])) (?x :m/go "k") (?x :m/n ?n) {body})"#
+                );
                 answers.push(subjects(&notebook.submitted(&select).await?.0));
             }
             let [all, found, kept] = &answers[..] else {

@@ -198,10 +198,7 @@ async fn it_hides_a_number_past_a_floats_range_from_a_float_read() -> Result<()>
         after(&write, "(?p :s/v ?v)").await?,
         ["(x:1 :s/v 1e400)", "(x:2 :s/v -1e400)", "(x:3 :s/v 2.5)"]
     );
-    assert_eq!(
-        after(&write, "(?p :s/f ?v)").await?,
-        ["(x:3 :s/f 2.5)"]
-    );
+    assert_eq!(after(&write, "(?p :s/f ?v)").await?, ["(x:3 :s/f 2.5)"]);
     Ok(())
 }
 
@@ -301,14 +298,10 @@ async fn it_meets_what_a_fold_picks_of_a_number_past_64_bits() -> Result<()> {
             Cardinality::One,
         );
         arrive(&notebook.branch, &notebook.operator, changes).await?;
-        let (rows, _) = notebook
-            .submit(&format!("(?x :s/v {number})"))
-            .await?;
+        let (rows, _) = notebook.submit(&format!("(?x :s/v {number})")).await?;
         assert_eq!(rows.len(), 2, "both hold the number: {rows:?}");
         for picked in ["o/most", "o/least"] {
-            let (rows, _) = notebook
-                .submit(&format!("(g:1 :{picked} ?m)"))
-                .await?;
+            let (rows, _) = notebook.submit(&format!("(g:1 :{picked} ?m)")).await?;
             assert_eq!(rows, [format!("(g:1 :{picked} {number})")]);
             for body in [
                 format!("(?g :{picked} ?m) (?m = {number})"),
@@ -660,8 +653,7 @@ async fn it_parts_the_rows_of_a_tied_operand_past_2_to_the_53() -> Result<()> {
                         format!("(rule (deduce (?p :o/v 1)) {body})"),
                         format!("(deduce {{:when #{{{body}}} :assert #{{(?p :o/v 1)}}}})"),
                     ] {
-                        let rows =
-                            after(&[&facts.join("\n"), &rule], "(?p :o/v ?v)").await?;
+                        let rows = after(&[&facts.join("\n"), &rule], "(?p :o/v ?v)").await?;
                         let right = match premise.contains("unless") {
                             false => rows == [format!("({found} :o/v 1)")],
                             true => {

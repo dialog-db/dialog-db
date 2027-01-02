@@ -257,10 +257,7 @@ async fn it_filters_a_read_inside_its_own_cycle_by_the_type_written() -> Result<
             &[],
         )
         .await?;
-        assert_eq!(
-            replicas.read("(?p :d/p* ?v)").await?,
-            set(&["t:a"])
-        );
+        assert_eq!(replicas.read("(?p :d/p* ?v)").await?, set(&["t:a"]));
     }
     Ok(())
 }

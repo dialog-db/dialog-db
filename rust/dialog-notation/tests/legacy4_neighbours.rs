@@ -302,10 +302,14 @@ async fn it_sums_a_float_read_under_unless_as_outside_it() -> Result<()> {
         "({:of ?v :with 1} math-sum 2)".to_string(),
     ] {
         let (positive, _) = notebook
-            .submit(&format!("(query (deduce (my:row :my/row* [?p ?v])) (?p :src/f2 ?v) {sum})"))
+            .submit(&format!(
+                "(query (deduce (my:row :my/row* [?p ?v])) (?p :src/f2 ?v) {sum})"
+            ))
             .await?;
         let (negated, _) = notebook
-            .submit(&format!("(query (deduce (my:row :my/row* [?p ?v])) (?p :src/f2 ?v) (unless {sum}))"))
+            .submit(&format!(
+                "(query (deduce (my:row :my/row* [?p ?v])) (?p :src/f2 ?v) (unless {sum}))"
+            ))
             .await?;
         let mut together = subjects(&positive);
         together.extend(subjects(&negated));

@@ -67,11 +67,7 @@ async fn a_keyed_chain_answers(depth: usize) -> Result<()> {
     submitted(&mut notebook, &keyed_chain(depth)).await?;
     let last = depth - 1;
     assert_eq!(
-        answers(
-            &mut notebook,
-            &format!("(?l :k{last}/item* {{?k ?v}})")
-        )
-        .await?,
+        answers(&mut notebook, &format!("(?l :k{last}/item* {{?k ?v}})")).await?,
         [format!(r#"(list:a :k{last}/item* {{"x" "one"}})"#)],
         "the chain's last collection, by a variable key"
     );
@@ -221,11 +217,7 @@ async fn a_deep_chain_reading_one_helper_at_every_link_answers() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     submitted(&mut notebook, &helper_chain(depth)).await?;
     assert_eq!(
-        answers(
-            &mut notebook,
-            &format!("(?x :h/c{}* {{:v ?v}})", depth - 1)
-        )
-        .await?,
+        answers(&mut notebook, &format!("(?x :h/c{}* {{:v ?v}})", depth - 1)).await?,
         [format!(r#"(node:a :h/c{}* {{:v "one"}})"#, depth - 1)]
     );
     Ok(())
@@ -268,11 +260,7 @@ async fn a_deep_chain_reading_a_deep_helper_at_every_link_answers() -> Result<()
     let mut notebook = Notebook::open().await?;
     submitted(&mut notebook, &helper_chain_deep_helper(depth, 30)).await?;
     assert_eq!(
-        answers(
-            &mut notebook,
-            &format!("(?x :g/c{}* {{:v ?v}})", depth - 1)
-        )
-        .await?,
+        answers(&mut notebook, &format!("(?x :g/c{}* {{:v ?v}})", depth - 1)).await?,
         [format!(r#"(node:a :g/c{}* {{:v "one"}})"#, depth - 1)]
     );
     Ok(())
@@ -452,11 +440,7 @@ async fn a_deep_chain_of_many_rows_reading_one_helper_twice_a_link_answers() -> 
         .map(|row| format!(r#"(node:{row} :hr/c{last}* {{:v "v{row}"}})"#))
         .collect();
     assert_eq!(
-        answers(
-            &mut notebook,
-            &format!("(?x :hr/c{last}* {{:v ?v}})")
-        )
-        .await?,
+        answers(&mut notebook, &format!("(?x :hr/c{last}* {{:v ?v}})")).await?,
         expected
     );
     Ok(())

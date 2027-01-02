@@ -219,9 +219,8 @@ async fn it_answers_a_number_beside_a_text_on_a_circle() -> Result<()> {
                 notebook.submit(rule).await?;
             }
             for relation in ["a", "b"] {
-                let (mut rows, diagnostics) = notebook
-                    .submit(&format!("(?p :d/{relation}* ?x)"))
-                    .await?;
+                let (mut rows, diagnostics) =
+                    notebook.submit(&format!("(?p :d/{relation}* ?x)")).await?;
                 assert!(diagnostics.is_empty(), "{rules:?}: {diagnostics:?}");
                 rows.sort();
                 let expected = [

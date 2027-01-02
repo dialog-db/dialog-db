@@ -80,12 +80,7 @@ async fn rows(notebook: &mut Notebook, select: &str) -> Result<Vec<String>> {
 #[dialog_common::test]
 async fn it_refuses_what_is_not_written_so_and_writes_nothing() -> Result<()> {
     type Refused = fn(&Error) -> bool;
-    let cases: [(&str, Refused, &str); 27] = [
-        (
-            r#"(n:1 :n/a "x")"#,
-            |error| matches!(error, Error::Bare(..)),
-            r#"say `(assert (n:1 :n/a "x"))`"#,
-        ),
+    let cases: [(&str, Refused, &str); 24] = [
         (
             r#"(:n/note {:x "x"})"#,
             |error| matches!(error, Error::PlaceUnsaid(..)),
@@ -144,18 +139,8 @@ async fn it_refuses_what_is_not_written_so_and_writes_nothing() -> Result<()> {
             |error| matches!(error, Error::Refused(_)),
             "(:n/go! {:x ?x}) is written once",
         ),
-        // Nothing binds a variable of a write made once, however its
-        // fact is written, and no refusal says to write one so.
-        (
-            r#"(?n :n/go! {:x "x"})"#,
-            |error| matches!(error, Error::Bare(..)),
-            "say `(assert FACT)` of it with its entity and its values written out",
-        ),
-        (
-            r#"(_ :n/a "x")"#,
-            |error| matches!(error, Error::Bare(..)),
-            "say `(assert FACT)` of it with its entity and its values written out",
-        ),
+        // Nothing binds a variable of a write made once, and no refusal says to
+        // write one so.
         (
             r#"(assert (?n :n/go! {:x "x"}))"#,
             |error| matches!(error, Error::Refused(_)),

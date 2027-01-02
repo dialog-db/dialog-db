@@ -108,7 +108,9 @@ async fn it_compares_a_number_of_any_width_with_a_float_by_value() -> Result<()>
                 .submit(&format!("(assert (t:1 :c/f {float}))"))
                 .await?;
             for equal in ["(?x = ?y)", "(?y = ?x)"] {
-                let ask = format!("(query (deduce (my:row :my/row* [?p ?x])) (?p :c/n ?x) (?p :c/f ?y) {equal})");
+                let ask = format!(
+                    "(query (deduce (my:row :my/row* [?p ?x])) (?p :c/n ?x) (?p :c/f ?y) {equal})"
+                );
                 assert_eq!(
                     notebook.submit(&ask).await?.0.is_empty(),
                     !holds,

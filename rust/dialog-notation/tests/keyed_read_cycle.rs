@@ -365,10 +365,7 @@ async fn it_reports_a_rule_set_aside_under_its_stored_identity() -> Result<()> {
         submitted(&mut peer, last).await?;
         pull(&mut mine, &peer).await?;
         let mut left_out = Vec::new();
-        for select in [
-            "(?d :doc/seen* ?s)",
-            "(?d :doc/tags* {?k ?l})",
-        ] {
+        for select in ["(?d :doc/seen* ?s)", "(?d :doc/tags* {?k ?l})"] {
             let (_, left) = read(&mut mine, select).await?;
             left_out.push(left.iter().map(ToString::to_string).collect::<Vec<_>>());
         }

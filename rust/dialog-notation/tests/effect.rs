@@ -520,10 +520,8 @@ where
             (assert (?t :todo/count ?m)) (retract (?t :todo/asked true)))",
     )
     .await?;
-    let label = async |desk: &mut Desk<S>, todo: &str| {
-        desk.rows(&format!("({todo} :todo/label ?l)"))
-            .await
-    };
+    let label =
+        async |desk: &mut Desk<S>, todo: &str| desk.rows(&format!("({todo} :todo/label ?l)")).await;
     let edited = ["(todo:1 :todo/label \"edited\")"];
     for (todo, first, second) in [
         ("todo:1", "title \"a\"", "status true"),
@@ -616,16 +614,8 @@ where
         ),
         "{error:?}"
     );
-    assert!(
-        desk.rows("(todo:1 :todo/status ?s)")
-            .await?
-            .is_empty()
-    );
-    assert!(
-        desk.rows("(?r :rule/trigger* ?t)")
-            .await?
-            .is_empty()
-    );
+    assert!(desk.rows("(todo:1 :todo/status ?s)").await?.is_empty());
+    assert!(desk.rows("(?r :rule/trigger* ?t)").await?.is_empty());
 
     let (did, _) = desk.apply(round).await?;
     let effects: Vec<String> = did
@@ -647,9 +637,7 @@ where
     );
     assert!(desk.seen("todo:1").await?);
     assert_eq!(desk.rows(COUNT).await?, ["(todo:1 :todo/count 0)"]);
-    let aside = desk
-        .rows("(?r :rule/aside* ?why :in :session)")
-        .await?;
+    let aside = desk.rows("(?r :rule/aside* ?why :in :session)").await?;
     let (said, others): (Vec<&String>, Vec<_>) = aside
         .iter()
         .partition(|said| said.contains("did not settle"));
@@ -724,10 +712,8 @@ where
             (assert (?t :todo/label ?n)))",
     )
     .await?;
-    let label = async |desk: &mut Desk<S>, todo: &str| {
-        desk.rows(&format!("({todo} :todo/label ?l)"))
-            .await
-    };
+    let label =
+        async |desk: &mut Desk<S>, todo: &str| desk.rows(&format!("({todo} :todo/label ?l)")).await;
     assert_eq!(
         label(&mut desk, "todo:1").await?,
         ["(todo:1 :todo/label \"a\")"]
@@ -883,11 +869,7 @@ async fn an_effect_its_own_write_fires_comes_to_rest_or_fails_its_commit() -> Re
         desk.rows("(todo:1 :todo/status ?s)").await?,
         ["(todo:1 :todo/status false)"]
     );
-    assert!(
-        desk.rows("(?r :rule/source* ?s)")
-            .await?
-            .is_empty()
-    );
+    assert!(desk.rows("(?r :rule/source* ?s)").await?.is_empty());
     Ok(())
 }
 
@@ -1224,8 +1206,7 @@ where
 
     /// Every `dialog.rule/*` value stored under `rule` of `attribute`.
     async fn stored(&mut self, rule: &Entity, attribute: &str) -> Result<Vec<String>> {
-        self.rows(&format!("({rule} :rule/{attribute}* ?v)"))
-            .await
+        self.rows(&format!("({rule} :rule/{attribute}* ?v)")).await
     }
 
     /// Whether to-do `todo` is marked seen.
@@ -1468,11 +1449,7 @@ async fn a_premised_top_level_retract_is_refused_at_the_check() -> Result<()> {
     assert_eq!(desk.branch.revision(), before, "nothing is written");
     desk.apply("(:todo/toggle! {:item todo:1})").await?;
     assert!(!desk.seen("todo:1").await?, "no rule was installed");
-    assert!(
-        desk.rows("(todo:1 :todo/status ?s)")
-            .await?
-            .is_empty()
-    );
+    assert!(desk.rows("(todo:1 :todo/status ?s)").await?.is_empty());
     Ok(())
 }
 

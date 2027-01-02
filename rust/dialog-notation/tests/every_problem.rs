@@ -103,7 +103,11 @@ fn it_says_every_relation_no_claim_declares() -> Result<()> {
         "(unless (?c :no/d ?x))",
     ];
     let parts = [":no/a", ":no/b", ":no/c", ":no/d"];
-    assert_refused("(query (deduce (my:row :my/row* {:c ?c :n ?n})) (?c :c/n ?n) %)", &premises, &parts)?;
+    assert_refused(
+        "(query (deduce (my:row :my/row* {:c ?c :n ?n})) (?c :c/n ?n) %)",
+        &premises,
+        &parts,
+    )?;
     assert_refused("(rule (deduce (?c :out/t ?t)) %)", &premises, &parts)?;
     assert_refused("(rule (deduce (?c :it/text {:t ?t})) %)", &premises, &parts)?;
     assert_refused(
@@ -327,7 +331,10 @@ fn it_says_every_type_and_spelling_not_built() -> Result<()> {
     let premises = ["(?c :c/any ?x :in (max ?l))", "(?c :c/m ?y :in (min ?l))"];
     let mut first = None;
     for order in orders(&premises) {
-        let document = format!("(query (deduce (my:row :my/row* [?c ?n])) (?c :c/n ?n) {})", order.join(" "));
+        let document = format!(
+            "(query (deduce (my:row :my/row* [?c ?n])) (?c :c/n ?n) {})",
+            order.join(" ")
+        );
         let said: BTreeSet<String> = refused(&document)?
             .iter()
             .map(|(error, _)| error.to_string())
@@ -368,7 +375,10 @@ fn it_says_two_types_made_of_one_variable_once() -> Result<()> {
     ];
     let mut first = None;
     for order in orders(&premises) {
-        let document = format!("(query (deduce (my:row :my/row* [?c ?g])) (?c :c/tag ?g) {})", order.join(" "));
+        let document = format!(
+            "(query (deduce (my:row :my/row* [?c ?g])) (?c :c/tag ?g) {})",
+            order.join(" ")
+        );
         let said: Vec<(String, String)> = refused(&document)?
             .into_iter()
             .map(|(error, part)| (error.to_string(), part))
@@ -391,7 +401,11 @@ fn it_says_every_value_that_may_be_missing() -> Result<()> {
         "(?c :c/pal (option ?p))",
     ];
     let parts = ["(?c :c/nick ?k)", "(?c :c/alias ?a)", ":no/a"];
-    assert_refused("(query (deduce (my:row :my/row* {:c ?c :n ?n})) (?c :c/n ?n) %)", &premises, &parts)?;
+    assert_refused(
+        "(query (deduce (my:row :my/row* {:c ?c :n ?n})) (?c :c/n ?n) %)",
+        &premises,
+        &parts,
+    )?;
     assert_refused(
         "(rule (deduce (?c :out/n ?n)) (?c :c/n ?n) %)",
         &premises,

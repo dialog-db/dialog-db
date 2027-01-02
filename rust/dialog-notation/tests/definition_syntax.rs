@@ -97,9 +97,7 @@ impl<E: Writer> Desk<'_, E> {
     /// The definitions `asked`, a form in the place of `?form`, finds: each
     /// one's entity and its form.
     async fn found(&self, asked: &str) -> Result<Vec<(String, String)>> {
-        let rows = self
-            .submit(&format!("(?def :syntax {asked})"))
-            .await?;
+        let rows = self.submit(&format!("(?def :syntax {asked})")).await?;
         rows.iter()
             .map(|row| {
                 let row = row.strip_prefix('(').and_then(|row| row.strip_suffix(')'));
@@ -187,9 +185,7 @@ async fn gives_each_as_its_form<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
             "{form} fits itself"
         );
         // One known by its entity is read alone.
-        let one = desk
-            .submit(&format!("({def} :syntax ?form)"))
-            .await?;
+        let one = desk.submit(&format!("({def} :syntax ?form)")).await?;
         assert_eq!(one, [format!("({def} :syntax '{form})")]);
     }
     let again: Vec<_> = all.iter().map(|(_, form)| form.as_str()).collect();
@@ -824,14 +820,8 @@ async fn refuses_elsewhere<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
         "(?def :syntax `(rule (_ :item/name _)))",
         // The words a rule was written with before are no definition's. Put
         // together from pieces, so that `scripts/rename-words.py` leaves them.
-        concat!(
-            "(?def :syntax `(",
-            "assert (_ :item/label _) ... _))"
-        ),
-        concat!(
-            "(?def :syntax `(",
-            "effect (_ :grocery/toggle! _) ... _))"
-        ),
+        concat!("(?def :syntax `(", "assert (_ :item/label _) ... _))"),
+        concat!("(?def :syntax `(", "effect (_ :grocery/toggle! _) ... _))"),
         "(?def :syntax `(rule _ ... (assert _) ... _))",
         "(?def :syntax `(rule (_ :grocery/toggle! {?key _ ... _}) ... _))",
         "(?def :syntax `(rule (deduce _) (retract _) ... _))",

@@ -76,7 +76,10 @@ fn said(analyzer: &Analyzer, form: &str, premises: &[&str]) -> Vec<(bool, BTreeS
         .collect()
 }
 
-const FORMS: [&str; 2] = ["(query (deduce (my:row :my/row* {:p ?p})) %)", "(rule (deduce (?p :out/x ?p)) %)"];
+const FORMS: [&str; 2] = [
+    "(query (deduce (my:row :my/row* {:p ?p})) %)",
+    "(rule (deduce (?p :out/x ?p)) %)",
+];
 
 /// The two reads a refusal names, and the types it lists, are the same in
 /// every order and with other names.

@@ -413,8 +413,14 @@ async fn it_answers_the_reads_of_two_types_the_narrowing_keeps() -> Result<()> {
             "(query (deduce (my:row :my/row* [?p ?x])) (?p :a/any ?x) (?p :a/f2 ?x) (?y = 0.1) (?x = ?y))",
             vec!["x:1"],
         ),
-        ("(query (deduce (my:row :my/row* [?p ?x])) (?p :a/any ?x) (?p :a/f2 ?x))", vec!["x:1"]),
-        ("(query (deduce (my:row :my/row* [?p ?x])) (?p :a/f2 ?x) (?p :a/any ?x))", vec!["x:1"]),
+        (
+            "(query (deduce (my:row :my/row* [?p ?x])) (?p :a/any ?x) (?p :a/f2 ?x))",
+            vec!["x:1"],
+        ),
+        (
+            "(query (deduce (my:row :my/row* [?p ?x])) (?p :a/f2 ?x) (?p :a/any ?x))",
+            vec!["x:1"],
+        ),
         (
             "(query (deduce (my:row :my/row* [?p ?x])) (?p :a/any ?x) (?p :a/f2 ?x) (?x <= 0.1) (?x >= 0.1))",
             vec!["x:1"],

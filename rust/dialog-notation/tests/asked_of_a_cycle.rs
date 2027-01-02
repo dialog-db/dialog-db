@@ -58,8 +58,7 @@ const CONSTANT: &str = "(rule (deduce (?x :out/in* ?v)) (?x :k/r* ?v :in :memory
 const PICK: &str = "(rule (deduce (?x :out/in* ?v)) (?x :k/r* ?v-each) (?v = (max ?v-each)))";
 const RELATION: &str = "(?x :k/r* ?v)";
 const OUT: &str = "(?x :out/in* ?v)";
-const ERRORS: &str =
-    "(concept :rule/error :the dialog.rule/error :as text) (?r :rule/error* ?v)";
+const ERRORS: &str = "(concept :rule/error :the dialog.rule/error :as text) (?r :rule/error* ?v)";
 const BOTH: [&str; 2] = ["(p:1 :k/r* 5)", "(p:2 :k/r* 5)"];
 
 /// A rule outside the cycle that asks is saved, whichever comes last, and the

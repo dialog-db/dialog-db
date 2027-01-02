@@ -105,9 +105,7 @@ async fn each_of_three_relations_named_alike_is_answered_with_its_own_value() ->
     }
     // A record's member named as a relation is the record's: the record
     // is said whole, the relation with its own value.
-    let (rows, _) = notebook
-        .submit("(x:1 :t/rec ?r :t/name ?n)")
-        .await?;
+    let (rows, _) = notebook.submit("(x:1 :t/rec ?r :t/name ?n)").await?;
     assert_eq!(rows, vec![r#"(x:1 :t/rec {:a 1 :name "R"} :t/name "T")"#]);
     Ok(())
 }
