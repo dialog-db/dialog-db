@@ -361,7 +361,7 @@ fn it_shows_the_line_to_write_for_the_names_before() -> Result<()> {
         let read = match now {
             now if now.contains("math") => "(integer ?a)",
             now if now.contains("boolean") => "(boolean ?a)",
-            now if now.contains("coalesce") => "(option (integer ?a))",
+            now if now.contains("coalesce") => "_) (?t :n/b (option (integer ?a))",
             _ => "(text ?a)",
         };
         let rule =

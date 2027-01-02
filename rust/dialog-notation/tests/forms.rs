@@ -429,7 +429,7 @@ fn it_refuses_the_formulas_it_does_not_know() -> Result<()> {
         "(select {:i ?i :c ?c} (?i :grocery/count ?c) (?i :grocery/count ?c) (?c boolean-and ?d))",
     )?;
     assert!(
-        matches!(refused.as_slice(), [Error::Refused(message)] if message.contains("give them as a record")),
+        matches!(refused.as_slice(), [Error::Refused(message)] if message.contains("takes two values, in a list")),
         "{refused:?}"
     );
     Ok(())
