@@ -1065,8 +1065,12 @@ pub(crate) fn never_ordered(premises: &[Syntax], relations: &Relations) -> Vec<(
     let types = types_written(premises, relations);
     let side = |term: &Syntax| match term {
         Syntax::Variable(name) => types.get(name).cloned().or_else(|| {
-            // What a fact is of is an entity.
-            let of = premises.iter().filter_map(|premise| fact_parts(premise)?.0);
+            // What a fact is of is an entity. A comparison, `(?x > 2)`, has
+            // the shape of a fact and is none: its name is no keyword.
+            let of = premises.iter().filter_map(|premise| {
+                let (of, relation, _) = fact_parts(premise)?;
+                relation.as_label().and(of)
+            });
             (of.into_iter().any(|of| of == term)).then(|| Bound::Typed(Type::Word("entity".into())))
         }),
         Syntax::Blank => None,
