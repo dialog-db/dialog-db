@@ -1141,6 +1141,11 @@ export function stand_in(root) {
     insertBefore: (node, next) => root.insertBefore(node, next),
   };
 }
+export function watched(node) {
+  const observer = new MutationObserver(() => {});
+  observer.observe(node, { childList: true });
+  return observer;
+}
 export function scripted(replies) {
   const posted = [];
   let next = 0;
@@ -1165,6 +1170,12 @@ extern "C" {
     /// What stands for `root` where a page puts something between, as tonk's
     /// does to give elements what they need as they are made.
     fn stand_in(root: &Element) -> JsValue;
+
+    /// What sees each child that `node` is given or loses.
+    type Watched;
+    fn watched(node: &Element) -> Watched;
+    #[wasm_bindgen(method, js_name = takeRecords)]
+    fn take_records(this: &Watched) -> js_sys::Array;
 
     /// Settles after `wait` milliseconds.
     fn pause(wait: u32) -> js_sys::Promise;
@@ -3690,6 +3701,152 @@ fn it_places_before_a_sibling_and_moves_the_same_node() -> Result<(), JsValue> {
     let moved = page.at("#b")?;
     assert!(moved.is_same_node(Some(&b)), "a move keeps the node");
     assert_eq!(moved.get_attribute("data-page").as_deref(), Some("mine"));
+    Ok(())
+}
+
+/// A row that is moved, as a rename moves one in a list in the order of its
+/// names, keeps what the person is doing in it: the focus, a selection and its
+/// direction, how far a text area is scrolled, and the selection of an editable
+/// element. So where the page moves it in place (`moveBefore`), and where it is
+/// taken out and put back, as under what stands for a root and has no such
+/// method. In place, a field half typed in says no `blur`.
+#[wasm_bindgen_test]
+fn it_keeps_what_someone_is_doing_in_a_row_it_moves() -> Result<(), JsValue> {
+    let probe = JsValue::from(mount_root()?.1);
+    let in_place = js_sys::Reflect::has(&probe, &"moveBefore".into())?;
+    for (given, in_place) in [
+        (
+            (|root: &Element| root.clone().into()) as fn(&Element) -> JsValue,
+            in_place,
+        ),
+        (stand_in, false),
+    ] {
+        let page = Applied::on(given)?;
+        let held = [
+            element("button", serde_json::json!([])),
+            element("input", serde_json::json!([])),
+            element("textarea", serde_json::json!([["style", "height: 3em"]])),
+            element("div", serde_json::json!([["contenteditable", "true"]])),
+        ];
+        let mut ops = vec![serde_json::json!({ "Begin": { "version": 5 } })];
+        for (row, id) in [("a", 0), ("b", 1)] {
+            let node = element("li", serde_json::json!([["id", row]]));
+            ops.push(serde_json::json!({ "Create": { "id": id, "node": node, "row": row } }));
+            ops.push(serde_json::json!({ "Place": { "id": id, "parent": null, "before": null } }));
+        }
+        for (at, node) in held.iter().enumerate() {
+            let id = at + 2;
+            ops.push(serde_json::json!({ "Create": { "id": id, "node": node } }));
+            ops.push(serde_json::json!({ "Place": { "id": id, "parent": 0, "before": null } }));
+        }
+        page.apply(ops.into())?;
+
+        let row = page.at("#a")?;
+        let blurred = std::rc::Rc::new(std::cell::Cell::new(0));
+        let count = blurred.clone();
+        let blur = wasm_bindgen::closure::Closure::<dyn FnMut()>::new(move || {
+            count.set(count.get() + 1);
+        });
+        // The first is moved to the end, then back.
+        let mut last = true;
+        let mut moved = || -> Result<(), JsValue> {
+            let before = (!last).then_some(1);
+            page.apply(serde_json::json!([
+                { "Place": { "id": 0, "parent": null, "before": before } }
+            ]))?;
+            let stands = match last {
+                true => page.root.last_element_child(),
+                false => page.root.first_element_child(),
+            };
+            assert!(row.is_same_node(stands.as_deref()), "{}", page.html());
+            last = !last;
+            Ok(())
+        };
+
+        let button: HtmlElement = page.at("button")?.dyn_into()?;
+        button.focus()?;
+        moved()?;
+        assert!(focused_on(&button)?, "a button ({in_place})");
+
+        let input: HtmlInputElement = page.at("input")?.dyn_into()?;
+        input.set_value("half typed");
+        input.focus()?;
+        input.set_selection_range_with_direction(2, 6, "backward")?;
+        input.add_event_listener_with_callback("blur", blur.as_ref().unchecked_ref())?;
+        moved()?;
+        assert!(focused_on(&input)?, "an input ({in_place})");
+        assert_eq!(input.value(), "half typed");
+        assert_eq!(
+            (
+                input.selection_start()?,
+                input.selection_end()?,
+                input.selection_direction()?
+            ),
+            (Some(2), Some(6), Some("backward".to_string())),
+            "its selection ({in_place})"
+        );
+        if in_place {
+            assert_eq!(blurred.get(), 0, "it is not left");
+        }
+
+        let area: HtmlTextAreaElement = page.at("textarea")?.dyn_into()?;
+        area.set_value(&"a line\n".repeat(60));
+        area.focus()?;
+        area.set_selection_range(20, 40)?;
+        area.set_scroll_top(120.0);
+        let scrolled = area.scroll_top();
+        assert!(scrolled > 0.0, "it scrolls");
+        moved()?;
+        assert!(focused_on(&area)?, "a text area ({in_place})");
+        assert_eq!(area.scroll_top(), scrolled, "its scroll ({in_place})");
+        assert_eq!(
+            (area.selection_start()?, area.selection_end()?),
+            (Some(20), Some(40))
+        );
+
+        let editable: HtmlElement = page.at("[contenteditable]")?.dyn_into()?;
+        editable.set_text_content(Some("some words"));
+        editable.focus()?;
+        let text = editable.first_child().ok_or("its text")?;
+        let document = editable.owner_document().ok_or("a document")?;
+        let selection = document.get_selection()?.ok_or("a selection")?;
+        selection.set_base_and_extent(&text, 7, &text, 2)?;
+        moved()?;
+        assert!(focused_on(&editable)?, "an editable element ({in_place})");
+        assert!(text.is_same_node(selection.anchor_node().as_ref()));
+        assert_eq!(
+            (selection.anchor_offset(), selection.focus_offset()),
+            (7, 2),
+            "its selection ({in_place})"
+        );
+        page.root.remove();
+    }
+    Ok(())
+}
+
+/// A node placed where it stands is not taken out and put back, so an element
+/// of the page in it isn't told that it went.
+#[wasm_bindgen_test]
+fn it_leaves_a_node_placed_where_it_stands() -> Result<(), JsValue> {
+    let page = Applied::new()?;
+    let item = element("li", serde_json::json!([]));
+    page.apply(serde_json::json!([
+        { "Begin": { "version": 5 } },
+        { "Create": { "id": 0, "node": element("ul", serde_json::json!([])) } },
+        { "Create": { "id": 1, "node": item } },
+        { "Create": { "id": 2, "node": item } },
+        { "Place": { "id": 0, "parent": null, "before": null } },
+        { "Place": { "id": 1, "parent": 0, "before": null } },
+        { "Place": { "id": 2, "parent": 0, "before": null } },
+    ]))?;
+    let seen = watched(&page.at("ul")?);
+    page.apply(serde_json::json!([
+        { "Place": { "id": 1, "parent": 0, "before": 2 } },
+        { "Place": { "id": 2, "parent": 0, "before": null } },
+    ]))?;
+    assert_eq!(seen.take_records().length(), 0, "nothing is moved");
+    page.apply(serde_json::json!([{ "Place": { "id": 2, "parent": 0, "before": 1 } }]))?;
+    assert!(seen.take_records().length() > 0, "a move is seen");
     Ok(())
 }
 

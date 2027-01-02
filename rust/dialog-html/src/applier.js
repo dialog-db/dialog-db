@@ -518,13 +518,61 @@ export function mount(root, fire) {
     bind(id, held, node.Element.events);
   }
 
+  /**
+   * What a person is doing inside `node`, which a move of it may cost them: the
+   * focused element in it, its selection, how far it is scrolled and the page's
+   * selection in an editable one. `null` where nothing in it is focused.
+   */
+  function doing(node) {
+    const focus = root.ownerDocument.activeElement;
+    if (!focus || !node.contains(focus)) return null;
+    const { selectionStart: start, selectionEnd: end, selectionDirection: direction } = focus;
+    const { anchorNode, anchorOffset, focusNode, focusOffset } = focus.isContentEditable
+      ? focus.ownerDocument.getSelection() : {};
+    const range = anchorNode && node.contains(anchorNode) && node.contains(focusNode)
+      ? [anchorNode, anchorOffset, focusNode, focusOffset] : null;
+    return { focus, start, end, direction, top: focus.scrollTop, range };
+  }
+
+  /** Give back of `had`, which `doing` gave, what the move did cost. */
+  function restore(had) {
+    const { focus, start, end, direction, top, range } = had;
+    if (root.ownerDocument.activeElement !== focus) focus.focus({ preventScroll: true });
+    const moved = focus.selectionStart !== start || focus.selectionEnd !== end
+      || focus.selectionDirection !== direction;
+    // An input of a kind with no selection says `null`, another element nothing.
+    if (moved && typeof start === "number") focus.setSelectionRange(start, end, direction);
+    if (range) {
+      const shown = focus.ownerDocument.getSelection();
+      const now = [shown.anchorNode, shown.anchorOffset, shown.focusNode, shown.focusOffset];
+      if (now.some((each, at) => each !== range[at])) shown.setBaseAndExtent(...range);
+    }
+    // Last: setting a selection may scroll a text area.
+    if (focus.scrollTop !== top) focus.scrollTop = top;
+  }
+
+  /**
+   * Put `node` under `under`, before `next` or last. One that stands on the page
+   * is moved without leaving it where the page can do that (`moveBefore`): taken
+   * out, a field being typed in says `change`, as if its text were finished.
+   * What the move costs the person is given back either way. One that stands there
+   * already isn't touched, so no element in it is told that it went and came.
+   */
+  function move(node, under, next) {
+    if (node.nextSibling === next && (next || node.parentNode === under)) return;
+    const had = node.isConnected ? doing(node) : null;
+    if (node.isConnected && under.isConnected && under.moveBefore) under.moveBefore(node, next);
+    else under.insertBefore(node, next);
+    if (had) restore(had);
+  }
+
   function place(id, parent, before) {
     const node = nodes.get(id);
     const under = parent === null ? staged || root : nodes.get(parent);
     if (!node || !under) throw new Error(`no node ${id} or parent ${parent} to place`);
     const next = before === null ? null : nodes.get(before);
     if (before !== null && !next) throw new Error(`no node ${before} to place before`);
-    under.insertBefore(node, next);
+    move(node, under, next);
     // A select's value is set when it is made, before its options are
     // there to take it: each option placed under it, or under one of its
     // groups, takes it again.
