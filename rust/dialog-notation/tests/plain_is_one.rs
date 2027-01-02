@@ -231,6 +231,45 @@ fn it_refuses_a_value_a_star_gives_several_of() -> Result<()> {
     Ok(())
 }
 
+/// Several facts of one entity say the same read as one record or one tuple of a
+/// concept that a rule concludes: whoever has the friend may be many.
+#[dialog_common::test]
+fn it_refuses_what_a_record_of_any_entity_gives() -> Result<()> {
+    let person = "(concept :p/person :the demo.p/person :as {:name text :friend entity})
+        (concept :p/pair :the demo.p/pair :as [text entity])
+        (rule (deduce (?f :p/person {:name ?n :friend ?p})) (?f :p/name ?n) (?f :p/friend ?p))
+        (rule (deduce (?f :p/pair [?n ?p])) (?f :p/name ?n) (?f :p/friend ?p))";
+    for read in [
+        "(?f :p/friend ?p) (?f :p/name ?n)",
+        "(?f :p/person {:friend ?p :name ?n})",
+        "(_ :p/person {:friend ?p :name ?n})",
+        "(?f :p/person {:friend p:2 :name ?n})",
+        "(?f :p/pair [?n ?p])",
+    ] {
+        let rule = format!("{person}\n(rule (_ :c/go! {{:p ?p}}) {read} (assert (?p :o/t ?n)))");
+        let refused = refusal(&rule)?;
+        assert!(
+            matches!(&refused, Some((Error::SeveralWritten(name, hole, _), _))
+                if name == ":o/t" && hole == "n"),
+            "{read}: {refused:?}"
+        );
+        let refused = refusal(&rule.replace(":o/t ?n", ":o/t* ?n"))?;
+        assert!(refused.is_none(), "{read}: {refused:?}");
+    }
+    // That of the entity a command names, and one part alone as its fact is.
+    for read in [
+        "(?p :p/person {:friend ?f :name ?n})",
+        "(?p :p/friend ?f) (?f :p/pair [?n _])",
+        "(_ :p/person {:name ?n})",
+        "(_ :p/name ?n)",
+    ] {
+        let rule = format!("{person}\n(rule (_ :c/go! {{:p ?p}}) {read} (assert (?p :o/t ?n)))");
+        let refused = refusal(&rule)?;
+        assert!(refused.is_none(), "{read}: {refused:?}");
+    }
+    Ok(())
+}
+
 /// Two constants of one entity under a name with no star are refused alike,
 /// written or deduced, each in a part of its own or in one.
 #[dialog_common::test]

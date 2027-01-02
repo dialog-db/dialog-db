@@ -1760,6 +1760,9 @@ What this changes for you:
     (assert (?team :team/member ?name)))
   ```
 
+  Read from one record or tuple of several parts, `(?person :team/person
+  {:team ?team :name ?name})`, it is refused the same.
+
   Write `:team/member*`, or let a rule that deduces pick one, `(max ?name)`, and
   read that. A rule that finds a neighbour backwards,
   `(?over :layer/below {:layer ?layer})`, is refused alike: deduce the neighbour,
