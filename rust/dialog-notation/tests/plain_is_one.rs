@@ -67,8 +67,19 @@ fn refusal(rule: &str) -> Result<Option<(Error, String)>> {
 /// says the same is refused.
 #[dialog_common::test]
 async fn it_takes_a_rule_that_is_moved_and_says_so() -> Result<()> {
-    let rule = "(induce {:when #{(_ :c/go! {:p ?p}) (?f :p/friend ?p) (?f :p/name ?t)}
-                         :assert #{(?p :o/t ?t)}})";
+    for (when, several) in [
+        ("(?f :p/friend ?p) (?f :p/name ?t)", 2),
+        ("(_ :p/name ?t)", 3),
+    ] {
+        it_moves(when, several).await?;
+    }
+    Ok(())
+}
+
+async fn it_moves(when: &str, several: usize) -> Result<()> {
+    let rule =
+        format!("(induce {{:when #{{(_ :c/go! {{:p ?p}}) {when}}} :assert #{{(?p :o/t ?t)}}}})");
+    let rule = rule.as_str();
     let refused = refusal(rule)?;
     assert!(
         matches!(&refused, Some((Error::SeveralWritten(name, ..), _)) if name == ":o/t"),
@@ -91,7 +102,7 @@ async fn it_takes_a_rule_that_is_moved_and_says_so() -> Result<()> {
     );
     notebook.submit("(:c/go! {:p p:1})").await?;
     let held = values(&mut notebook, "(select (p:1 :o/t* ?t))").await?;
-    assert_eq!(held.len(), 2, "{held:?}");
+    assert_eq!(held.len(), several, "{held:?}");
     // What can't be stored at all is refused as before.
     let two = "(rule (_ :c/go! {:p ?p}) (assert (?p :o/t \"a\" :o/t \"b\")))";
     let refused = notebook.check(two);
@@ -231,10 +242,11 @@ fn it_refuses_a_value_a_star_gives_several_of() -> Result<()> {
     Ok(())
 }
 
-/// Several facts of one entity say the same read as one record or one tuple of a
-/// concept that a rule concludes: whoever has the friend may be many.
+/// What is read of any entity may be one value of each of several, and is refused
+/// however it is read: by single facts, by one field or more of a record, by a tuple
+/// or whole and opened after, of `_` or of a variable that nothing settles.
 #[dialog_common::test]
-fn it_refuses_what_a_record_of_any_entity_gives() -> Result<()> {
+fn it_refuses_what_any_entity_gives() -> Result<()> {
     let person = "(concept :p/person :the demo.p/person :as {:name text :friend entity})
         (concept :p/member :the demo.p/member :as {:name text :as #[:owner :guest]})
         (rule (deduce (?f :p/member {:name ?n :as :guest})) (?f :p/name ?n))
@@ -247,6 +259,18 @@ fn it_refuses_what_a_record_of_any_entity_gives() -> Result<()> {
         "(_ :p/person {:friend ?p :name ?n})",
         "(?f :p/person {:friend p:2 :name ?n})",
         "(?f :p/pair [?n ?p])",
+        "(_ :p/person {:name ?n})",
+        "(?f :p/person {:name ?n})",
+        "(_ :p/person {:name ?n :friend _})",
+        "(_ :p/member {:name ?n :as _})",
+        "(_ :p/pair [?n _])",
+        "(_ :p/name ?n)",
+        "(?f :p/name ?n)",
+        "(?f :p/name ?n) (?f :p/tag* \"a\")",
+        "(_ :p/name ?n) (?p :p/tag* ?n)",
+        "(_ :p/name ?n :in :session)",
+        "(_ :p/person ?r) (?r = {:name ?n ... _})",
+        "(?f :p/person ?r) (?r = {:name ?n ... _})",
     ] {
         let rule = format!("{person}\n(rule (_ :c/go! {{:p ?p}}) {read} (assert (?p :o/t ?n)))");
         let refused = refusal(&rule)?;
@@ -258,19 +282,55 @@ fn it_refuses_what_a_record_of_any_entity_gives() -> Result<()> {
         let refused = refusal(&rule.replace(":o/t ?n", ":o/t* ?n"))?;
         assert!(refused.is_none(), "{read}: {refused:?}");
     }
-    // That of the entity a command names, and one part alone as its fact is.
+    // Tied to one: by the command, a chain from it, or its name written out.
     for read in [
         "(?p :p/person {:friend ?f :name ?n})",
         "(?p :p/friend ?f) (?f :p/pair [?n _])",
-        "(_ :p/person {:name ?n})",
-        "(_ :p/person {:name ?n :friend _})",
-        "(_ :p/member {:name ?n :as _})",
-        "(_ :p/pair [?n _])",
-        "(_ :p/name ?n)",
+        "(?p :p/person ?r) (?r = {:name ?n ... _})",
+        "(p:2 :p/person {:name ?n})",
+        "(p:2 :p/name ?n)",
+        "(?f :p/name ?n) (?f = p:2)",
+        "(?p :p/friend ?f) (?f :p/name ?n)",
     ] {
         let rule = format!("{person}\n(rule (_ :c/go! {{:p ?p}}) {read} (assert (?p :o/t ?n)))");
         let refused = refusal(&rule)?;
         assert!(refused.is_none(), "{read}: {refused:?}");
+    }
+    // The entity written to is one, though nothing but the read names it.
+    for rule in [
+        "(rule (?of :p/name ?n) (assert (?of :o/t ?n)))",
+        "(rule (?of :p/person {:name ?n}) (assert (?of :o/t ?n)))",
+        // What each command brings is one, and so is the entity it brings of itself.
+        "(rule (_ :c/set! {:p ?of :to ?t}) (assert (?of :o/t ?t)))",
+        "(rule (_ :c/go! {:p ?of}) (assert (?of :o/by ?of)))",
+        // What is asked under `unless` gives nothing.
+        "(rule (_ :c/go! {:p ?of}) (unless (_ :p/name \"Zed\")) (assert (?of :o/t \"x\")))",
+        "(rule (_ :c/set! {:p ?of :to ?t}) (unless (_ :p/name ?t)) (assert (?of :o/t ?t)))",
+    ] {
+        let refused = refusal(&format!("{person}\n{rule}"))?;
+        assert!(refused.is_none(), "{rule}: {refused:?}");
+    }
+    Ok(())
+}
+
+/// The refusal says both ways out, and each is taken.
+#[dialog_common::test]
+fn it_says_how_to_keep_every_one_or_one() -> Result<()> {
+    let rule = "(rule (_ :c/go! {:p ?p}) (_ :me/is ?who :in :session) (assert (?p :o/by ?who)))";
+    let (refused, _) = refusal(rule)?.context("it is refused")?;
+    assert_eq!(
+        refused.to_string(),
+        "?who can take several values each time this rule runs, and :o/by is written as one. To \
+         keep each of them, write (?p :o/by* ?who). To keep one, name the entity ?who is read \
+         of, one written out or one the command brings, in place of `_` or a variable that may \
+         be any, and read it by a name with no `*`; or, where it has an order, have a rule of \
+         its own pick it, `(rule (deduce (?p :app/one (max ?who))) …)`, and write what that \
+         concludes"
+    );
+    for (from, to) in [(":o/by", ":o/by*"), ("(_ :me/is", "(app:me :me/is")] {
+        let kept = rule.replace(from, to);
+        let refused = refusal(&kept)?;
+        assert!(refused.is_none(), "{kept}: {refused:?}");
     }
     Ok(())
 }
@@ -334,13 +394,7 @@ async fn it_takes_a_rule_that_writes_one_value() -> Result<()> {
             "(p:1 :o/t* \"Bob\")",
         ),
         (
-            "(rule (_ :c/go! {:p ?p}) (_ :me/is ?who :in :session) (assert (?p :o/by ?who)))",
-            "(:c/go! {:p p:1})",
-            "(p:1 :o/by* p:2)",
-        ),
-        // `?me` says what `_` does: nothing else names it.
-        (
-            "(rule (_ :c/go! {:p ?p}) (?me :me/is ?who :in :session) (assert (?p :o/by ?who)))",
+            "(rule (_ :c/go! {:p ?p}) (app:me :me/is ?who :in :session) (assert (?p :o/by ?who)))",
             "(:c/go! {:p p:1})",
             "(p:1 :o/by* p:2)",
         ),
@@ -352,7 +406,7 @@ async fn it_takes_a_rule_that_writes_one_value() -> Result<()> {
             "(p:2 :o/t* \"Ada\")",
         ),
         (
-            "(rule (_ :c/go! {:p ?p}) (_ :me/is ?who :in :session) (?p :p/friend* ?who) (assert (?p :o/by ?who)))",
+            "(rule (_ :c/go! {:p ?p}) (app:me :me/is ?who :in :session) (?p :p/friend* ?who) (assert (?p :o/by ?who)))",
             "(:c/go! {:p p:1})",
             "(p:1 :o/by* p:2)",
         ),
@@ -434,11 +488,22 @@ async fn it_takes_one_value_each_of_several_entities() -> Result<()> {
 /// `dialog.rule/warning` tells of it.
 #[dialog_common::test]
 async fn it_runs_a_stored_rule_that_writes_several() -> Result<()> {
-    for when in [
-        "(:memory claim-many {:the :demo.p/tag :of ?p :is (text ?t)})",
+    for (when, several) in [
+        (
+            "(:memory claim-many {:the :demo.p/tag :of ?p :is (text ?t)})",
+            2,
+        ),
         // The name of each who has p:1 for a friend.
-        "(:memory claim-one {:the :demo.p/friend :of ?f :is (entity ?p)})
-         (:memory claim-one {:the :demo.p/name :of ?f :is (text ?t)})",
+        (
+            "(:memory claim-one {:the :demo.p/friend :of ?f :is (entity ?p)})
+             (:memory claim-one {:the :demo.p/name :of ?f :is (text ?t)})",
+            2,
+        ),
+        // That of anyone.
+        (
+            "(:memory claim-one {:the :demo.p/name :of _ :is (text ?t)})",
+            3,
+        ),
     ] {
         let stored = format!(
             "(induce {{:when #{{(:channel claim-one {{:the :demo.c/go :of _ :is {{:p ?p}}}}) {when}}}
@@ -473,7 +538,7 @@ async fn it_runs_a_stored_rule_that_writes_several() -> Result<()> {
         let shown = values(&mut notebook, "(select (p:1 :o/t ?t))").await?;
         assert_eq!(shown.len(), 1, "a plain read shows one: {shown:?}");
         let held = values(&mut notebook, "(select (p:1 :o/t* ?t))").await?;
-        assert_eq!(held.len(), 2, "it writes what it did: {held:?}");
+        assert_eq!(held.len(), several, "it writes what it did: {held:?}");
         assert_eq!(
             values(&mut notebook, "(select (p:1 :p/name ?n))").await?,
             ["(p:1 :p/name \"Ada\")"]
