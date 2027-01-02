@@ -78,7 +78,7 @@ pub enum Type {
     /// A keyword, `:todo`, which is the entity it names.
     Keyword,
     /// One of the keywords listed, `#[:todo :done]`.
-    Enum(Vec<String>),
+    Enum(Cases),
     /// A record of members, kept whole as one value: `{:title text :due
     /// (option text)}`.
     Record(Vec<(String, Field)>),
@@ -96,6 +96,113 @@ pub enum Type {
         /// The type of an entry's value.
         value: Box<Type>,
     },
+}
+
+/// The cases of a choice, each once, and whether they stand in the order of
+/// their rank, the least first, as an author wrote them. Two choices of the
+/// same cases are one type in any order: the rank says what `<` and `max`
+/// answer and nothing else.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Cases {
+    names: Vec<String>,
+    ranked: bool,
+}
+
+impl Cases {
+    /// The cases `names`, ranked as they stand.
+    pub fn ranked(names: impl IntoIterator<Item = String>) -> Cases {
+        let mut kept: Vec<String> = Vec::new();
+        for name in names {
+            if !kept.contains(&name) {
+                kept.push(name);
+            }
+        }
+        Cases {
+            names: kept,
+            ranked: true,
+        }
+    }
+
+    /// The cases `written` where a value of `held` is read, `(#[:done :open]
+    /// ?state)`: as they are written, and of no rank where the choice `held`
+    /// ranks them in another order.
+    pub(crate) fn read<S: AsRef<str>>(written: &[S], held: &Type) -> Cases {
+        let written = Cases::ranked(written.iter().map(|case| case.as_ref().to_string()));
+        match held {
+            Type::Enum(held) if held.ranked => written.shared(held),
+            _ => written,
+        }
+    }
+
+    /// Whether the cases stand in the order of their rank.
+    pub fn is_ranked(&self) -> bool {
+        self.ranked
+    }
+
+    /// These cases of no rank, in the order of their names.
+    pub(crate) fn unranked(&self) -> Cases {
+        self.names.iter().cloned().collect()
+    }
+
+    /// Whether both rank the cases they share alike. One of no rank says
+    /// nothing against another.
+    pub(crate) fn agrees(&self, other: &Cases) -> bool {
+        let shared = |one: &Cases, other: &Cases| -> Vec<String> {
+            let shared = one.names.iter().filter(|case| other.names.contains(case));
+            shared.cloned().collect()
+        };
+        !(self.ranked && other.ranked) || shared(self, other) == shared(other, self)
+    }
+
+    /// Whether every case of `other` is one of these.
+    pub(crate) fn holds(&self, other: &Cases) -> bool {
+        other.names.iter().all(|case| self.names.contains(case))
+    }
+
+    /// Where `case` stands among them.
+    pub(crate) fn rank(&self, case: &str) -> Option<usize> {
+        self.names.iter().position(|name| name == case)
+    }
+
+    /// The cases both have, ranked as the one that ranks them does, or as
+    /// both do where they agree.
+    fn shared(&self, other: &Cases) -> Cases {
+        let (ranks, beside) = match self.ranked {
+            true => (self, other),
+            false => (other, self),
+        };
+        let shared = ranks
+            .names
+            .iter()
+            .filter(|case| beside.names.contains(case));
+        let shared = Cases {
+            names: shared.cloned().collect(),
+            ranked: ranks.ranked,
+        };
+        match self.agrees(other) {
+            true => shared,
+            false => shared.unranked(),
+        }
+    }
+}
+
+/// Cases of no rank, in the order of their names.
+impl FromIterator<String> for Cases {
+    fn from_iter<T: IntoIterator<Item = String>>(names: T) -> Cases {
+        let names: BTreeSet<String> = names.into_iter().collect();
+        Cases {
+            names: names.into_iter().collect(),
+            ranked: false,
+        }
+    }
+}
+
+impl std::ops::Deref for Cases {
+    type Target = [String];
+
+    fn deref(&self) -> &[String] {
+        &self.names
+    }
 }
 
 /// A member of a record type.
@@ -164,6 +271,43 @@ impl Type {
             levels += 1;
         }
         self
+    }
+
+    /// Whether no choice in it ranks its cases otherwise than the one in its
+    /// place in `other` does.
+    pub(crate) fn ranks_as(&self, other: &Type) -> bool {
+        match (self, other) {
+            (Type::Enum(one), Type::Enum(other)) => one.agrees(other),
+            (Type::Record(one), Type::Record(other)) => one.iter().all(|(name, field)| {
+                let mut same = other.iter().filter(|(held, _)| held == name);
+                same.all(|(_, held)| field.kind.ranks_as(&held.kind))
+            }),
+            (Type::Keyed { value: one, .. }, Type::Keyed { value: other, .. }) => {
+                one.ranks_as(other)
+            }
+            _ => true,
+        }
+    }
+
+    /// The type with the cases of each choice in it of no rank.
+    #[cfg(feature = "repository")]
+    pub(crate) fn of_no_rank(self) -> Type {
+        match self {
+            Type::Enum(cases) => Type::Enum(cases.unranked()),
+            Type::Record(members) => Type::Record(
+                (members.into_iter())
+                    .map(|(name, field)| {
+                        let kind = field.kind.of_no_rank();
+                        (name, Field { kind, ..field })
+                    })
+                    .collect(),
+            ),
+            Type::Keyed { key, value } => Type::Keyed {
+                key,
+                value: Box::new(value.of_no_rank()),
+            },
+            kind => kind,
+        }
     }
 
     /// The type as a claim writes it.
@@ -327,7 +471,9 @@ impl Type {
                 Ok(Type::Word(word.clone()))
             }
             written if written.applies() == Some(VARIANT) => match super::cases(written) {
-                Some(cases) => Ok(Type::Enum(cases.into_iter().map(str::to_string).collect())),
+                Some(cases) => Ok(Type::Enum(Cases::ranked(
+                    cases.into_iter().map(str::to_string),
+                ))),
                 None => Err(Error::Cases(written.to_string())),
             },
             Syntax::Tuple(cases) if super::labels(cases).is_some() => Err(Error::ListForChoice(
@@ -849,6 +995,15 @@ impl Claim {
             && self.form == other.form
     }
 
+    /// This claim with the cases of each choice in its type of no rank.
+    #[cfg(feature = "repository")]
+    pub(crate) fn of_no_rank(self) -> Claim {
+        Claim {
+            value: self.value.of_no_rank(),
+            ..self
+        }
+    }
+
     /// The type its value is declared or inferred as.
     pub(crate) fn value(&self) -> &Type {
         &self.value
@@ -951,15 +1106,33 @@ impl Claim {
         head(&self.name, &self.value).to_string()
     }
 
-    /// Whether `other` has this one's signature: its value's type.
+    /// Whether `other` has this one's signature: its value's type, in whatever
+    /// order the cases of a choice are ranked.
     pub fn same_signature(&self, other: &Claim) -> bool {
-        self.value == other.value
+        alike(&self.value, &other.value)
     }
 
     /// Whether this is `other`, declared again: of the same attribute and type,
     /// in whatever order the type's cases or members are written.
     fn is_again(&self, other: &Claim) -> bool {
         self.the == other.the && (self.same_signature(other) || self.refers() == other.refers())
+    }
+
+    /// The refusal of this claim where one of `beside`, those its text makes of
+    /// the relation, is the same one with its cases in another order: a text has
+    /// no order of its lines, so neither is the later.
+    pub(crate) fn ranked_apart(&self, beside: &[&Claim]) -> Option<crate::Error> {
+        let apart =
+            |other: &&&Claim| !other.value.ranks_as(&self.value) && other.refers() == self.refers();
+        let other = beside.iter().find(apart)?;
+        let mut said = [&self.value, &other.value].map(|kind| kind.form().to_string());
+        said.sort();
+        let [one, other] = said;
+        Some(crate::Error::RankedApart(
+            format!(":{}", self.the),
+            one,
+            other,
+        ))
     }
 
     /// The line that takes it back, `(uninstall concept:…)`.
@@ -1637,37 +1810,41 @@ pub(crate) fn dialogs(name: &str) -> bool {
     }
 }
 
-/// The listing of every case `kinds` list, sorted, so neither the order
-/// of `kinds` nor of a listing's cases changes it. `None` where one of
-/// them is no listing.
+/// The choice of every case `kinds` list, of no rank and sorted, so neither
+/// the order of `kinds` nor of a choice's cases changes it. `None` where one
+/// of them is no choice.
 pub(crate) fn listed(kinds: &[Type]) -> Option<Type> {
-    let mut cases = BTreeSet::new();
+    let mut all = BTreeSet::new();
     for kind in kinds {
-        let Type::Enum(listing) = kind else {
+        let Type::Enum(cases) = kind else {
             return None;
         };
-        cases.extend(listing.iter().cloned());
+        all.extend(cases.iter().cloned());
     }
-    Some(Type::Enum(cases.into_iter().collect()))
+    Some(Type::Enum(all.into_iter().collect()))
 }
 
-/// The listing of the cases every one of `listings` lists, sorted, so
-/// neither the order of `listings` nor of a listing's cases changes it:
-/// what a value read by each of them may be. `None` where one of them is
-/// no listing, or none is given.
-pub(crate) fn common(listings: &[Type]) -> Option<Type> {
-    let mut cases: Option<BTreeSet<&String>> = None;
-    for kind in listings {
-        let Type::Enum(listing) = kind else {
-            return None;
-        };
-        let listing: BTreeSet<&String> = listing.iter().collect();
-        cases = Some(match cases {
-            Some(cases) => cases.intersection(&listing).copied().collect(),
-            None => listing,
-        });
-    }
-    cases.map(|cases| Type::Enum(cases.into_iter().cloned().collect()))
+/// The choice of the cases every one of `choices` lists, whatever order
+/// `choices` are in: what a value read by each of them may be. It is ranked
+/// where one of them is and no two rank their cases differently. `None` where
+/// one of them is no choice, or none is given.
+pub(crate) fn common(choices: &[Type]) -> Option<Type> {
+    let all: Vec<&Cases> = (choices.iter())
+        .map(|kind| match kind {
+            Type::Enum(cases) => Some(cases),
+            _ => None,
+        })
+        .collect::<Option<_>>()?;
+    let (first, rest) = all.split_first()?;
+    let shared = rest
+        .iter()
+        .fold((*first).clone(), |cases, beside| cases.shared(beside));
+    let agree = (all.iter().enumerate())
+        .all(|(at, one)| all[at + 1..].iter().all(|other| one.agrees(other)));
+    Some(Type::Enum(match agree {
+        true => shared,
+        false => shared.unranked(),
+    }))
 }
 
 /// The type of a value that is of `one` or of `other`: of two records of
@@ -1856,11 +2033,7 @@ pub(crate) fn both(one: &Type, other: &Type) -> Option<Type> {
             Some(Type::Record(all.into_iter().collect()))
         }
         (Type::Enum(cases), Type::Enum(others)) => {
-            let cases: Vec<String> = cases
-                .iter()
-                .filter(|case| others.contains(case))
-                .cloned()
-                .collect();
+            let cases = cases.shared(others);
             (!cases.is_empty()).then_some(Type::Enum(cases))
         }
         (listing @ Type::Enum(_), Type::Keyword) | (Type::Keyword, listing @ Type::Enum(_)) => {
@@ -2225,7 +2398,8 @@ fn alike(one: &Type, other: &Type) -> bool {
     one == other
         || matches!(
             (crate::claimed::data(one), crate::claimed::data(other)),
-            (Ok(one), Ok(other)) if one == other
+            (Ok(one), Ok(other))
+                if crate::claimed::unranked(&one) == crate::claimed::unranked(&other)
         )
 }
 

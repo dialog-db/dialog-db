@@ -508,7 +508,9 @@ impl Error {
             Error::SeveralWritten(a, b, instead) => Error::SeveralWritten(a, b, instead),
             Error::TwoWritten(a, b, c) => Error::TwoWritten(a, say(&b), say(&c)),
             Error::ElectsOne(form, relation, word) => Error::ElectsOne(say(&form), relation, word),
-            Error::Unranked(word, variable, listing) => Error::Unranked(word, variable, listing),
+            Error::Unranked(a, b, c) => Error::Unranked(a, b, c),
+            Error::NoCase(a, b, c) => Error::NoCase(say(&a), b, c),
+            Error::RankedApart(a, b, c) => Error::RankedApart(say(&a), b, c),
             Error::ClaimLayer(a, b, c) => Error::ClaimLayer(a, b, c),
             Error::FormLayer(a, b) => Error::FormLayer(say(&a), b),
             Error::InNoLayer(relation, layer) => Error::InNoLayer(relation, layer),
@@ -1595,17 +1597,26 @@ pub enum Error {
         claim = .1.trim_end_matches('!')
     )]
     ElectsOne(String, String, String),
-    /// The least or the greatest of a listing's cases, `(max ?p)` where `?p` is
-    /// one of `#[:low :mid :high]`: a listing means the same in any order, so
-    /// none of its cases is the greatest. The electing word, the variable and
-    /// the listing.
+    /// A choice ranked where no order of its cases is known: the concept is
+    /// stored without one, or two orders of it are stored. What ranks, `(max
+    /// ?p)` or `(?p > :low)`, the variable and the choice.
     #[error(
-        "`({0} {1})` asks for {least} of the cases {2}, and a listing gives its cases no order: \
-         give each case a number, in a record of a starred relation, `{{:rank 0 :state :a}}`, \
-         and elect by the number, `{{:rank ({0} ?rank) :state {1}}}`",
-        least = if .0 == "min" { "the least" } else { "the greatest" }
+        "`{0}` ranks {1} by the order the cases of its choice are written in, and for {2} this \
+         space holds no order, or more than one: write the concept again with its cases from the \
+         least to the greatest, or write them where {1} is read, `{2}` in that order"
     )]
     Unranked(String, String, String),
+    /// A choice compared with what is none of its cases, `(?p > :hgih)`: the
+    /// comparison, the case and the choice.
+    #[error("{0} compares a case of {2} with {1}, which is none of them")]
+    NoCase(String, String, String),
+    /// Two choices compared, or one concept written twice, that don't rank
+    /// their cases alike: what was written and the two choices.
+    #[error(
+        "{0} holds to two orders, {1} and {2}: write the same cases in the same order, or the \
+         cases of one among those of the other"
+    )]
+    RankedApart(String, String, String),
     /// A view whose head's relation is starred: a page is one tree a
     /// subject, so a view's relation holds one. A tree a subject holds
     /// several of is a concept or a rule whose head holds the tree.

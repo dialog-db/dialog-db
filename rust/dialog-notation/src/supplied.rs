@@ -452,6 +452,8 @@ fn word(error: &Error) -> &str {
         Error::TwoWritten(..) => "two-written",
         Error::ElectsOne(..) => "elects-one",
         Error::Unranked(..) => "unranked",
+        Error::NoCase(..) => "no-case",
+        Error::RankedApart(..) => "ranked-apart",
         Error::ClaimLayer(..) => "concept-layer",
         Error::FormLayer(..) => "form-layer",
         Error::InNoLayer(..) => "in-no-layer",
