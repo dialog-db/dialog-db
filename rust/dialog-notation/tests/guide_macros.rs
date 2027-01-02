@@ -121,12 +121,12 @@ const BY: &str = r#"
 (concept :grocery/by :the demo.grocery/by :as entity)
 
 (rule (deduce (?form :syntax-expansion* `(rule (_ ?command {:item ?item})
-                                           (_ :grocery/user ?who :in :session)
+                                           (app:grocery :grocery/user ?who :in :session)
                                            (assert (?item :grocery/by ?who)))))
   (?form :syntax-form `(app/toggle ?command ?flag)))
 "#;
 
-const BY_IS: &str = "deduce:1:4cWQSEFu4Ybzyb2hwMvaMf2mj2Td1qtpYkghLbWLm3jC";
+const BY_IS: &str = "deduce:1:J3iDVLRcpN5VEwsF896rsvdhiPkK49NFh9UmANo2UMe3";
 
 /// The rules of the chapter's section on patterns.
 const FLAG: &str = r#"
@@ -448,7 +448,7 @@ async fn it_approves_two_rules_that_are_both_meant() -> Result<()> {
     let approval = format!("(assert (deduce:{approval}");
     assert_eq!(
         approval,
-        format!("(assert ({BY_IS} :syntax-approved-with* {MENDED_IS}))")
+        format!("(assert ({MENDED_IS} :syntax-approved-with* {BY_IS}))")
     );
     run(&mut bob, &approval).await?;
     assert_eq!(run(&mut bob, &format!("{LIST} {TOGGLED}")).await?.1, 0);
@@ -457,7 +457,7 @@ async fn it_approves_two_rules_that_are_both_meant() -> Result<()> {
     run(
         &mut bob,
         "(concept :grocery/user :the demo.grocery/user :as entity)
-         (assert (device:1 :grocery/user person:bob :in :session))",
+         (assert (app:grocery :grocery/user person:bob :in :session))",
     )
     .await?;
     run(

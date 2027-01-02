@@ -305,7 +305,7 @@ Bob leaves Alice's rule alone and adds a rule beside it, for the same form:
 (concept :grocery/by :the demo.grocery/by :as entity)
 
 (rule (deduce (?form :syntax-expansion* `(rule (_ ?command {:item ?item})
-                                           (_ :grocery/user ?who :in :session)
+                                           (app:grocery :grocery/user ?who :in :session)
                                            (assert (?item :grocery/by ?who)))))
   (?form :syntax-form `(app/toggle ?command ?flag)))
 ```
@@ -313,9 +313,9 @@ Bob leaves Alice's rule alone and adds a rule beside it, for the same form:
 The same warning comes up, for Alice's rule and his. This time both are meant: a toggle flips its flag and says who did it. The warning spells out the fact that says so, and Bob writes it:
 
 ```clj
-(assert (deduce:1:4cWQSEFu4Ybzyb2hwMvaMf2mj2Td1qtpYkghLbWLm3jC
+(assert (deduce:1:6DJ37PNPnARrVWWMTitV9B7NgtUGpQBkL1tt2VzZnHzz
           :syntax-approved-with*
-          deduce:1:6DJ37PNPnARrVWWMTitV9B7NgtUGpQBkL1tt2VzZnHzz))
+          deduce:1:J3iDVLRcpN5VEwsF896rsvdhiPkK49NFh9UmANo2UMe3))
 ```
 
 The fact is stored and synced, so the warning is gone on Alice's laptop too. It approves these two rules with each other, at every form. If Alice adds a third rule while she is offline, nobody has approved it with Bob's, and after the sync both of them are asked.

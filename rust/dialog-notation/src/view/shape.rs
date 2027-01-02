@@ -4190,46 +4190,6 @@ pub(crate) fn determined(fixed: &BTreeSet<String>, premises: &[Syntax]) -> BTree
     }
 }
 
-/// The values that `premises` read under a plain name of any entity, `_`, which
-/// a rule that writes takes for one: who is asking,
-/// `(_ :grocery/user ?who :in :session)`, is read so. Nothing in the text says
-/// that one entity has it, so a deduction is not given them. A variable that
-/// nothing else names, in `premises` or `beside` them, says what `_` does, and
-/// is stored as it. A record or a tuple of several parts says what as many facts
-/// of one entity do, which each part finds it by, so it is not read so.
-pub(crate) fn of_any<'a>(premises: &'a [Syntax], beside: &[String]) -> Vec<&'a Syntax> {
-    let mut named = beside.to_vec();
-    premises
-        .iter()
-        .for_each(|premise| premise.variables(&mut named));
-    let any = |subject: &Syntax| match subject {
-        Syntax::Blank => true,
-        Syntax::Variable(name) => named.iter().filter(|named| *named == name).count() == 1,
-        _ => false,
-    };
-    let known = BTreeSet::new();
-    (premises.iter())
-        .filter_map(read_parts)
-        .filter(|(_, subject, term)| any(subject) && one(term, &known) && parts(term) < 2)
-        .map(|(_, _, term)| term)
-        .collect()
-}
-
-/// How many values `term`, what a read holds, names by themselves: each part of a
-/// record or a tuple, and of one in it, but `_`, typed or not.
-fn parts(term: &Syntax) -> usize {
-    match term {
-        Syntax::Blank => 0,
-        Syntax::Map(entries) => entries.iter().map(|(_, value)| parts(value)).sum(),
-        Syntax::Tuple(items) => items.iter().map(parts).sum(),
-        _ => {
-            let wrapped = wrapper(term).map(|(_, held, _)| held);
-            let typed = || crate::phase::written_type(term).map(|(_, held)| held);
-            wrapped.or_else(typed).map_or(1, parts)
-        }
-    }
-}
-
 /// The first variable of `value`, the head value of a rule of a relation
 /// holding one value a subject in each layer, that `premises` do not
 /// determine from what is `given` of a fact the head concludes: its subject,

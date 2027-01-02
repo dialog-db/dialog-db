@@ -253,7 +253,7 @@ async fn holds_by_another_entity<S: PeerSpace + 'static>(
 where
     Peer<S, Session>: Writer,
 {
-    let copies = "(rule (_ :g/inbox ?text) (assert (x:1 :g/note ?text)))";
+    let copies = "(rule (_ :g/inbox ?text) (assert (x:1 :g/note* ?text)))";
     let takes = "(rule (?m :g/inbox ?text) (?m :g/title _) (retract (?m :g/inbox ?text)))";
     let mut desk = replica(&operator, &repository, takes).await?;
     desk.submit(r#"(assert (m:b :g/inbox "hi"))"#).await?;
