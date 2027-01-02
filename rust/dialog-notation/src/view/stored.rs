@@ -120,6 +120,15 @@ pub(crate) fn gathers(shaped: &Shaped, given: &mut Given) -> Result<Counted, Err
 pub(crate) fn deduced(
     definition: dialog_query::definition::Definition,
 ) -> Result<Defined<DeductiveRule>, Error> {
+    #[cfg(feature = "repository")]
+    if let Ok(named) = definition.named()
+        && let Some(rule) = kept::take_read(named.entity())
+    {
+        return Ok(Defined {
+            rule,
+            definition: Some(definition),
+        });
+    }
     match definition.lower() {
         Ok(Lowered::Deduce(rule)) => readable(Defined {
             rule: *rule,

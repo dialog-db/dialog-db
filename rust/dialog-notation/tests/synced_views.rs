@@ -31,7 +31,7 @@ use dialog_notation::{
 };
 use dialog_peer::helpers::{test_repo, test_session_with_peer, unique_name};
 use dialog_peer::{Peer, Session};
-use dialog_query::definition::NamedDefinition;
+use dialog_query::definition::{NamedDefinition, definitions_lowered};
 use dialog_query::rule::statement::{derives_attr, on_entity, source_attr};
 use dialog_query::rule::{DeduceDescriptor, InduceDescriptor};
 use dialog_query::stream::TryStreamExt as _;
@@ -297,6 +297,48 @@ async fn it_draws_a_view_another_program_stored() -> Result<()> {
     let repo = test_repo(&env, &peer).await;
     let branch = repo.branch("main").open().perform(&env).await?;
     draws_a_stored_view(&branch, &env).await
+}
+
+/// A page of many views reads each stored rule once where it is opened first,
+/// and none where it is opened again: to read a rule takes as long as to
+/// compile it, and a page is opened far more often than its views change.
+#[dialog_common::test]
+async fn it_reads_no_rule_of_a_page_that_is_opened_again() -> Result<()> {
+    const VIEWS: usize = 24;
+    let (env, peer) = test_session_with_peer().await;
+    let repo = test_repo(&env, &peer).await;
+    let branch = repo.branch("main").open().perform(&env).await?;
+    let mut author = Program::open(&branch, &env).await?;
+    let (mut claims, mut views) = (String::new(), String::new());
+    // A plain rule each view reads through is no view, and is not compiled
+    // again either.
+    claims += "(concept :part/name :the app.part/name :as text)\n";
+    views += "(rule (deduce (?l :part/name ?n)) (?l :list/name ?n))\n";
+    let (mut placed, mut reads) = (String::new(), String::new());
+    for at in 0..VIEWS {
+        claims += &format!("(concept :part/v{at} :the app.part/v{at} :as {{:html any}})\n");
+        let markup: String = (0..20)
+            .map(|line| format!("[:p {{:class \"c{line}\"}} ?n [:b \"{at} and {line}\"]]"))
+            .collect();
+        views += &format!("(view/html (?l :part/v{at} [:div {markup}]) (?l :part/name ?n))\n");
+        placed += &format!(" ?v{at}");
+        reads += &format!(" (?l :part/v{at} {{:html ?v{at}}})");
+    }
+    author.write(&claims).await?;
+    author.write(&views).await?;
+    let page = format!("(view/html (?l :list/view [:section{placed}]) {reads})");
+    author.write(&page).await?;
+
+    let counted = async || -> Result<usize> {
+        let reader = Program::open(&branch, &env).await?;
+        let before = definitions_lowered();
+        reader.subscribed(SHOWN).await?;
+        Ok(definitions_lowered() - before)
+    };
+    // The views, the page and the plain rule.
+    assert_eq!(counted().await?, VIEWS + 2);
+    assert_eq!(counted().await?, 0);
+    Ok(())
 }
 
 /// Whatever shape a view has, another program draws it: one that reads nothing
