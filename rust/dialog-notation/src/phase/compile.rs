@@ -57,23 +57,39 @@ pub struct Compiled {
 /// what the read says, `claim-one` or `claim-many`, whatever is claimed of
 /// its relation: one relation may be claimed both ways.
 pub fn compile(definition: &Definition) -> Result<Compiled, Error> {
-    compile_with(definition, &Shapes::new())
+    compile_with(definition, &Shapes::new(), Lowers::Now)
 }
 
 /// The rules whose value is structured, by their relation: what a rule
 /// that reads one's value and places it in its own calls.
 pub(crate) type Shapes = std::collections::BTreeMap<String, crate::view::shape::Shaped>;
 
+/// When the levels of a shape are lowered, to find whether they can be
+/// ([`Shaped::lowerable`](crate::view::shape::Shaped::lowerable)).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Lowers {
+    /// As it is compiled, which refuses one that cannot be.
+    Now,
+    /// By the caller, of what it draws: a shape placed in another is drawn by
+    /// the levels of that one alone.
+    #[cfg(feature = "repository")]
+    Later,
+}
+
 /// Compile `definition`, a read of a relation of `shapes` placed whole in
 /// its value a call of that rule.
-pub(crate) fn compile_with(definition: &Definition, shapes: &Shapes) -> Result<Compiled, Error> {
+pub(crate) fn compile_with(
+    definition: &Definition,
+    shapes: &Shapes,
+    lowers: Lowers,
+) -> Result<Compiled, Error> {
     let description = described(definition);
     let name = definition.key("name").cloned();
     // A relation read `:in` a layer nothing else binds is read in every
     // layer, one value a layer: many a subject, star or none (R45). The
     // shape's own count of a read (`view::shape::one`) takes the read so,
     // premise by premise, for a view and for `singular` alike.
-    if let Some(shaped) = shaped(definition, shapes)? {
+    if let Some(shaped) = shaped(definition, shapes, lowers)? {
         return Ok(Compiled {
             steps: vec![Step::Shaped(Box::new(shaped))],
             name,
@@ -739,7 +755,11 @@ pub(crate) fn several(definition: &Definition) -> Result<Several, Error> {
 /// term, where the check gave it the comment above it, its description.
 /// A read of a relation of `shapes` placed whole in its value is a call
 /// of that rule ([`compile_with`]).
-pub(crate) fn compiled_with(form: &Syntax, shapes: &Shapes) -> Result<Vec<Step>, Error> {
+pub(crate) fn compiled_with(
+    form: &Syntax,
+    shapes: &Shapes,
+    lowers: Lowers,
+) -> Result<Vec<Step>, Error> {
     let mut definition = Definition::read(form).map_err(|(_, error)| error)?;
     if definition.key("description").is_none()
         && let Some(said) = form
@@ -748,7 +768,7 @@ pub(crate) fn compiled_with(form: &Syntax, shapes: &Shapes) -> Result<Vec<Step>,
     {
         definition.keys.push(("description".into(), said.clone()));
     }
-    compile_with(&definition, shapes).map(|compiled| compiled.steps)
+    compile_with(&definition, shapes, lowers).map(|compiled| compiled.steps)
 }
 
 /// `definition`, where it is a send as data, with the entity of each
@@ -790,6 +810,7 @@ fn sent(definition: &Definition) -> Result<Definition, Error> {
 fn shaped(
     definition: &Definition,
     shapes: &Shapes,
+    lowers: Lowers,
 ) -> Result<Option<crate::view::shape::Shaped>, Error> {
     use crate::view::shape::For;
     let [fact] = definition.assert.as_slice() else {
@@ -897,13 +918,19 @@ fn shaped(
     // what it says alone: the one of its relation known here is the one it is
     // written in place of, and no part of it.
     if shapes.contains_key(relation) && shape::reached(&reads, shapes).contains(relation) {
-        let mut shaped = match shaped(definition, &without(relation, &reads, shapes))? {
+        let mut shaped = match shaped(
+            definition,
+            &without(relation, &reads, shapes, lowers),
+            lowers,
+        )? {
             Some(shaped) => shaped,
             // An ordinary rule. It takes the place of the one known, so it is
             // kept as it did, and its page reads what the branch holds.
             None => {
                 let mut shaped = of(&whole, reads.clone(), For::Page, shape::Beside::default())?;
-                shaped.lowerable()?;
+                if lowers == Lowers::Now {
+                    shaped.lowerable()?;
+                }
                 shaped.stored = deduced(definition)?;
                 shaped.stored_of = Some(Arc::new(stored_of));
                 shaped.held = true;
@@ -923,7 +950,7 @@ fn shaped(
         crate::view::shape::recursive(relation, &premises)?;
         let calls = premises != reads || value != whole;
         let shaped = of(&value, premises, For::Page, placed)?;
-        if !kept.is_some_and(|kept| kept.same_rule(&shaped)) {
+        if lowers == Lowers::Now && !kept.is_some_and(|kept| kept.same_rule(&shaped)) {
             shaped.lowerable()?;
         }
         Ok(Some((shaped, calls)))
@@ -1033,7 +1060,7 @@ fn deduced(definition: &Definition) -> Result<Vec<Defined<DeductiveRule>>, Error
 ///
 /// The rest are left out. The rule reads none of them, and to lay each out
 /// again would make an edit cost as much as every rule that reads this one.
-fn without(relation: &str, premises: &[Syntax], shapes: &Shapes) -> Shapes {
+fn without(relation: &str, premises: &[Syntax], shapes: &Shapes, lowers: Lowers) -> Shapes {
     let mut others = shapes.clone();
     others.remove(relation);
     let reached = shape::reached(premises, &others);
@@ -1056,7 +1083,7 @@ fn without(relation: &str, premises: &[Syntax], shapes: &Shapes) -> Shapes {
     {
         reads.remove(&next);
         if let Some(stored_of) = before.stored_of.as_deref()
-            && let Ok(Some(shaped)) = shaped(&stored_of.2, &known)
+            && let Ok(Some(shaped)) = shaped(&stored_of.2, &known, lowers)
         {
             known.insert(next, shaped);
         }
@@ -2178,7 +2205,7 @@ mod tests {
 
         let after = |premise: &str| -> Vec<String> {
             let premises = crate::parse_document(premise).trees;
-            let known = without("app.a/value", &premises, shapes);
+            let known = without("app.a/value", &premises, shapes, Lowers::Now);
             known.into_keys().collect()
         };
         assert_eq!(after("(?y :app.a/value _)"), Vec::<String>::new());

@@ -64,7 +64,7 @@ use std::sync::{Arc, OnceLock};
 /// Holds the analysis (the narrowed premises, inferred types, and
 /// dependency graph) rather than a pre-baked plan. A concrete
 /// execution plan is produced per scope by [`plan`](Self::plan).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct DeductiveRule {
     /// The narrowed premises, inferred types, and dependency graph
     /// produced by analysis. Shared: a rule never changes once analyzed,
@@ -80,6 +80,15 @@ pub struct DeductiveRule {
     /// the source rule and which of its operands this head projects, so
     /// every head of the source shares one evaluation of its body.
     origin: Option<Arc<Origin>>,
+}
+
+impl PartialEq for DeductiveRule {
+    fn eq(&self, other: &Self) -> bool {
+        // A copy shares the analysis, and to compare one takes its canonical
+        // spelling.
+        (Arc::ptr_eq(&self.analysis, &other.analysis) || self.analysis == other.analysis)
+            && self.origin == other.origin
+    }
 }
 
 /// What names a rule, taken on first ask: its canonical spelling, when
