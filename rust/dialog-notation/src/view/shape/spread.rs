@@ -69,6 +69,8 @@ pub(crate) fn rows_of(tree: &Syntax) -> Option<(&Syntax, Option<&str>)> {
 pub(crate) fn written(tree: &Syntax) -> Result<Option<Syntax>, ShapeError> {
     Ok(match tree {
         _ if tree.applies() == Some(crate::primitive::QUOTE) => None,
+        // A `(list text)` a concept says is a type, and no list of rows.
+        _ if tree.applies() == Some("concept") => None,
         Syntax::Application(operator, operand) => {
             if let Some((row, key)) = list(tree)? {
                 return Ok(Some(Syntax::Tuple(vec![ordered(row, key)?])));
