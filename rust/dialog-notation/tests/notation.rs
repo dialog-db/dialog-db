@@ -1513,7 +1513,6 @@ async fn it_runs_a_concept_written_as_lines() -> Result<()> {
 /// written on a premise's value is
 /// `it_elects_by_the_elector_on_a_premise_as_the_head_does`.
 #[dialog_common::test]
-#[ignore = "waits for A2 (ranked order): `min` and `max` over a listed type are refused until a ranking by the listing is written (#1195)"]
 async fn it_elects_a_claim_by_the_elector_in_a_concepts_head() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     let (_, diagnostics) = notebook
@@ -1524,6 +1523,7 @@ async fn it_elects_a_claim_by_the_elector_in_a_concepts_head() -> Result<()> {
              (rule (deduce (?a :account/least {:status (min ?s)})) (?a :account/status* ?s))
              (concept :account/latest :the xyz.account/latest :as {:status any})
              (rule (deduce (?a :account/latest {:status (max ?s)})) (?a :account/status* ?s))
+             (concept :account/statuses :the xyz.account/statuses :as {:status any})
              (rule (deduce (?a :account/statuses* {:status ?s})) (?a :account/status* ?s))",
         )
         .await?;
@@ -1565,7 +1565,7 @@ async fn it_elects_a_claim_by_the_elector_in_a_concepts_head() -> Result<()> {
 /// a claim narrower than `entity` was typed `entity` and the concept refused,
 /// `Error::Mistyped`. A rule writing the elected value where text stands is
 /// refused so, and the concepts answer after it as they did before it. Over a
-/// listing of cases both are refused (`unranked_listing.rs`).
+/// listing of cases both go by its order (`ranked_choices.rs`).
 #[dialog_common::test]
 async fn it_elects_by_the_elector_on_a_premise_as_the_head_does() -> Result<()> {
     let mut notebook = Notebook::open().await?;
@@ -4417,7 +4417,7 @@ async fn it_folds_a_selects_rows_by_a_max_in_its_head() -> Result<()> {
             "(concept :k/d :the xyz.k/d :as {:a text})
              (rule (deduce (?x :k/d {:a ?n})) (?x :c/name ?n))
              (concept :out/t :the xyz.out/t :as text)
-             (select {:t ?t :m (max ?v)} (?t :k/d {:a ?v}))",
+             (select {:t ?t :m (max ?v)} (?t :k/d* {:a ?v}))",
             vec![r#"{:t c:1 :m "one"}"#, r#"{:t c:3 :m "three"}"#],
         ),
         // A formula reading `?v` leaves the rows as they are.
@@ -4427,7 +4427,7 @@ async fn it_folds_a_selects_rows_by_a_max_in_its_head() -> Result<()> {
         ),
         // A head has no type of its own: a value read of `any` is shown.
         (
-            "(select {:t ?t :m (max ?v)} (?t :c/a ?v))",
+            "(select {:t ?t :m (max ?v)} (?t :c/a* ?v))",
             vec![r#"{:t c:1 :m "txt"}"#, "{:t c:2 :m 4}"],
         ),
     ] {

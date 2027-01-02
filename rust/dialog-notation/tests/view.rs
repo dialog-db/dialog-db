@@ -5664,9 +5664,10 @@ async fn asks_nothing_of_a_row_that_only_a_list_inside_it_needs(mut part: Part) 
         ("[:i (count ?n)]", "<i>0</i>", "<i>1</i>"),
         ("", "", ""),
     ] {
-        let named: &[&str] = match beside.contains("?n") {
-            true => &["(?o :s/name ?n)"],
-            false => &[],
+        let named: &[&str] = match (beside.contains("(count ?n)"), beside.contains("?n")) {
+            (true, _) => &["(?o :s/name* ?n)"],
+            (_, true) => &["(?o :s/name ?n)"],
+            _ => &[],
         };
         let without = "<div><p>e:2<div></div></p></div>";
         let with = "<div><p>e:2<div><b>e:4</b></div></p></div>";
@@ -5744,6 +5745,11 @@ async fn asks_each_list_every_way_to_what_the_page_determines(mut part: Part) ->
     ];
     let list = "[:div ... (distinct [:p ?n ... (distinct [:b ?t])])]";
     for (count, drawn) in [("", ""), ("[:i (count ?n)]", "<i>1</i>")] {
+        let own = own.map(|premise| match (count, premise) {
+            ("", _) => premise,
+            (_, "(?a :s/name ?n)") => "(?a :s/name* ?n)",
+            _ => premise,
+        });
         let view = format!("(?view = [:main {count} {list}])");
         let drawn = format!("<main>{drawn}<div><p>ann</p></div></main>");
         part.finds_in(facts, &[&own[..], &[&view]].concat(), &drawn)

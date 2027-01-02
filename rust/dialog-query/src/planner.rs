@@ -6,6 +6,7 @@ pub(crate) mod fit;
 mod order;
 mod plan;
 mod segments;
+mod tables;
 
 pub use conclusion::Conclusion;
 pub use conjunction::*;
@@ -34,7 +35,7 @@ use crate::selection::Match;
 use crate::type_system::Type as Kind;
 use crate::types::Any;
 use crate::{Environment, Premise, Term};
-use core::mem;
+use core::{iter, mem};
 use dialog_corpus::Relation;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -278,6 +279,7 @@ impl Planner {
         // (per-premise unification).
         let types = self.narrow()?;
         meet(&mut self.premises);
+        gather(&mut self.premises);
 
         let conclusions = mem::take(&mut self.conclusions);
         let env = scope.clone();
@@ -290,7 +292,7 @@ impl Planner {
         let costs = Costs {
             planner: &self,
             premises: &premises,
-            awaited: awaited_layers(&premises),
+            awaited: awaited(&premises),
             proved,
             relative,
         };
@@ -504,6 +506,22 @@ fn widened_layer(premise: &Premise) -> Option<&str> {
     }
 }
 
+/// The variable each premise waits for: the layer one that widens reads
+/// ([`awaited_layers`]), or what a table is looked up by
+/// ([`tables::looked_up`]). Empty where none waits.
+fn awaited(premises: &[Premise]) -> Vec<Option<&str>> {
+    let layers = awaited_layers(premises);
+    let tables: Vec<_> = (premises.iter())
+        .map(|premise| tables::looked_up(premise, premises))
+        .collect();
+    if tables.iter().all(Option::is_none) {
+        return layers;
+    }
+    let layers = layers.into_iter().chain(iter::repeat(None));
+    let either = layers.zip(tables).map(|(layer, table)| layer.or(table));
+    either.collect()
+}
+
 /// Of each of `premises`, the layer it waits for: that of an optional read,
 /// where another of the premises names it. Empty where none waits.
 ///
@@ -554,6 +572,46 @@ fn meet(premises: &mut [Premise]) {
         if let Premise::Assert(Proposition::Constraint(Constraint::Equality(equality))) = premise {
             *equality = equality.clone().meeting(&read);
         }
+    }
+}
+
+/// Make each set an equality of `premises` gathers after `...` the set of what
+/// its parts are, where that is what gives its other side a value: every
+/// variable of it is read by another premise, and the other side by none.
+///
+/// `?all = #{9 ... ?list}` is then the set a head `#{9 ... ?list}` is, of a
+/// tuple as of a set. Where the other side is read, it is a set that is taken
+/// apart, and what is taken of a set is a set.
+fn gather(premises: &mut [Premise]) {
+    for at in 0..premises.len() {
+        let Some(said) = equality(&premises[at]) else {
+            continue;
+        };
+        if !said.this.gathers_sets() && !said.is.gathers_sets() {
+            continue;
+        }
+        let mut made = said.clone();
+        let others: Vec<Premise> = (premises.iter().enumerate())
+            .filter(|(other, _)| *other != at)
+            .map(|(_, premise)| premise.clone())
+            .collect();
+        let read = read(&others);
+        let known = |side: &Pattern| side.variables().into_iter().all(|name| read.contains(name));
+        let gathers = |side: &Pattern, other: &Pattern| {
+            let unread = other.as_term().and_then(Term::name);
+            unread.is_some_and(|name| !read.contains(name))
+                && side.gathers_sets()
+                && !side.has_blank()
+                && known(side)
+        };
+        if gathers(&made.this, &made.is) {
+            made.this = made.this.of_parts();
+        } else if gathers(&made.is, &made.this) {
+            made.is = made.is.of_parts();
+        } else {
+            continue;
+        }
+        premises[at] = Premise::Assert(Proposition::Constraint(Constraint::Equality(made)));
     }
 }
 

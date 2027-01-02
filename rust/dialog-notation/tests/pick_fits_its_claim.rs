@@ -346,9 +346,9 @@ async fn it_concludes_the_number_its_type_reads() -> Result<()> {
                  (concept :o/bare-plain :the read.o/bare-plain :as {kind})
                  (concept :o/rec :the read.o/rec :as {{:v {held} :r natural}})
                  (concept :o/rec-plain :the read.o/rec-plain :as {{:v {held} :r natural}})
-                 (rule (deduce (?t :o/bare (max ?p :by ?r))) (?t :t/num ?p) (?t :t/rank ?r))
+                 (rule (deduce (?t :o/bare (max ?p :by ?r))) (?t :t/num* ?p) (?t :t/rank ?r))
                  (rule (deduce (?t :o/bare-plain ?p)) (?t :t/num ?p) (?t :t/rank ?r))
-                 (rule (deduce (?t :o/rec {{:v ?p :r (max ?r)}})) (?t :t/num ?p) (?t :t/rank ?r))
+                 (rule (deduce (?t :o/rec {{:v ?p :r (max ?r)}})) (?t :t/num ?p) (?t :t/rank* ?r))
                  (rule (deduce (?t :o/rec-plain {{:v ?p :r ?r}})) (?t :t/num ?p) (?t :t/rank ?r))
                  (assert (t:1 :t/rank 1))"
             );

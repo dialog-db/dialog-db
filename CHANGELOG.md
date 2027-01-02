@@ -233,11 +233,114 @@ What this changes for you:
 - The same is said of a value written out, `(?due < 20270110)`, which was
   refused in the words of the type inference, and accepted under `unless`.
 - A side of type `any` may be anything, so nothing is said of it.
+- `Analyzer::for_migration` takes a rule an older release ran with such a
+  comparison, and says so as a warning.
 
 Nothing stored changes. A rule stored with such a comparison runs as it did.
 
 Why: it is a mistake every time, and the concepts say so before anything runs.
 `=` between two such values was refused already.
+
+### The cases a value may be can be a condition of their own
+
+[#2891](https://github.com/dialog-db/dialog-db/pull/2891), for case 28 of
+[#2841](https://github.com/dialog-db/dialog-db/issues/2841).
+
+`(#[:open :doing] ?state)` holds of a value that is one of the cases, as `(text
+?note)` holds of a text:
+
+```clj
+(select [?title] (?todo :todo/title ?title :todo/state ?state) (#[:open :doing] ?state))
+(select [?title] (?todo :todo/title ?title :todo/state ?state) (unless (#[:open :doing] ?state)))
+```
+
+What this changes for you:
+
+- It can be written in a select, a rule, a rule that writes, a view and under
+  `unless`. It was refused as "a ranked sentinel" (`Error::Unbuilt`), and the
+  cases had to be written where the value is read, `(?todo :todo/state (#[:open
+  :doing] ?state))`, which works as before.
+- A case the concept doesn't list is refused, `(#[:open :dnoe] ?state)`, and so
+  is a variable that nothing reads.
+- `phase::primitive::Premise::Type` holds its `kind` as the form written, a
+  `Syntax`, where it held the name of a type.
+
+Why: a type could stand on its own where it is a word and not where it is a
+choice.
+
+#### Compatibility and migration
+
+- A rule that says it is stored with one more condition, `([:doing :open] ?0)`, in
+  the words a definition had before. Nothing stored is rewritten, and no rule gets
+  another name.
+
+### Breaking: a choice ranks its cases in the order they are written
+
+[#2891](https://github.com/dialog-db/dialog-db/pull/2891).
+
+The cases of a choice go from the least to the greatest, as they are written:
+
+```clj
+(concept :todo/title :the app.todo/title :as text)
+(concept :todo/state :the app.todo/state :as #[:open :doing :done])
+(assert (todo:1 :todo/title "milk" :todo/state :done))
+(assert (todo:2 :todo/title "eggs" :todo/state :open))
+(select {:furthest (max ?state)} (?todo :todo/state ?state))
+(select [?title] (?todo :todo/title ?title :todo/state ?state) (?state > :open))
+```
+
+The first gives `:done` and the second `"milk"`. `max` and `min` of a choice
+were refused, and `<`, `<=`, `>`, `>=` and the list `[... {?state ?title}]` went
+by the alphabet, where `:open` is above `:done`.
+
+What this changes for you:
+
+- `max`, `min`, the four comparisons and the order of a list go by the order
+  written, in a select, a rule, a rule that writes and a view.
+- A comparison with a case that the choice does not list is refused
+  (`Error::NoCase`), and so is one of two choices that rank a case they share
+  differently (`Error::RankedApart`).
+- Cases written where a value is read, `(?todo :todo/state (#[:open :done]
+  ?state))`, rank as they are written where the concept lists none. What ranks
+  by them is refused where they stand in another order than the concept's
+  (`Error::RankedApart`).
+- A rule keeps the order it was written with. After you add a case to a concept
+  or move one, apply each rule that ranks by it again.
+- A text that writes a concept with its cases in another order than the space
+  has takes the place of that order, and warns. One text that writes both orders
+  is refused.
+- Where two replicas wrote one concept in two orders, neither holds: what ranks
+  by it is refused on both (`Error::Unranked`) until the concept is written
+  again. Reads that rank nothing, and stored rules, answer as before.
+- A variable that may have no value can't be taken or listed by its place in a
+  choice: read it without `(option …)`.
+- `(?first = (min ?title :by ?state))`, a condition that names what one value is
+  taken by another, can be written in a rule and a select. It was a part of a
+  head only.
+- A stored rule that reads a choice, `(?todo :todo/state ?state)`, is shown as it
+  was written again. It was shown in its stored form with a `refusal` round it.
+- A list of tuples written out, `({:of [[0 :open] [1 :done]]} collection-member
+  [?at ?state])`, that has a row for every case `?state` may be is looked up
+  once `?state` is read. A plan began with it and then read the facts once for
+  each case. What ranks a choice waits for no more fetches than what goes by the
+  alphabet.
+
+Why: a choice of states or levels has an order, its author writes it down, and
+an answer by the alphabet is nobody's.
+
+#### Compatibility and migration
+
+- A concept stores the cases as a tuple, in the order written, where it stored a
+  set. Its entity is the one it was, so names, facts and rules stay. 0.5
+  had no choices, so a move from it changes nothing here.
+- Concepts that an earlier build of 0.6 stored with a set are read as they were,
+  and have no order. What ranks by one is refused until the text that declares
+  it is applied again, which needs no more than that. Such a build sets aside a
+  concept stored with a tuple.
+- A rule that ranks a choice holds the cases and their places, so it is stored
+  under another name than one that went by the alphabet. A stored rule that did
+  goes on doing so until it is applied again.
+- A rule that ranks no choice is stored as it was, under its name.
 
 ### A view shows a `max` or a `min` of what several conditions find
 
@@ -1333,7 +1436,32 @@ What this changes for you:
 
 Why: the value says nothing of the row, so what has it is the same for each.
 
+### What is read out of a set is read as a fact is, and a condition makes the set a head makes
 
+[#2897](https://github.com/dialog-db/dialog-db/pull/2897)
+
+A record in what a formula gives takes one that holds more, as the record a fact is
+read through does: `(?tags collection-member {:name ?name})` takes the member
+`{:name "new" :by "ann"}`. And `(?all = #{"new" ... ?names})` is the set that a head
+`#{"new" ... ?names}` is, where `?names` holds a tuple too.
+
+What this changes for you:
+
+- A rule with `{:name ?name}` in `collection-member` took a member with that key and no
+  other, where a `select` took one that held more. Both take more now. To read one
+  that holds no other key, name the member: `(?tags collection-member ?tag)
+  (?tag = {:name ?name})`.
+- A rule already stored keeps its meaning. Written again from the same text, it is
+  another rule, stored with `... _` in the record. Uninstall the old one, which is
+  shown as it is stored.
+- `(?all = #{9 ... ?names})`, where nothing else reads `?all`, answered nothing for a
+  `?names` that holds a tuple. This is of rules already stored too. Where `?all` is
+  read, what `...` takes of it is a set, as before.
+- The refusal of a set pattern shows its parts as they are written, `{:a ?x}`. It
+  showed `??x`.
+
+Why: whether a record was read from a fact or out of a set, and whether a set stands
+in a head or in a condition, should not change what the same text means.
 
 ### `#{?a ?b}` in a condition reads a set of two
 
@@ -1782,8 +1910,7 @@ What this changes for you:
   `InductiveRule::several_written` tells it in Rust.
 - New: `Analyzer::for_migration`, for a program that says an older release's rules
   again as texts. Under it such a rule is taken with a warning. A program that
-  checks such texts has to ask for it, or the rules are refused. It relaxes this
-  refusal and no other. Such a rule shown as text later is a text the check refuses;
+  checks such texts has to ask for it, or the rules are refused. Such a rule shown as text later is a text the check refuses;
   the warning says the line it takes, with the star.
 - A stored macro keeps the rule it writes as it was typed. One that writes such a
   rule is refused where it is used, with the same message, until it is written
@@ -1797,6 +1924,40 @@ Why: the values beyond the last were left in people's data, and nothing said so.
   that a replica holds, from 0.5, an older build or a peer, stays in force and
   writes what it did, and is told of by `dialog.rule/warning`. `Branch::migrate`
   moves one of 0.5 as any rule. It is refused only when its text is applied again.
+
+### Breaking: a count of what can only be one is refused
+
+[#2893](https://github.com/dialog-db/dialog-db/pull/2893).
+
+A name with no star gives one value of each thing, so a count of it for each
+thing is 1, or 0 where there is none. The star was all but certainly forgotten,
+and nothing said so:
+
+```clj
+(rule (deduce (?post :post/tags (count ?tag)))
+  (?post :post/title _)
+  (?post :post/tag ?tag))
+```
+
+What this changes for you:
+
+- `count`, `distinct`, `list`, `max` and `min` are refused where what they gather is one
+  value at most of each thing the head is of: in a rule, a view, a `select` and a
+  condition that names it, `(?n = (count ?tag))`. It is found through a chain of
+  such names too, a todo's owner's team. The error shows the line to write,
+  `(?post :post/tag* ?tag)`.
+- What gathers over many things stays as it is, whatever names it reads them by:
+  `(select [(count ?tag)] (?post :post/tag ?tag))` counts the tags of all posts.
+  So does a repeat among others, `[:ul ... (distinct [:li ?tag])]`, which draws a
+  line where there is a value. A tuple that is the gathered values alone,
+  `[... (distinct ?tag)]`, is refused as the set is.
+- A rule that is stored already, or that a peer wrote, goes on answering what it
+  did. `dialog.rule/warning` says `gathers-one` of it, but not of a list.
+  `Analyzer::for_migration` takes it with a warning.
+- New API: `dialog_notation::Error::GathersOne`, `dialog_query::rule::warning::Warning::GathersOne`
+  and `DeductiveRule::gathers_one`.
+
+Why: a count that is always 1 looks right until the second tag is added.
 
 ### Breaking: an `assert` that names no entity says where its fact goes
 
@@ -28341,6 +28502,10 @@ and names the rule.
 
 ### Compatibility and migration
 
+- **A record read out of a set** (#2897). Nothing stored is rewritten. A rule that
+  was stored with `{:a ?x}` in `collection-member` takes the members that hold
+  nothing else, as before, on every release; one saved now says `... _` there, which
+  an earlier build of this release reads the same.
 - **Move every device of a space together.** 0.5.1 pulls no branch this release
   has written to, and says `NewerFormat`. 0.5.0 has the same rule for what it
   pulls and not for its own disk. A rule this release stored does nothing on

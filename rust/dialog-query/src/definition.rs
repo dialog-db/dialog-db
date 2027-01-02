@@ -342,8 +342,9 @@ pub struct Collected {
     pub of: Shape,
     /// `:per`: what the matches of one result agree on, each a variable.
     pub per: Vec<Term>,
-    /// `:order`: what a list is in the order of, each a variable. Left out of a
-    /// count and of a set.
+    /// `:order`: what a list is in the order of, each a variable. Of a greatest
+    /// or a least, the one it is taken by, where that is not what is gathered.
+    /// Left out of a count and of a set.
     pub order: Vec<Term>,
     /// `:when`: its own premises.
     pub when: Vec<Member>,

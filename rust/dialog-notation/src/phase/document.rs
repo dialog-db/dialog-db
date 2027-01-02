@@ -88,6 +88,7 @@ impl Phased {
                 !said.is_empty() && (place.starts_with(said) || said.starts_with(&place))
             });
             if !again {
+                let error = resolve::gathers_as_written(error, written);
                 self.refuse(at, written, (place, error));
             }
         }
@@ -534,8 +535,17 @@ fn declare_with(
             .or_default();
         of.push(claim.clone());
     }
+    let mut related: BTreeMap<&str, Vec<&Claim>> = BTreeMap::new();
+    for (_, claim) in &read {
+        related.entry(&claim.the).or_default().push(claim);
+    }
     let mut conflicts = BTreeSet::new();
     for (at, claim) in &read {
+        if let Some(error) = claim.ranked_apart(&related[claim.the.as_str()]) {
+            conflicts.insert(*at);
+            refused.push((*at, (Vec::new(), error)));
+            continue;
+        }
         let beside = &named[super::claim::bare(&claim.name)];
         if let Some(error) = relations.conflicting(claim, beside, &retracted) {
             conflicts.insert(*at);
@@ -1333,7 +1343,7 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
     let display = |word: &str| words.builtin(word).is_some();
     let folding = trees.iter().any(|tree| {
         super::fold::reads_a_fold(tree, &display)
-            || super::unranked::elects(tree)
+            || super::ranked::ranks(tree)
             || tree.applies() == Some("select")
     });
     let mut declared = match folding {
@@ -1357,16 +1367,18 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
             declared.declare(claim);
         }
     }
-    // The least or the greatest of a listing's cases is refused as written,
-    // before a fold or an election is made of it.
-    for (at, tree) in trees.iter().enumerate() {
-        if refused.iter().any(|(held, _)| *held == at) || !super::unranked::elects(tree) {
+    // What ranks a choice ranks the places of its cases, before a fold or an
+    // election is made of it.
+    for (at, tree) in trees.iter_mut().enumerate() {
+        if refused.iter().any(|(held, _)| *held == at) || !super::ranked::ranks(tree) {
             continue;
         }
         let premises = premises_of(tree, &display).unwrap_or_default();
-        refused.extend(
-            super::unranked::unranked(tree, &premises, &declared).map(|refusal| (at, refusal)),
-        );
+        match super::ranked::ranked(tree, &premises, &declared, &display) {
+            Ok(Some(ranked)) => *tree = ranked,
+            Ok(None) => {}
+            Err(refusal) => refused.push((at, refusal)),
+        }
     }
     for (at, tree) in trees.iter_mut().enumerate() {
         if refused.iter().any(|(held, _)| *held == at) {

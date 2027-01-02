@@ -337,6 +337,15 @@ fn gathers_by(part: &Syntax) -> Option<&'static str> {
 /// The word a spread of rows is gathered under.
 const SPREAD: &str = "spread";
 
+/// The word a select's head elects by, where `relation` is the one its values
+/// are read in: the greatest is elected where it is read ([`lift`]).
+pub(super) fn elected_of(relation: &str) -> Option<&'static str> {
+    let name = relation.rsplit('/').next()?;
+    let word = name.split_once('-')?.0;
+    let elects = ["max", "min"].into_iter().find(|known| *known == word);
+    elects.filter(|_| super::fold::is_head_folded(relation))
+}
+
 /// The word of what a list is of, where that is a combination of values.
 const GROUP: &str = "group";
 
@@ -495,10 +504,9 @@ pub(crate) fn saying(tree: &Syntax) -> Option<Syntax> {
     if shown.is_empty() {
         return None;
     }
-    let gathers = shown.iter().map(|(_, one)| {
-        let gather = apply(one.word, vec![Syntax::Variable(one.of.clone())]);
-        (one.name.clone(), gather)
-    });
+    let gathers = shown
+        .iter()
+        .map(|(_, one)| (one.name.clone(), one.gather()));
     let head = crate::pattern::replaced(head, &gathers.collect());
     let left = premises.iter().enumerate();
     let left = left.filter(|(at, _)| !shown.iter().any(|(other, _)| other == at));

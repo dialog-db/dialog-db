@@ -241,7 +241,7 @@ impl Member {
             }
             (Some(Written::Fact(said)), _) => vec![said.spelled(held, claims)],
             (Some(Written::Other(tree)), _) => {
-                let tree = kept(&tree.structured(), true);
+                let tree = given(kept(&tree.structured(), true));
                 let turned = turned(&tree).filter(|_| compares(held));
                 let trees = [Some(tree), turned].into_iter().flatten();
                 trees.map(|tree| parts_like(&tree, held)).collect()
@@ -426,6 +426,19 @@ fn compares(pattern: &Syntax) -> bool {
         }
         _ => false,
     }
+}
+
+/// `tree`, a part that is no fact, with what a formula gives [`closed`] as the
+/// value of a fact is. The sides of a comparison are all of what they say.
+fn given(mut tree: Syntax) -> Syntax {
+    let compares = turned(&tree).is_some();
+    if let Some([Syntax::Reference(_), output]) =
+        (tree.operand_mut()).map(|operand| operand.items.as_mut_slice())
+        && !compares
+    {
+        *output = closed(output);
+    }
+    tree
 }
 
 /// `value` without the `... _` of a record a fact reads: it is open, said or
