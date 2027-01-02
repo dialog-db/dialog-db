@@ -210,7 +210,7 @@ Only a program that uses the Rust API meets these:
 
 ### Breaking: two rules for one name both answer, and who writes the second is told
 
-([#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM))
+([#2885](https://github.com/dialog-db/dialog-db/pull/2885))
 Rules for one name stay in force side by side until one is uninstalled, whatever
 they build. A rule that built a list, or a record with a list, a set or a count
 in it, took the place of the one before it, in the session that had written both
