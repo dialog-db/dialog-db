@@ -239,6 +239,39 @@ Nothing stored changes. A rule stored with such a comparison runs as it did.
 Why: it is a mistake every time, and the concepts say so before anything runs.
 `=` between two such values was refused already.
 
+### The cases a value may be can be a condition of their own
+
+[#2891](https://github.com/dialog-db/dialog-db/pull/2891), for case 28 of
+[#2841](https://github.com/dialog-db/dialog-db/issues/2841).
+
+`(#[:open :doing] ?state)` holds of a value that is one of the cases, as `(text
+?note)` holds of a text:
+
+```clj
+(select [?title] (?todo :todo/title ?title :todo/state ?state) (#[:open :doing] ?state))
+(select [?title] (?todo :todo/title ?title :todo/state ?state) (unless (#[:open :doing] ?state)))
+```
+
+What this changes for you:
+
+- It can be written in a select, a rule, a rule that writes, a view and under
+  `unless`. It was refused as "a ranked sentinel" (`Error::Unbuilt`), and the
+  cases had to be written where the value is read, `(?todo :todo/state (#[:open
+  :doing] ?state))`, which works as before.
+- A case the concept doesn't list is refused, `(#[:open :dnoe] ?state)`, and so
+  is a variable that nothing reads.
+- `phase::primitive::Premise::Type` holds its `kind` as the form written, a
+  `Syntax`, where it held the name of a type.
+
+Why: a type could stand on its own where it is a word and not where it is a
+choice.
+
+#### Compatibility and migration
+
+- A rule that says it is stored with one more condition, `([:doing :open] ?0)`, in
+  the words a definition had before. Nothing stored is rewritten, and no rule gets
+  another name.
+
 ### Breaking: a choice ranks its cases in the order they are written
 
 [#2891](https://github.com/dialog-db/dialog-db/pull/2891).

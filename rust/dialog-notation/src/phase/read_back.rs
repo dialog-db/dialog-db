@@ -92,7 +92,11 @@ fn applied(
             output: record(&mut operand.terms.keys()),
         }),
         [of] if operand.terms.is_empty() => Ok(Premise::Type {
-            kind: word.into(),
+            kind: Syntax::Reference(word.into()),
+            of: of.clone(),
+        }),
+        [of] if word == "entity" && cell("cases").is_some() => Ok(Premise::Type {
+            kind: Type::of_cell(&cell("cases").ok_or_else(|| unread(tree))?)?.form(),
             of: of.clone(),
         }),
         items => Ok(Premise::Formula {

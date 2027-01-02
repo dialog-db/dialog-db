@@ -1326,6 +1326,14 @@ fn ranked(shown: &Definition) -> Option<Definition> {
     // order of their names, and the places say in which they were written.
     let orders: BTreeMap<String, Vec<String>> = places.values().cloned().collect();
     each_term(&mut plain, &mut |term| *term = in_order(term, &orders));
+    for premise in (plain.when.iter_mut()).chain(plain.unless.iter_mut().flatten()) {
+        let form = premise.form();
+        if let (Premise::Type { kind, .. }, Syntax::Application(ordered, _)) =
+            (premise, in_order(&form, &orders))
+        {
+            *kind = *ordered;
+        }
+    }
     let of = |(place, (of, _)): (&String, &(String, Vec<String>))| {
         (place.clone(), Syntax::Variable(of.clone()))
     };
