@@ -13,13 +13,18 @@
 //! |---|---|
 //! | one a subject may have no value of, `(option text)` | `{"option" "text"}`, around any type but a record or a collection |
 //! | a word, `any`, `keyword` | its text, `"integer"` |
-//! | an enum, `#[:todo :done]` | the set of its cases, each the entity its keyword is, `todo:` and `done:`, and no text |
+//! | a choice, `#[:todo :done]` | the list of its cases in the order written, the least first, each the entity its keyword is, `todo:` and `done:`, and no text |
 //! | a record, `{:b (option integer)}` | `{"record" {"b" {"option" "integer"}}}` |
 //! | a keyed collection, `{text entity}` | `{"key" "text" "value" "entity"}` |
 //!
-//! The entity is `concept:` and the reference of that map, so a claim is one
-//! claim whatever it is called and in whatever order its members were
-//! written. `tests/claimed_names.rs` holds the entity of a claim of each
+//! The entity is `concept:` and the reference of that map with the set of a
+//! choice's cases in place of their list, so a claim is one claim whatever it
+//! is called and in whatever order its members and its cases were written. Two
+//! who write the cases in two orders claim one concept and store its map twice,
+//! once in each order. The facts are shared, and a document that says the order
+//! itself reads by that. To one that does not, the cases have no order
+//! ([`settled`]), nor have they where the map holds the set itself, as builds
+//! before the first tag of 0.6 stored it. `tests/claimed_names.rs` holds the entity of a claim of each
 //! type, spelled out.
 //!
 //! It is stored under its short name: one fact, `dialog.concept/value`, whose
@@ -56,9 +61,11 @@ use std::str::FromStr;
 use crate::names::META_DESCRIPTION;
 use base58::ToBase58;
 use dialog_corpus::tree::CLAIM_VALUE;
-use dialog_corpus::{Cardinality as Kept, Composite, Entity, Relation, Value};
+use dialog_corpus::{Cardinality as Kept, Composite, CompositeKind, Entity, Relation, Value};
 use dialog_query::{Statement, Update};
 
+#[cfg(feature = "repository")]
+use crate::phase::claim::Cases;
 use crate::phase::claim::{Type, bare};
 use crate::phase::{Claim, keyword};
 use crate::{Error, Syntax};
@@ -87,6 +94,10 @@ impl Owed {
             if let crate::Declaration::Claim(claim) = declaration
                 && !self.claims.contains(&claim.stored)
             {
+                // With its cases in another order it is the same claim.
+                let (this, name) = (&claim.stored.this, &claim.stored.name);
+                self.claims
+                    .retain(|owed| (&owed.this, &owed.name) != (this, name));
                 self.claims.push((*claim.stored).clone());
             }
         }
@@ -272,12 +283,14 @@ pub(crate) fn data(kind: &Type) -> Result<Value, Error> {
         Type::Keyword => text("keyword"),
         Type::Word(word) => text(word),
         Type::Enum(cases) => {
+            let ranked = cases.is_ranked();
             let cases = cases.iter().map(|case| {
                 called(case)
                     .map(Value::Entity)
                     .ok_or_else(|| Error::Refused(format!("`:{case}` is no keyword")))
             });
-            composite(Composite::set(cases.collect::<Result<Vec<_>, _>>()?))?
+            let held = cases_held(ranked, cases.collect::<Result<Vec<_>, _>>()?);
+            composite(held)?
         }
         Type::Record(members) => {
             let mut held = Vec::with_capacity(members.len());
@@ -295,9 +308,72 @@ pub(crate) fn data(kind: &Type) -> Result<Value, Error> {
     })
 }
 
+/// The cases of a choice as they are stored: a list where they are `ranked`,
+/// and a set otherwise.
+pub(crate) fn cases_held(
+    ranked: bool,
+    cases: Vec<Value>,
+) -> Result<Composite, dialog_corpus::CompositeError> {
+    match ranked {
+        true => Composite::tuple(cases),
+        false => Composite::set(cases),
+    }
+}
+
+/// The cases `held` lists, each the entity its keyword is: ranked where they
+/// are a list, and of no rank where they are a set.
+#[cfg(feature = "repository")]
+pub(crate) fn cases_of(held: &Composite) -> Option<Cases> {
+    let names = held.items().map(|case| match case {
+        Value::Entity(case) => case.as_str().strip_suffix(':').map(str::to_string),
+        _ => None,
+    });
+    let names = names.collect::<Option<Vec<_>>>()?;
+    Some(match held.kind() {
+        CompositeKind::Tuple => Cases::ranked(names),
+        _ => names.into_iter().collect(),
+    })
+}
+
+/// `value`, a claim as it is stored or its type, with the cases of each choice
+/// in no order: what two who write them in two orders say alike.
+pub(crate) fn unranked(value: &Value) -> Value {
+    let Value::Composite(held) = value else {
+        return value.clone();
+    };
+    let plain = match held.kind() {
+        CompositeKind::Map => {
+            Composite::map((held.entries()).map(|(key, value)| (key, unranked(&value))))
+        }
+        CompositeKind::Tuple => Composite::set(held.items()),
+        CompositeKind::Set | CompositeKind::List => return value.clone(),
+    };
+    plain.map_or_else(|_| value.clone(), Value::Composite)
+}
+
+/// The one value that says the claim `values` are, all of one entity: the one
+/// that says an order of its cases, or the claim in no order where two say
+/// different ones.
+#[cfg(feature = "repository")]
+pub(crate) fn settled(values: impl IntoIterator<Item = Value>) -> Option<Value> {
+    let mut said: Option<Value> = None;
+    let mut plain = None;
+    for value in values {
+        let of_none = unranked(&value);
+        if value != of_none && said.as_ref().is_some_and(|said| *said != value) {
+            return Some(of_none);
+        }
+        if value != of_none {
+            said = Some(value);
+        }
+        plain = Some(of_none);
+    }
+    said.or(plain)
+}
+
 /// The entity the claim stored as `value` is.
 pub(crate) fn entity(value: &Value) -> Result<Entity, Error> {
-    let reference = value.reference().as_bytes().to_base58();
+    let reference = unranked(value).reference().as_bytes().to_base58();
     Entity::from_str(&format!("{SCHEME}{reference}"))
         .map_err(|error| Error::Refused(error.to_string()))
 }

@@ -206,7 +206,7 @@ fn collected(held: &Collected) -> Result<Draft, WriteError> {
         (text("per"), variables(&held.per)?),
         (text("when"), Draft::Set(when.collect::<Result<_, _>>()?)),
     ];
-    if ordered {
+    if ordered || !held.order.is_empty() {
         entries.push((text("order"), variables(&held.order)?));
     }
     let gives = match &held.gives {

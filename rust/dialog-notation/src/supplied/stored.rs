@@ -71,12 +71,14 @@ use crate::claimed;
 use crate::compile::Step;
 use crate::pattern::rest_of;
 use crate::pattern::{bounded, replaced};
-use crate::phase::claim::{Claim, Type, bare, untyped};
+use crate::phase::claim::{Cases, Claim, Type, bare, untyped};
 use crate::phase::expand::FORM_WORK;
 use crate::phase::primitive::{Definition, Fact, Premise, Selector as Pick, The};
+use crate::phase::ranked::placed;
 use crate::phase::resolve::firing;
 use crate::phase::{
-    self, Core, Kind, apply, is_data, keyword, member, option, wrapped, written_type,
+    self, Core, Kind, apply, is_data, keyword, listing, member, option, stated, wrapped,
+    written_type,
 };
 use crate::primitive::{QUASIQUOTE, QUOTE, TYPED};
 use crate::supplied::ungathered::ungathered;
@@ -307,18 +309,25 @@ impl Claims {
     fn of(facts: Vec<Stored>) -> Result<Claims, Error> {
         let mut stored: BTreeMap<(String, Entity), Claim> = BTreeMap::new();
         let mut others: BTreeMap<Entity, Syntax> = BTreeMap::new();
+        // A claim whose cases were written in two orders is stored in each.
+        let mut each: BTreeMap<(Entity, Entity), Vec<Value>> = BTreeMap::new();
         for fact in facts {
-            let name = Syntax::Constant(Value::Entity(fact.of.clone()));
-            let (Some(name), Ok(this)) = (name.as_label(), claimed::entity(&fact.is)) else {
+            if let Ok(this) = claimed::entity(&fact.is) {
+                each.entry((fact.of, this)).or_default().push(fact.is);
+            }
+        }
+        for ((of, this), values) in each {
+            let name = Syntax::Constant(Value::Entity(of.clone()));
+            let (Some(name), Some(is)) = (name.as_label(), claimed::settled(values)) else {
                 continue;
             };
-            match claimed::read(name, &this, &fact.is) {
+            match claimed::read(name, &this, &is) {
                 Ok(claim) => {
                     stored.insert((name.to_string(), this), claim);
                 }
                 Err(_) => {
                     // By its relation's name only where it has no other.
-                    let named = claimed::kept_under(&fact.is).as_ref() != Some(&fact.of);
+                    let named = claimed::kept_under(&is).as_ref() != Some(&of);
                     if named || !others.contains_key(&this) {
                         let why =
                             format!("what is stored as the claim `:{name}` reads as no claim");
@@ -831,10 +840,38 @@ pub(crate) fn form_read(of: &Entity, body: &Value) -> Result<Syntax, Error> {
     ))
 }
 
+/// `form` with each choice in it as an author writes one, `(#[:open :done] ?s)`,
+/// where a definition holds the cases alone, `([:done :open] ?s)`.
+fn with_choices(form: &Syntax) -> Syntax {
+    if is_data(form) {
+        return form.clone();
+    }
+    let mut form = super::asked::within(form, &with_choices);
+    if let Syntax::Application(cases, operand) = &mut form
+        && let Syntax::Tuple(items) = &**cases
+        && let ([_], true) = (operand.items.as_slice(), operand.terms.is_empty())
+        && phase::labels(items).is_some()
+    {
+        **cases = phase::variant(items.clone());
+    }
+    form
+}
+
 /// `form`, a member of a definition as it is stored, applying a word by the
 /// notation's name for it: `claim-one` of `dialog/claim-one`.
 pub(super) fn bare_word(form: &Syntax) -> Syntax {
-    let mut form = form.clone();
+    let mut form = with_choices(form);
+    // A tuple a formula is given is held after a quote.
+    if let Syntax::Application(input, operand) = &mut form
+        && let Some(tuple @ Syntax::Tuple(_)) = wrapped(input, QUOTE)
+    {
+        let listed = matches!(operand.items.first(), Some(Syntax::Reference(name))
+            if phase::arguments::takes_list(name.strip_prefix("dialog/").unwrap_or(name)));
+        **input = match listed {
+            true => tuple.clone(),
+            false => Syntax::Map(vec![(keyword("of"), tuple.clone())]),
+        };
+    }
     if let Syntax::Application(_, operand) = &mut form
         && let Some(Syntax::Reference(name)) = operand.items.first_mut()
         && let Some(word) = name.strip_prefix("dialog/")
@@ -891,6 +928,16 @@ pub(crate) fn tidy(mut shown: Definition) -> Definition {
     each_term(&mut shown, &mut |term| {
         *term = replaced(&spelled_out(term), &given);
     });
+    // A list is an input under its name alone, but where a formula takes its
+    // two arguments in one.
+    for premise in &mut shown.when {
+        if let Premise::Formula { input, name, .. } = premise
+            && matches!(input, Syntax::Tuple(_))
+            && !phase::arguments::takes_list(name)
+        {
+            *input = Syntax::Map(vec![(keyword("of"), input.clone())]);
+        }
+    }
     let premises = (shown.when.iter_mut()).chain(shown.unless.iter_mut().flatten());
     let read = premises.filter_map(|premise| match premise {
         Premise::Fact(fact) => Some(&mut **fact),
@@ -966,7 +1013,7 @@ pub(super) fn spelled_out(term: &Syntax) -> Syntax {
 /// nearest to what an author writes first, and the one stored last.
 fn spellings(shown: Definition) -> Vec<Definition> {
     let mut all = vec![shown];
-    for change in [unguarded, elected] {
+    for change in [unguarded, ranked, elected] {
         all.extend(change(&all[all.len() - 1]));
     }
     all.reverse();
@@ -1212,19 +1259,109 @@ fn elected(shown: &Definition) -> Option<Definition> {
         });
         let Some((premise, mut entries)) = record.filter(|_| uses(&plain, &whole) == 2) else {
             // One value picked by another, `(max ?t :by ?at)`.
-            let parts = [Syntax::Variable(whole), keyword("by"), Syntax::Variable(by)];
-            plain.assert[at].is = apply(&word, parts.to_vec());
+            let of = Syntax::Variable(whole);
+            plain.assert[at].is = match of == Syntax::Variable(by.clone()) {
+                true => apply(&word, vec![of]),
+                false => apply(&word, vec![of, keyword("by"), Syntax::Variable(by)]),
+            };
             continue;
         };
         let by = Syntax::Variable(by);
-        let Some((_, value)) = entries.iter_mut().find(|(_, value)| *value == by) else {
-            continue;
+        plain.assert[at].is = match entries.iter_mut().find(|(_, value)| *value == by) {
+            Some((_, value)) => {
+                *value = apply(&word, vec![by]);
+                Syntax::Map(entries)
+            }
+            // A record taken by what it doesn't hold.
+            None => apply(&word, vec![Syntax::Map(entries), keyword("by"), by]),
         };
-        *value = apply(&word, vec![by]);
-        plain.assert[at].is = Syntax::Map(entries);
         plain.when.remove(premise);
     }
     (plain.form() != shown.form()).then_some(plain)
+}
+
+/// `shown` with each choice it ranks ranked as an author writes it, `(?s >
+/// :open)`, where a definition ranks the place of its case ([`placed`]). `None`
+/// where it ranks none.
+fn ranked(shown: &Definition) -> Option<Definition> {
+    let mut plain = shown.clone();
+    let mut places: BTreeMap<String, (String, Vec<String>)> = BTreeMap::new();
+    plain.when.retain(|premise| {
+        let form = premise.form();
+        let Some((place, of, cases)) = placed(&form) else {
+            return true;
+        };
+        let cases = cases.into_iter().map(str::to_string).collect();
+        places.insert(place.to_string(), (of.to_string(), cases));
+        false
+    });
+    if places.is_empty() {
+        return None;
+    }
+    let case = |beside: &Syntax, number: &Syntax| {
+        let Syntax::Variable(place) = beside else {
+            return None;
+        };
+        let Syntax::Constant(number) = number else {
+            return None;
+        };
+        let (_, cases) = places.get(place)?;
+        let at = match number {
+            Value::UnsignedInt(at) => usize::try_from(*at).ok()?,
+            Value::SignedInt(at) => usize::try_from(*at).ok()?,
+            _ => return None,
+        };
+        cases.get(at).map(|case| keyword(case))
+    };
+    for premise in (plain.when.iter_mut()).chain(plain.unless.iter_mut().flatten()) {
+        if let Premise::Constraint { left, right, .. } = premise {
+            if let Some(case) = case(right, left) {
+                *left = case;
+            } else if let Some(case) = case(left, right) {
+                *right = case;
+            }
+        }
+    }
+    // A choice written where the value is read is stored with its cases in the
+    // order of their names, and the places say in which they were written.
+    let orders: BTreeMap<String, Vec<String>> = places.values().cloned().collect();
+    each_term(&mut plain, &mut |term| *term = in_order(term, &orders));
+    let of = |(place, (of, _)): (&String, &(String, Vec<String>))| {
+        (place.clone(), Syntax::Variable(of.clone()))
+    };
+    let of = places.iter().map(of).collect();
+    each_term(&mut plain, &mut |term| {
+        *term = by_itself(&replaced(term, &of));
+    });
+    Some(plain)
+}
+
+/// `term` with each choice in it, `(#[:done :open] ?s)`, in the order of
+/// `orders` its variable is ranked by.
+fn in_order(term: &Syntax, orders: &BTreeMap<String, Vec<String>>) -> Syntax {
+    if let Some((cases, of @ Syntax::Variable(name))) = listing(term)
+        && let Some(order) = orders.get(name)
+        && cases
+            .iter()
+            .all(|case| order.iter().any(|known| known == case))
+    {
+        let cases = order.iter().filter(|case| cases.contains(&case.as_str()));
+        let kind = Type::Enum(Cases::ranked(cases.cloned()));
+        return stated(&kind, of.clone());
+    }
+    match is_data(term) {
+        true => term.clone(),
+        false => super::asked::within(term, &|part| in_order(part, orders)),
+    }
+}
+
+/// `term` with each `(max ?s :by ?s)` in it as `(max ?s)`, which says the same.
+fn by_itself(term: &Syntax) -> Syntax {
+    match (crate::primitive::listed(term), term.applies()) {
+        (Some((of, by)), Some(word)) if of == by => apply(word, vec![of.clone()]),
+        _ if is_data(term) => term.clone(),
+        _ => super::asked::within(term, &by_itself),
+    }
 }
 
 /// `(max ?0 as (natural _))`, a pick by its own value that says the type of

@@ -90,6 +90,17 @@ impl Gather {
         (!as_shown).then_some(first)
     }
 
+    /// What the greatest or the least of them is taken by after the word `by`,
+    /// where that is not what is gathered.
+    fn taken_by(&self, by: Syntax) -> Vec<Syntax> {
+        match self.by.as_slice() {
+            [name] if ELECTS.contains(&self.word.as_str()) => {
+                vec![by, Syntax::Variable(name.clone())]
+            }
+            _ => Vec::new(),
+        }
+    }
+
     /// Whether its rows go by nothing but what they show, as those of a part
     /// that may be missing do: one, or one for each value of a field of many.
     fn of_shown(&self) -> bool {
@@ -1169,7 +1180,9 @@ fn folded(gather: &Gather) -> Option<Vec<Syntax>> {
     if !names || !COUNTED.contains(&gather.word.as_str()) {
         return None;
     }
-    let made = apply(&gather.word, vec![gather.is.clone()]);
+    let mut of = vec![gather.is.clone()];
+    of.extend(gather.taken_by(keyword("by")));
+    let made = apply(&gather.word, of);
     let mut said = gather.when.clone();
     said.push(infix(Syntax::Variable(gather.gives.clone()), "=", made));
     Some(said)
@@ -1208,7 +1221,9 @@ fn fold_of(gather: &Gather, all: &[Syntax]) -> Option<(Vec<Syntax>, Vec<Syntax>)
         )
     };
     let rule = |the: &str| {
-        let fold = apply(&gather.word, vec![gather.is.clone()]);
+        let mut of = vec![gather.is.clone()];
+        of.extend(gather.taken_by(Syntax::Reference("by".into())));
+        let fold = apply(&gather.word, of);
         let parts = vec![
             (keyword("when"), set(when.clone())),
             (keyword("assert"), set(vec![fact(the, fold)])),

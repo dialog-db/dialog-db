@@ -2349,7 +2349,7 @@ fn guards(
             let cases = asks
                 .into_iter()
                 .filter_map(|(kind, _)| match kind {
-                    Type::Enum(cases) => Some(cases.into_iter().collect()),
+                    Type::Enum(cases) => Some(cases.iter().cloned().collect()),
                     _ => None,
                 })
                 .reduce(|one: std::collections::BTreeSet<String>, other| &one & &other)?;
@@ -2984,7 +2984,7 @@ fn narrowed_premise(
 fn listings(value: &Syntax) -> Vec<(String, Type)> {
     let value = option(value).unwrap_or(value);
     if let Some((cases, Syntax::Variable(name))) = listing(value) {
-        let cases = cases.into_iter().map(str::to_string).collect();
+        let cases = super::claim::Cases::ranked(cases.into_iter().map(str::to_string));
         return vec![(name.clone(), Type::Enum(cases))];
     }
     match value {
@@ -3983,10 +3983,10 @@ fn unlisted(
                     }
                 }
                 for (name, kinds) in read {
-                    let listings: Option<Vec<&Vec<String>>> = kinds
+                    let listings: Option<Vec<&[String]>> = kinds
                         .iter()
                         .map(|kind| match kind {
-                            Type::Enum(cases) => Some(cases),
+                            Type::Enum(cases) => Some(&**cases),
                             _ => None,
                         })
                         .collect();
@@ -6404,6 +6404,10 @@ fn claimed(
         // One read as a listing is one of its cases, and one read as a record
         // is one, whatever the claim it is read by holds.
         if let Some((said, inner)) = super::stating(value) {
+            let said = match listing(value) {
+                Some((cases, _)) => Type::Enum(super::claim::Cases::read(&cases, kind)),
+                None => said,
+            };
             return bind(inner, &said, optional, known);
         }
         if let Some((_, inner)) = written_type(value) {
