@@ -2683,7 +2683,9 @@ async fn it_refuses_an_aggregator_over_two_reads_and_accepts_one_over_a_records_
             true,
         ),
         (
-            format!("{SCORES}\n(select (?b :board/best {{:best (count ?n)}}))"),
+            format!(
+                "{SCORES}\n(select {{:b ?b :n (count ?n)}} (?b :board/best _) (?b :board/best {{:best ?n}}))"
+            ),
             false,
         ),
     ] {

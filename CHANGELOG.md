@@ -220,9 +220,9 @@ They mean one thing everywhere now: they gather in what a rule concludes or a
 
 What this changes for you:
 
-- A fact that is read with `(count ?n)`, `(distinct ?n)`, `(max ?n)` or
-  `(min ?n)` in it is refused, `Error::GatherInFact`, in a `select`, a rule and a
-  view. The message shows what to write in its place:
+- `(count ?n)`, `(distinct ?n)`, `(max ?n)` and `(min ?n)` in a fact that is
+  read are refused like any other word nobody knows there, in a `select` of one
+  fact and in a fact that says several things too. Write
   `(select {:tag (max ?tag)} (item:2 :grocery/tag* ?tag))`, or among the
   conditions of a rule `(?p :post/tag* ?each) (?last = (max ?each))`.
 - The answer of such a `select` is a record, and no longer a fact.

@@ -9,7 +9,7 @@
 //! filesystem one (`.claude/rules/authority-tests.md`); in the browser a
 //! peer is kept in IndexedDB, and the volatile case covers the web.
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Result, bail};
 use dialog_notation::apply::Writer;
 use dialog_notation::compiler::{check, check_forms};
 use dialog_notation::{Analyzer, Checked, Error, Step, apply};
@@ -1058,7 +1058,7 @@ fn it_refuses_each_fold_it_cannot_make_and_stages_nothing() -> Result<()> {
         }),
         (
             "(select {:b ?b :m ?m} (?b :board/name ?m) (?b :board/score* (count 2)))",
-            |error| matches!(error, Error::GatherInFact(gather, _, None) if gather == "(count 2)"),
+            |error| matches!(error, Error::Refused(message) if message.contains("(count 2) is not a term")),
         ),
     ];
     for (select, expected) in cases {
@@ -1077,68 +1077,6 @@ fn it_refuses_each_fold_it_cannot_make_and_stages_nothing() -> Result<()> {
             "{select}: {refused:?}"
         );
         assert!(checked.steps().is_empty(), "nothing staged: {select}");
-    }
-    Ok(())
-}
-
-/// `count`, `distinct`, `max` and `min` gather in what a rule concludes or a
-/// select answers and after `=`, and nowhere else: one in a fact that is read
-/// is refused as `GatherInFact` in every form, a fact of several relations
-/// among them, and what the refusal says to write is accepted in its place.
-#[dialog_common::test]
-fn it_refuses_a_gather_in_a_fact_that_is_read_and_says_what_to_write() -> Result<()> {
-    let refused = |document: &str| -> Result<Vec<Error>> {
-        let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
-        analyzer.applied(&check(&analyzer, SCORES));
-        analyzer.applied(&check(
-            &analyzer,
-            "(concept :out/it :the app.out/it :as any)
-             (concept :out/page :the app.out/page :as {:html any})",
-        ));
-        let checked = check(&analyzer, document);
-        assert!(checked.refusals().next().is_none() || checked.steps().is_empty());
-        let refused = checked.refusals().map(|said| said.refusal.clone());
-        refused.map(|error| error.context("no refusal")).collect()
-    };
-    let facts = [
-        "(?b :board/score* (WORD ?n))",
-        "(?b :board/name _ :board/score* (WORD ?n))",
-        "(?b :board/score* (WORD ?n) :board/name ?m)",
-        "(?b :board/score* (WORD ?n) :in :session)",
-    ];
-    let forms = [
-        "(select FACT)",
-        "(select {:b ?b :n ?n} (?b :board/name _) FACT)",
-        "(rule (deduce (?b :out/it ?n)) (?b :board/name _) FACT)",
-        "(rule (?b :board/name _) FACT (assert (?b :out/it \"some\")))",
-        "(deduce {:when #{(?b :board/name _) FACT} :assert #{(?b :out/it ?n)}})",
-        "(view/html (?b :out/page [:p ?n]) (?b :board/name _) FACT)",
-    ];
-    for word in ["count", "distinct", "max", "min"] {
-        for fact in facts.map(|fact| fact.replace("WORD", word)) {
-            for form in forms {
-                let document = form.replace("FACT", &fact);
-                let said = refused(&document)?;
-                let [Error::GatherInFact(gather, named, Some(line))] = said.as_slice() else {
-                    bail!("{document}: {said:?}");
-                };
-                assert_eq!(*gather, format!("({word} ?n)"), "{document}");
-                assert_eq!(named, word, "{document}");
-                let instead = match form {
-                    "(select FACT)" => line.clone(),
-                    _ => form.replace("FACT", line),
-                };
-                let said = refused(&instead)?;
-                assert!(said.is_empty(), "{document}: {instead}: {said:?}");
-            }
-            let document =
-                format!("(rule (deduce (?b :out/it 1)) (?b :board/name _) (unless {fact}))");
-            let said = refused(&document)?;
-            assert!(
-                matches!(said.as_slice(), [Error::Unsupported(said)] if said.contains("under `unless`")),
-                "{document}: {said:?}"
-            );
-        }
     }
     Ok(())
 }

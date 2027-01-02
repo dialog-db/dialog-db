@@ -301,73 +301,20 @@ fn aggregator(term: &Syntax) -> Option<(&'static str, &Syntax)> {
     })
 }
 
-/// The reads `premise` is, one a relation of a fact of several, whose term an
-/// author's word gathers, `(?l :list/name ?t :list/item* (count ?n))`.
-fn gathering_reads(premise: &Syntax) -> Vec<Syntax> {
-    super::read::several(premise)
-        .unwrap_or_else(|| vec![premise.clone()])
-        .into_iter()
-        .filter(|read| {
-            gathers_in(read).is_some_and(|(word, _)| {
-                fact_parts(read)
-                    .is_some_and(|(_, _, value)| wrapped(term_of(&value), word).is_some())
-            })
-        })
-        .collect()
-}
-
-/// `fact` with none of `reads`, relations of it, in it; `None` where it says
-/// nothing else.
-fn without(fact: &Syntax, reads: &[Syntax]) -> Option<Syntax> {
-    let kept: Vec<Syntax> = (super::read::several(fact)?.into_iter())
-        .filter(|read| !reads.contains(read))
-        .collect();
-    let Syntax::Application(subject, _) = fact else {
-        return None;
-    };
-    let items = kept.iter().filter_map(Syntax::operand);
-    let items: Vec<Syntax> = items.flat_map(|operand| operand.items.clone()).collect();
-    let terms = Default::default();
-    let operand = crate::syntax::Parameters { items, terms };
-    (!kept.is_empty()).then(|| Syntax::Application(subject.clone(), operand))
-}
-
-/// The refusal of `premise`, a fact that is read with a gather's word in it,
-/// `(?l :list/item* (count ?n))`, with what to write in its place among
-/// `others`, the other premises: as a select of its own where it is `alone`.
-fn unnamed_gather(premise: &Syntax, others: &[&Syntax], alone: bool) -> Option<Error> {
-    let reads = gathering_reads(premise);
-    let (_, _, value) = fact_parts(reads.first()?)?;
-    let gather = term_of(&value).clone();
-    let word = gather.applies()?.to_string();
-    let mut taken = names(premise);
-    taken.extend(others.iter().flat_map(|other| names(other)));
-    // What else the fact says stays one, and says which things there are.
-    let mut premises: Vec<Syntax> = without(premise, &reads).into_iter().collect();
-    let says = |premises: &[Syntax], subject: &String| {
-        premises.iter().any(|said| names(said).contains(subject))
-            || others.iter().any(|other| names(other).contains(subject))
-    };
-    for read in &reads {
-        let Some((each, name, gathers)) = apart(read, &taken) else {
-            return Some(Error::GatherInFact(gather.to_string(), word, None));
-        };
-        let (subject, _, value) = fact_parts(read)?;
-        // What is counted may be nothing, and something else has to say of what.
-        if let Some(Syntax::Variable(subject)) = subject
-            && aggregator(term_of(&value)).is_some()
-            && !says(&premises, subject)
-        {
-            premises.push(replaced_in(read, term_of(&value), &Syntax::Blank));
-        }
-        taken.push(name);
-        premises.extend([each, gathers]);
-    }
-    let line = match alone {
-        true => super::answer::said(premise, &premises),
-        false => (premises.iter().map(Syntax::to_string).collect::<Vec<_>>()).join(" "),
-    };
-    Some(Error::GatherInFact(gather.to_string(), word, Some(line)))
+/// The refusal of `premise`, a fact that is read with a gather's word in the
+/// value of a relation, `(?l :list/item* (count ?n))`. The word means nothing
+/// there, and it ends as any other that does.
+fn unnamed_gather(premise: &Syntax) -> Option<Error> {
+    let several = super::read::several(premise);
+    let reads = several
+        .as_deref()
+        .unwrap_or_else(|| std::slice::from_ref(premise));
+    reads.iter().find_map(|read| {
+        let (word, _) = gathers_in(read)?;
+        let (_, _, value) = fact_parts(read)?;
+        let term = term_of(&value);
+        wrapped(term, word).map(|_| crate::primitive::not_a_term(term))
+    })
 }
 
 /// What a read gives, or the value of the one entry it reads.
@@ -397,6 +344,7 @@ fn gathers_in(premise: &Syntax) -> Option<(&'static str, Syntax)> {
 /// `premise`, a read an author's word folds in its term, `(?l :list/item*
 /// (count ?n))`, as a read of each, the name of that, none of `taken`, and the
 /// premise that names what they come to, `(?n = (count ?each))`.
+#[cfg(feature = "repository")]
 fn apart(premise: &Syntax, taken: &[String]) -> Option<(Syntax, String, Syntax)> {
     let (_, _, value) = fact_parts(premise)?;
     let term = term_of(&value);
@@ -740,7 +688,7 @@ fn written_premises<'a>(
             let gathers = |held: &Syntax| {
                 gathers_in(held).is_some()
                     || names_a_gather(held).is_some()
-                    || !gathering_reads(held).is_empty()
+                    || unnamed_gather(held).is_some()
             };
             gathers(premise)
                 || (premise.applies() == Some("unless"))
@@ -803,21 +751,15 @@ pub(crate) fn lift(
     for (index, premise) in written.iter().enumerate() {
         let refused = match (premise.applies(), premise.operand()) {
             (Some("unless"), Some(negated)) => negated.items.iter().find_map(|held| {
-                let gathers = names_a_gather(held).is_some() || !gathering_reads(held).is_empty();
-                gathers.then(|| {
+                let named = names_a_gather(held).map(|_| {
                     Error::Unsupported(format!(
                         "{premise} gathers under `unless`: name what is gathered in a premise, and \
                          say what it is not under `unless`"
                     ))
-                })
+                });
+                named.or_else(|| unnamed_gather(held))
             }),
-            _ => {
-                let others: Vec<&Syntax> = (written.iter().enumerate())
-                    .filter(|(other, _)| *other != index)
-                    .map(|(_, premise)| *premise)
-                    .collect();
-                unnamed_gather(premise, &others, is_select && written.len() == 1)
-            }
+            _ => unnamed_gather(premise),
         };
         if let Some(error) = refused {
             return Err((place(index), error));
