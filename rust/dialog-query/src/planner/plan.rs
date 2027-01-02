@@ -13,7 +13,7 @@ use crate::formula::query::FormulaQuery;
 use crate::matching::reads_several;
 use crate::negation::Negation;
 use crate::optional::OptionalAttributeQuery;
-use crate::pattern::{self, Pattern};
+use crate::pattern::{self, Made, Pattern};
 use crate::planner::Planner;
 use crate::proposition::Proposition;
 use crate::recall::Recall;
@@ -922,6 +922,26 @@ where
     Ok(Provider::<EachAtHand>::execute(env, lookups).await)
 }
 
+/// `premise` with a variable in the place of each set it only builds, and the
+/// set each stands for. Such a set says nothing of its variables, so a read of
+/// the whole relation gives the set, and a candidate is met by the one it makes.
+fn naming_built_sets(mut premise: Premise) -> (Premise, Vec<(String, Pattern)>) {
+    let mut built = Vec::new();
+    if let Premise::Assert(Proposition::Concept(query)) = &mut premise {
+        for (slot, shape) in query.terms.clone().shapes() {
+            if shape.builds_only() {
+                let named = shape.naming_built_sets(&mut |set| {
+                    let name = format!("{slot}#{}", built.len());
+                    built.push((name.clone(), set));
+                    Term::var(name)
+                });
+                query.terms.set(slot.clone(), named);
+            }
+        }
+    }
+    (premise, built)
+}
+
 /// The candidates that pass `inner`'s negation, by reading the negated
 /// relation once, with nothing bound but the layers the candidates read it
 /// in, and hashing the candidates against it on the variables both bind.
@@ -938,7 +958,7 @@ async fn negate_in_bulk<'a, Env>(
 where
     Env: crate::Scope<'a>,
 {
-    let premise = inner.as_premise();
+    let (premise, built) = naming_built_sets(inner.as_premise());
     let shared: Vec<String> = premise
         .parameters()
         // The variables inside a map or a list of terms too:
@@ -961,9 +981,14 @@ where
         .collect();
     // A number written out is met by what is stored, which the relation's
     // rows, read through its type, no longer say.
+    // So is one that stands in a set the relation is asked for.
+    let within: Vec<&str> = (built.iter())
+        .flat_map(|(_, set)| set.variables())
+        .collect();
+    let asked = || shared.iter().map(String::as_str).chain(within.clone());
     if candidates
         .iter()
-        .any(|candidate| shared.iter().any(|name| candidate.written(name)))
+        .any(|candidate| asked().any(|name| candidate.written(name)))
     {
         return Ok(None);
     }
@@ -1002,24 +1027,38 @@ where
     let Ok(plan) = planner.plan(&bound) else {
         return Ok(None);
     };
-    let key = |row: &Match| -> Option<Vec<u8>> {
+    let key = |row: &Match, sets: &[&Value]| -> Option<Vec<u8>> {
         let mut bytes = Vec::new();
-        for name in &shared {
+        let named = shared.iter().map(|name| row.value_of(name));
+        for value in named.chain(sets.iter().copied().map(Some)) {
             // The value's identity: two reads of one number under two types
             // meet here as they do where a row is matched
             // ([`Asked::met_by`](crate::matching::Asked::met_by)).
-            let encoded = row.value_of(name)?.identity_key();
+            let encoded = value?.identity_key();
             bytes.extend_from_slice(&(encoded.len() as u64).to_be_bytes());
             bytes.extend_from_slice(&encoded);
         }
         Some(bytes)
     };
-    let mut keys: Vec<Vec<u8>> = Vec::with_capacity(candidates.len());
+    // `None` for a candidate that makes no value of a set the relation is asked
+    // for, so that nothing stored is it.
+    let mut keys: Vec<Option<Vec<u8>>> = Vec::with_capacity(candidates.len());
     for candidate in candidates {
-        let Some(found) = key(candidate) else {
+        if within.iter().any(|name| candidate.value_of(name).is_none()) {
+            return Ok(None);
+        }
+        let mut sets = Vec::with_capacity(built.len());
+        for (_, set) in &built {
+            match set.make(candidate)? {
+                Made::Value(value) => sets.push(value),
+                Made::Nothing => break,
+                Made::Outgrown(_) => return Ok(None),
+            }
+        }
+        let Some(found) = key(candidate, &sets.iter().collect::<Vec<_>>()) else {
             return Ok(None);
         };
-        keys.push(found);
+        keys.push((sets.len() == built.len()).then_some(found));
     }
     let mut chosen: HashSet<Vec<&Value>> = HashSet::new();
     let mut seeds: Vec<Result<Match, EvaluationError>> = Vec::new();
@@ -1064,7 +1103,8 @@ where
         {
             let _ = large.send(());
         }
-        if let Some(found) = key(&row) {
+        let sets: Option<Vec<&Value>> = built.iter().map(|(name, _)| row.value_of(name)).collect();
+        if let Some(found) = sets.and_then(|sets| key(&row, &sets)) {
             present.insert(found);
         }
     }
@@ -1072,7 +1112,7 @@ where
         candidates
             .iter()
             .zip(keys)
-            .filter(|(_, key)| !present.contains(key))
+            .filter(|(_, key)| key.as_ref().is_none_or(|key| !present.contains(key)))
             .map(|(candidate, _)| candidate.clone())
             .collect(),
     ))

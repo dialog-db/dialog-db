@@ -660,60 +660,158 @@ impl Pattern {
         }
     }
 
-    /// Whether a set in this pattern takes members after `...` into a
-    /// variable, and no set in it asks more of them than that.
+    /// Whether this pattern holds a set that takes members after `...` into a
+    /// variable ([`SetPattern::gathered`]).
     pub(crate) fn gathers_sets(&self) -> bool {
-        let mut runs = Vec::new();
-        self.set_runs(&mut runs) && !runs.is_empty()
-    }
-
-    /// Add to `runs` the variable after `...` in each set of this pattern that
-    /// is taken apart. `false` where one takes its members by a pattern.
-    fn set_runs<'a>(&'a self, runs: &mut Vec<&'a str>) -> bool {
         match self {
-            Pattern::Term(_) => true,
-            Pattern::Map(map) => (map.0.entries.iter()).all(|(_, part)| part.set_runs(runs)),
+            Pattern::Term(_) => false,
+            Pattern::Map(map) => (map.0.entries.iter()).any(|(_, part)| part.gathers_sets()),
             Pattern::List(list) => {
                 let mut parts = list.0.items.iter().chain(list.after());
-                parts.all(|part| part.set_runs(runs))
+                parts.any(Pattern::gathers_sets)
             }
-            Pattern::Set(set) => {
-                let mut taken = set.parts().iter().filter(|part| part.is_run());
-                set.is_built()
-                    || taken.all(|part| match part.pattern() {
-                        Pattern::Term(Term::Variable {
-                            name: Some(name), ..
-                        }) => {
-                            runs.push(name);
-                            true
-                        }
-                        _ => false,
-                    })
-            }
+            Pattern::Set(set) => set.gathered().is_some(),
         }
     }
 
-    /// This pattern with each set in it the set of what its parts are
-    /// ([`SetPattern::of`]): the value it builds, which a tuple after `...`
-    /// gives its items to as a set gives its members.
-    pub(crate) fn of_parts(&self) -> Pattern {
+    /// Add to `runs` the variables after `...` in each set of this pattern
+    /// that takes members into one.
+    pub(crate) fn set_runs<'a>(&'a self, runs: &mut Vec<&'a str>) {
+        self.replaced_sets(&mut |set| {
+            runs.extend(set.gathered().into_iter().flatten());
+            None
+        });
+    }
+
+    /// This pattern with each set that takes members into variables, all of
+    /// them among `known`, the set of what its parts are ([`SetPattern::of`]):
+    /// the value it builds, which a tuple after `...` gives its items to as a
+    /// set gives its members. The variables of those sets are added to `waits`.
+    pub(crate) fn of_known_parts(
+        &self,
+        known: &HashSet<String>,
+        waits: &mut Vec<String>,
+    ) -> Pattern {
+        self.replaced_sets(&mut |set| {
+            let runs = set.gathered()?;
+            let mut names = runs;
+            names.extend(
+                set.parts()
+                    .iter()
+                    .flat_map(|part| part.pattern().variables()),
+            );
+            names.sort_unstable();
+            names.dedup();
+            if !names.iter().all(|name| known.contains(*name)) {
+                return None;
+            }
+            waits.extend(names.into_iter().map(String::from));
+            Some(Pattern::set_of(set.parts().iter().cloned()))
+        })
+    }
+
+    /// This pattern with each set that takes members into `run` taking them
+    /// into a variable of its own, which `named` gives for the one written. A
+    /// set that takes members into another is any value.
+    pub(crate) fn leaving(
+        &self,
+        run: &str,
+        named: &mut impl FnMut(&Term<Any>) -> Term<Any>,
+    ) -> Pattern {
+        self.replaced_sets(&mut |set| {
+            let runs = set.gathered()?;
+            if !runs.contains(&run) {
+                return Some(Pattern::Term(Term::blank()));
+            }
+            let own = set.parts().iter().map(|part| match part.pattern() {
+                Pattern::Term(term) if part.is_run() && term.name() == Some(run) => {
+                    SetPart::run(named(term))
+                }
+                _ => part.clone(),
+            });
+            // Another name for a run leaves the parts as distinct as they were.
+            Pattern::set(own).ok()
+        })
+    }
+
+    /// The constants written beside `run` in the one set of this pattern that
+    /// takes members into it and nothing else. `None` where there is no such
+    /// set or a second one, and where one of its members is no constant.
+    pub(crate) fn beside_run(&self, run: &str) -> Option<Vec<Value>> {
+        let mut found: Vec<Option<Vec<Value>>> = Vec::new();
+        self.replaced_sets(&mut |set| {
+            let runs = set.gathered()?;
+            if runs.contains(&run) {
+                let ones = set.ones().map(Pattern::as_value);
+                found.push((runs.len() == 1).then(|| ones.collect()).flatten());
+            }
+            None
+        });
+        match found.as_mut_slice() {
+            [beside] => beside.take(),
+            _ => None,
+        }
+    }
+
+    /// This pattern with what `named` gives in the place of each set that is
+    /// only built ([`SetPattern::is_built`]) and holds a variable.
+    pub(crate) fn naming_built_sets(
+        &self,
+        named: &mut impl FnMut(Pattern) -> Term<Any>,
+    ) -> Pattern {
+        self.replaced_sets(&mut |set| {
+            let whole = Pattern::Set(set.clone());
+            let built = set.is_built() && !whole.is_constant();
+            built.then(|| Pattern::Term(named(whole)))
+        })
+    }
+
+    /// This pattern with each set that takes members into variables any value.
+    pub(crate) fn without_gathered_sets(&self) -> Pattern {
+        self.replaced_sets(&mut |set| set.gathered().map(|_| Pattern::Term(Term::blank())))
+    }
+
+    /// This pattern with what `replaced` gives for a set in the place of it.
+    /// The pattern each item of a run is taken by stays as it is: its
+    /// variables hold the tuples of what it takes.
+    fn replaced_sets<'a>(
+        &'a self,
+        replaced: &mut impl FnMut(&'a SetPattern) -> Option<Pattern>,
+    ) -> Pattern {
         match self {
             Pattern::Term(_) => self.clone(),
-            Pattern::Map(map) => Pattern::Map(MapPattern(Shared::new(HeldMap {
-                entries: (map.0.entries.iter())
-                    .map(|(key, part)| (key.clone(), part.of_parts()))
-                    .collect(),
-                rest: map.0.rest.clone(),
-            }))),
-            Pattern::List(list) => Pattern::List(ListPattern(Shared::new(HeldList {
-                tuple: list.0.tuple,
-                items: list.0.items.iter().map(Pattern::of_parts).collect(),
-                run: list.0.run.as_ref().map(|run| Run {
-                    after: run.after.iter().map(Pattern::of_parts).collect(),
-                    ..run.clone()
-                }),
-            }))),
-            Pattern::Set(set) => Pattern::set_of(set.parts().iter().cloned()),
+            Pattern::Map(map) => {
+                let mut entries = Vec::with_capacity(map.0.entries.len());
+                for (key, part) in &map.0.entries {
+                    entries.push((key.clone(), part.replaced_sets(replaced)));
+                }
+                Pattern::Map(MapPattern(Shared::new(HeldMap {
+                    entries,
+                    rest: map.0.rest.clone(),
+                })))
+            }
+            Pattern::List(list) => {
+                let mut items = Vec::with_capacity(list.0.items.len());
+                for part in &list.0.items {
+                    items.push(part.replaced_sets(replaced));
+                }
+                let run = list.0.run.as_ref().map(|run| {
+                    let mut after = Vec::with_capacity(run.after.len());
+                    for part in &run.after {
+                        after.push(part.replaced_sets(replaced));
+                    }
+                    Run {
+                        after,
+                        ..run.clone()
+                    }
+                });
+                Pattern::List(ListPattern(Shared::new(HeldList {
+                    tuple: list.0.tuple,
+                    items,
+                    run,
+                })))
+            }
+            Pattern::Set(set) => replaced(set).unwrap_or_else(|| self.clone()),
         }
     }
 

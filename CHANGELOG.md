@@ -251,6 +251,35 @@ so already.
 Why: whoever asks for a name wants the name. Agents said so again and again: the
 rest of the record takes up their context.
 
+### `(?all = #{9 ... ?names})` finds a tuple whatever else is read
+
+[#2917](https://github.com/dialog-db/dialog-db/pull/2917)
+
+`#{9 ... ?names}` is one set for the tuple `["b" "a"]`, for `["a" "b" "a"]` and for
+the set `#{"a" "b"}`. Where one condition reads `?names` and another reads `?all`, the
+equality holds of each of them now, in whatever order the conditions stand.
+
+What this changes for you:
+
+- `(?s :s/all ?all) (?r :s/part ?names) (?all = #{9 ... ?names})` lost the rows
+  whose `?names` is a tuple, though each condition is true of them, and found them
+  where no condition read `?all`. It finds them now. So does a set written in the
+  fact, `(?s :s/all #{9 ... ?names})`, one inside another value, and rules already
+  stored, a rule that reads itself among them.
+- It also finds the set that holds the `9` itself, `#{9 "a"}` as `?names` and as
+  `?all`.
+- Under `unless` the same rows are left out, where they were kept.
+- Where nothing else reads `?names`, it is the set of the other members, as before.
+- Two sets that share it are found where each holds what the other writes out:
+  `(?a = #{9 ... ?rest}) (?b = #{8 ... ?rest})` holds of two sets `#{8 9 "a"}`, and
+  `?rest` is every member one of them leaves, `#{8 9 "a"}`. It found nothing there.
+- Such a query reads every `?names` and looks up the set each one makes, where it
+  took each `?all` apart and looked up what was left. Of 1,000 of each, half of them
+  tuples, on an empty device, that is 13 waves of fetches for 1,000 rows, where it
+  was 9 for 500.
+
+Why: adding a condition that is true should never take a row away.
+
 ### A form can be laid out on lines
 
 [#2912](https://github.com/dialog-db/dialog-db/pull/2912) and
