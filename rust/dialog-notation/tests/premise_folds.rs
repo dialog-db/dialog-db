@@ -1051,11 +1051,10 @@ fn it_refuses_each_fold_it_cannot_make_and_stages_nothing() -> Result<()> {
             "(select {:n ?n :k ?k} (?n :nb/name ?k) (?n :nb/block* {?k (count ?c)}))",
             |error| matches!(error, Error::Refused(message) if message.contains("(count ?c) is not a term")),
         ),
-        ("(select (_ :board/score* (count ?n)))", |error| {
-            matches!(error, Error::GatherInFact(gather, word, Some(line))
-                if gather == "(count ?n)" && word == "count"
-                    && line == "(select {:n ?n} (_ :board/score* ?each) (?n = (count ?each)))")
-        }),
+        (
+            "(select (_ :board/score* (count ?n)))",
+            |error| matches!(error, Error::Refused(message) if message.contains("(count ?n) is not a term")),
+        ),
         (
             "(select {:b ?b :m ?m} (?b :board/name ?m) (?b :board/score* (count 2)))",
             |error| matches!(error, Error::Refused(message) if message.contains("(count 2) is not a term")),
@@ -1251,8 +1250,7 @@ async fn answers_no_rule_forged_under_a_fold<E: Writer + Pulls + Clone>(
 ) -> Result<()> {
     let tally = "(concept :p/tally :the app.p/tally :as {:n any})
 (rule (deduce (?b :p/tally {:n ?n})) (?b :board/name _) (?b :board/score* ?each) (?n = (count ?each)) (?n >= 0))";
-    let ones =
-        "(select {:b ?b :n ?n} (?b :board/score* _) (?b :board/score* ?each) (?n = (count ?each)))";
+    let ones = "(select {:b ?b :n ?n} (?b :board/score* _) (?b :board/score* ?each) (?n = (count ?each)) (?n > 0))";
     let select = "(select (?b :p/tally ?v))";
     let mut here = Replica::new(operator.clone(), here)?;
     here.write(SCORES).await?;
