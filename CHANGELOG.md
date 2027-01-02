@@ -210,7 +210,7 @@ Only a program that uses the Rust API meets these:
 
 ### A view that reads a record a rule concludes says nothing of that rule
 
-([#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM))
+([#2919](https://github.com/dialog-db/dialog-db/pull/2919))
 
 A view may read a record that a plain rule concludes, `{:name ?name :age ?age}`
 of two facts say. In a space that was opened again, a read of such a view said
