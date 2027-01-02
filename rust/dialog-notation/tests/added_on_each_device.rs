@@ -325,8 +325,8 @@ async fn it_refuses_one_that_adds_a_number_of_each_item() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     holding(&mut notebook, &[CONCEPTS]).await?;
     for added in [
-        "({:of ?n :with ?p} math-sum ?m)",
-        "({:of ?p :with 1} math-sum ?q) ({:of ?n :with ?q} math-sum ?m)",
+        "([?n ?p] math-sum ?m)",
+        "([?p 1] math-sum ?q) ([?n ?q] math-sum ?m)",
     ] {
         let rule = format!(
             "(rule (?i :grocery/price ?p) (unless (?i :grocery/counted _))

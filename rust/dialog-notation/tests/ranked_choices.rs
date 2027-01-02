@@ -288,7 +288,7 @@ async fn it_refuses_what_has_no_place_in_the_order() -> Result<()> {
     assert!(matches!(refused, Error::RankedApart(..)), "{refused:?}");
     for select in [
         "(select {:n (count ?t) :m (max ?s)} (?t :t/few (option ?s)))",
-        "(select [... {?s ?t}] (?t :t/name _) (?t :t/few (option ?s)))",
+        "(select [... (list ?t :by ?s)] (?t :t/name _) (?t :t/few (option ?s)))",
     ] {
         let refused = refusal(&mut notebook, select).await;
         assert!(
@@ -466,7 +466,7 @@ async fn it_ranks_by_no_order_where_a_space_holds_two_or_none() -> Result<()> {
         for select in [
             GREATEST,
             "(select [?t] (?t :t/state ?s) (?s > :doing))",
-            "(select [... {?s ?t}] (?t :t/state ?s))",
+            "(select [... (list ?t :by ?s)] (?t :t/state ?s))",
         ] {
             let fresh = Analyzer::new()?;
             let checked = check_on(&fresh, &notebook.branch, select, &notebook.operator).await?;

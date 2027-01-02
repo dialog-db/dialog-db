@@ -859,7 +859,7 @@ pub(super) fn bare_word(form: &Syntax) -> Syntax {
         && let Some(tuple @ Syntax::Tuple(_)) = wrapped(input, QUOTE)
     {
         let two = matches!(operand.items.first(), Some(Syntax::Reference(name))
-            if phase::arguments::two(name.strip_prefix("dialog/").unwrap_or(name)));
+            if phase::arguments::takes_list(name.strip_prefix("dialog/").unwrap_or(name)));
         **input = match two {
             true => tuple.clone(),
             false => Syntax::Map(vec![(keyword("of"), tuple.clone())]),
@@ -926,7 +926,7 @@ pub(crate) fn tidy(mut shown: Definition) -> Definition {
     for premise in &mut shown.when {
         if let Premise::Formula { input, name, .. } = premise
             && matches!(input, Syntax::Tuple(_))
-            && !phase::arguments::two(name)
+            && !phase::arguments::takes_list(name)
         {
             *input = Syntax::Map(vec![(keyword("of"), input.clone())]);
         }

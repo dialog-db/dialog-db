@@ -244,7 +244,7 @@ async fn it_says_nothing_where_no_read_has_to_choose() -> Result<()> {
 /// one beside a count is, by the session that wrote the rule and by another.
 #[dialog_common::test]
 async fn it_stores_a_value_beside_a_list() -> Result<()> {
-    let keyed = "(rule (deduce (?team :team/people [... {?n ?n}]))
+    let keyed = "(rule (deduce (?team :team/people [... (list ?n :by ?n)]))
         (?team :team/name _) (?p :person/team ?team) (?p :person/name ?n))";
     for rule in [NAMES, keyed] {
         for again in [false, true] {
