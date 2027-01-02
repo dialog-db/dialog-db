@@ -76,6 +76,7 @@ fn in_one(facts: &[Syntax]) -> Option<Syntax> {
 /// about syntax writes, holds anywhere: every use of the rule would be
 /// refused. Such a rule writes one form, so where the `unless` is all of it,
 /// an `unless` of each can't stand in its place.
+#[cfg(feature = "repository")]
 pub(crate) fn in_template(template: &Syntax) -> Option<Error> {
     let error = several(template)?;
     if template.applies() != Some("unless") {
@@ -117,6 +118,7 @@ pub(crate) fn written(form: &Syntax, author: &Syntax, words: &[String]) -> Optio
 
 /// The refusal of the first `unless` of several facts anywhere in `form`, and
 /// not in what it quotes. How many a `...` in one stands for isn't known.
+#[cfg(feature = "repository")]
 fn several(form: &Syntax) -> Option<Error> {
     match form {
         Syntax::Application(operator, operand) => {
