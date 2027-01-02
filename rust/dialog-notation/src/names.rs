@@ -44,7 +44,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::pin::pin;
+use std::time::Duration;
 
+use dialog_common::time::sleep;
 use dialog_corpus::tree::{CLAIM_VALUE, META_NAME};
 use dialog_corpus::{Changes, Entity, Relation, Statement, Value};
 use dialog_query::Cardinality;
@@ -220,7 +222,11 @@ where
         // All the names the database holds, read at once, and only now that
         // the document is refused: an accepted one waits for none of them.
         // Where they can't be read, the refusal stands as it is.
-        if let Ok(every) = every(store, env).await {
+        // So it does where the network takes longer than a person should wait
+        // for what only words a refusal.
+        let every = pin!(every(store, env));
+        let late = pin!(sleep(ASKED_WITHIN));
+        if let Either::Left((Ok(every), _)) = select(every, late).await {
             let mut known = supplied.as_ref().unwrap_or(analyzer).relations().clone();
             for claim in trees.iter().filter_map(declared) {
                 let name = bare(&claim.name).to_string();
@@ -393,6 +399,10 @@ async fn held<S: Read<E>, E: Reader>(
     }
     Ok(held)
 }
+
+/// How long a refusal waits for the names the database holds, to ask which of
+/// them is meant.
+const ASKED_WITHIN: Duration = Duration::from_millis(500);
 
 /// How many of the names set aside are warned of one by one: a peer may
 /// have written any number. [`Checked::set_aside`](crate::Checked::set_aside)

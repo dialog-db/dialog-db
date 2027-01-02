@@ -221,7 +221,8 @@ What this changes for you:
 - `check_on` and `check_forms_on` read all the names the store's memory layer
   holds, in one read, once a text is refused for such a name. An accepted text
   reads none of them and waits for nothing more.
-- If the names can't be read, the refusal is said without a suggestion.
+- If the names can't be read, or don't come within half a second, the refusal is
+  said without a suggestion.
 - The store's names don't change what is accepted: the text stays refused.
 
 Why: the name that is meant is most often one declared before.
