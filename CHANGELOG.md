@@ -231,6 +231,8 @@ What this changes for you:
 - `?person`, `_` and `{:name ?name ... ?rest}` ask for the whole record. `... _`
   asks nothing of the other members, and leaves them out, and `{}` is answered
   with `{}`.
+- `[... {:sku ?sku}]` shows `:sku` of each item of a list. A set is shown whole:
+  `#{{:a ?a}}` is answered with `#{{:a 1 :b 2}}`.
 - Answers that are equal come once. With two entries `{:what "a" :n 1}` and
   `{:what "a" :n 2}` under `:app/log*`, `(?p :app/log* {:what ?what})` gives one.
 - An open question gives no answers again when only a member it does not name

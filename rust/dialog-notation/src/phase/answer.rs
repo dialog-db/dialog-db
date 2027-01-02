@@ -337,7 +337,8 @@ pub(crate) fn filled(
 /// record, the members the pattern names, at any depth, `_` among them, and of
 /// any other value all of it. `... ?rest` names every member. `... _` asks
 /// nothing, and names none. An entry of a collection, whose key may be a
-/// variable, is its key and the value shown so.
+/// variable, is its key and the value shown so. A record after `...` in a list
+/// is what each item there is asked for.
 pub(crate) fn asked(pattern: &Syntax, value: Syntax) -> Syntax {
     if let Some(inner) = option(pattern).or_else(|| super::wrapped(pattern, QUASIQUOTE)) {
         return asked(inner, value);
@@ -369,15 +370,26 @@ pub(crate) fn asked(pattern: &Syntax, value: Syntax) -> Syntax {
             let before = run.unwrap_or(named.len());
             let after = named.len() - run.map_or(before, |at| at + 1);
             let last = held.len().saturating_sub(after);
+            let each = run.and_then(|at| each_of(&named[at]));
             let item = |(at, value): (usize, Syntax)| match at {
                 at if at < before => asked(&named[at], value),
                 at if at >= last => asked(&named[named.len() - after + at - last], value),
-                _ => value,
+                _ => match each {
+                    Some(each) => asked(each, value),
+                    None => value,
+                },
             };
             Syntax::Tuple(held.into_iter().enumerate().map(item).collect())
         }
         (_, value) => value,
     }
+}
+
+/// The record pattern that `item`, `... {…}` in a list, has every item of the
+/// run match, where it is one.
+fn each_of(item: &Syntax) -> Option<&Syntax> {
+    crate::pattern::rest_of(item)
+        .filter(|run| matches!(run, Syntax::Map(_)) && !crate::select::is_set(run))
 }
 
 /// Whether an answer may show less of a value than `pattern` found
@@ -386,7 +398,9 @@ pub(crate) fn asked(pattern: &Syntax, value: Syntax) -> Syntax {
 pub(crate) fn asks_in_part(pattern: &Syntax) -> bool {
     match pattern {
         Syntax::Map(_) => !crate::select::is_set(pattern),
-        Syntax::Tuple(items) => items.iter().any(asks_in_part),
+        Syntax::Tuple(items) => items
+            .iter()
+            .any(|item| asks_in_part(each_of(item).unwrap_or(item))),
         _ => option(pattern)
             .or_else(|| super::wrapped(pattern, QUASIQUOTE))
             .is_some_and(asks_in_part),

@@ -31,7 +31,7 @@ const HELD: &[&str] = &[
 
 /// The fact read by every test here: a name, and a record matched by a
 /// pattern naming one member.
-const FACT: &str = "(?x :t/name ?a :t/rec {:a 1 ...})";
+const FACT: &str = "(?x :t/name ?a :t/rec {:a 1 ... ?more})";
 
 async fn holding(definitions: &str) -> Result<Notebook> {
     let mut notebook = Notebook::open().await?;

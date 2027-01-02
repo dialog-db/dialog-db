@@ -197,6 +197,53 @@ async fn it_keeps_the_members_named_current() -> Result<()> {
     Ok(())
 }
 
+/// Several rows too, whichever of them moved: a row that is read again comes
+/// in another place, which is no news.
+#[dialog_common::test]
+async fn it_tells_of_several_rows_only_what_it_shows() -> Result<()> {
+    let mut notebook = notebook().await?;
+    notebook
+        .submitted(
+            r#"(assert (g:2 :g/person {:name "Ada" :age 36}))
+               (assert (g:3 :g/person {:name "Bo" :age 50}))"#,
+        )
+        .await?;
+    let live = Live::new(notebook.branch.clone());
+    let mut standing = live.standing(notebook.select("(?p :g/person {:name ?name})")?)?;
+    for (write, expected) in [
+        ("", Some(vec!["Ada", "Bo", "Irakli"])),
+        (r#"(assert (g:1 :g/person {:name "Irakli" :age 42}))"#, None),
+        (r#"(assert (g:2 :g/person {:name "Ada" :age 37}))"#, None),
+        (
+            r#"(assert (g:1 :g/person {:name "Iri" :age 42}))"#,
+            Some(vec!["Ada", "Bo", "Iri"]),
+        ),
+        (
+            r#"(assert (g:4 :g/person {:name "Di" :age 1}))"#,
+            Some(vec!["Ada", "Bo", "Di", "Iri"]),
+        ),
+        (
+            r#"(retract (g:3 :g/person {:name "Bo" :age 50}))"#,
+            Some(vec!["Ada", "Di", "Iri"]),
+        ),
+    ] {
+        if !write.is_empty() {
+            notebook.submitted(write).await?;
+        }
+        let told = standing.poll(&notebook.operator).await?.map(|rows| {
+            let mut names: Vec<String> = rows
+                .iter()
+                .map(|row| row.to_string().split('"').nth(1).unwrap_or("").to_string())
+                .collect();
+            names.sort();
+            names
+        });
+        let expected = expected.map(|names| names.into_iter().map(String::from).collect());
+        assert_eq!(told, expected, "{write}");
+    }
+    Ok(())
+}
+
 /// A rule reads what it read: a record that it takes whole holds every member.
 #[dialog_common::test]
 async fn it_leaves_what_a_rule_reads_as_it_was() -> Result<()> {

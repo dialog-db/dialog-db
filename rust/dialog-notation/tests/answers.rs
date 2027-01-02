@@ -122,7 +122,7 @@ async fn a_pattern_among_several_relations_is_said_as_the_value_it_matched() -> 
     for (select, expected) in [
         (
             "(?x :t/name ?n :t/rec {:a 1})",
-            vec![r#"(x:1 :t/name "T" :t/rec {:a 1 :name "R"})"#],
+            vec![r#"(x:1 :t/name "T" :t/rec {:a 1})"#],
         ),
         (
             "(?x :t/name ?n :t/rec {:a ?a ... ?more})",
@@ -147,7 +147,7 @@ async fn a_pattern_among_several_relations_is_said_as_the_value_it_matched() -> 
         ),
         ("(?x :t/num 7 :t/tags [... _ \"a\"])", vec![]),
         (
-            "(?x :t/rec {:name ?n :c (option ?c)} :t/rec _)",
+            "(?x :t/rec {:name ?n :c (option ?c) ... ?more} :t/rec _)",
             vec![
                 r#"(x:1 :t/rec {:a 1 :name "R"} :t/rec {:a 1 :name "R"})"#,
                 r#"(x:2 :t/rec {:a 2 :c "c" :name "S"} :t/rec {:a 2 :c "c" :name "S"})"#,
@@ -192,7 +192,7 @@ async fn a_pattern_for_each_item_of_a_list_reads_every_item() -> Result<()> {
         // read, so a pattern that names no variable can stand for each.
         (
             r#"(?x :t/skus _ :t/lines [{:sku "nut"} ... {:n 2}])"#,
-            vec![r#"(x:1 :t/skus ["nut" "bolt"] :t/lines [{:n 4 :sku "nut"} {:n 2 :sku "bolt"}])"#],
+            vec![r#"(x:1 :t/skus ["nut" "bolt"] :t/lines [{:sku "nut"} {:n 2}])"#],
         ),
         // A pattern that names no variable stands for each item, and
         // one item it does not match leaves the list unread.
@@ -225,11 +225,11 @@ async fn every_answer_written_back_answers_the_same() -> Result<()> {
         "(?x :t/name ?a :u/name ?b)",
         "(?x :u/name ?b :t/name ?a)",
         "(?x :t/name ?a :u/name ?b :v/name ?c)",
-        "(?x :t/name ?a :t/rec {:a 1 ...})",
+        "(?x :t/name ?a :t/rec {:a 1 ... ?more})",
         "(?x :t/name ?a :t/num _)",
         "(?x :t/num 7 :t/tags [_ ...])",
         "(?x :t/rec ?r :t/name ?n)",
-        "(?x :t/rec {:name ?n :c (option ?c)} :t/num _)",
+        "(?x :t/rec {:name ?n :c (option ?c) ... ?more} :t/num _)",
         "(?x :t/rec ?r :t/name (option ?n))",
     ] {
         let (answered, _) = notebook.submit(select).await?;

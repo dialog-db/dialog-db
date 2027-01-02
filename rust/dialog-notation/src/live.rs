@@ -642,7 +642,7 @@ pub struct Standing {
     moved: bool,
     /// The answers last given, where they show less than the rows hold: a row
     /// that moved in what they leave out gives no answers again.
-    given: Option<Vec<Syntax>>,
+    given: Option<Vec<String>>,
     /// Whether the next poll's answers fail to be put together, for a
     /// test that a failure there loses nothing.
     #[cfg(feature = "inspect")]
@@ -777,10 +777,13 @@ impl Standing {
         };
         self.moved = false;
         if query.asks_in_part() {
-            if self.given.as_ref() == Some(&answers) {
+            // A row that moved is put last, so the order says nothing.
+            let mut given: Vec<String> = answers.iter().map(ToString::to_string).collect();
+            given.sort_unstable();
+            if self.given.as_ref() == Some(&given) {
                 return Ok(None);
             }
-            self.given = Some(answers.clone());
+            self.given = Some(given);
         }
         Ok(Some(answers))
     }

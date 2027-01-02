@@ -97,8 +97,8 @@ const ACCEPTED: &[(&str, &[&str])] = &[
     (
         "(?t :todo/card {:a ?a} :in %)",
         &[
-            r#"(t:1 :todo/card {:a "here" :b "b"})"#,
-            r#"(t:1 :todo/card {:a "stored" :b "b"})"#,
+            r#"(t:1 :todo/card {:a "here"})"#,
+            r#"(t:1 :todo/card {:a "stored"})"#,
         ],
     ),
     (
