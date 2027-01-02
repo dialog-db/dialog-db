@@ -162,7 +162,7 @@ pub(crate) type Typed = Option<Vec<Check>>;
 /// The slots of `premises` that hold values of their type whatever the body
 /// binds, where `types` are the types the body gives its variables.
 pub(crate) fn typed(premises: &[Premise], types: &HashMap<String, Kind>) -> Typed {
-    let mut slots: Vec<Check> = Vec::new();
+    let mut slots = Slots::default();
     for proposition in premises.iter().filter_map(positive) {
         if !matches!(
             proposition,
@@ -176,12 +176,12 @@ pub(crate) fn typed(premises: &[Premise], types: &HashMap<String, Kind>) -> Type
                 return;
             };
             agree &= proven(proposition, &slot);
-            match slots.iter_mut().find(|known| known.variable == *name) {
+            match slots.get_mut(name) {
                 Some(known) => {
                     agree &= known.needs == slot.needs;
                     known.subject |= subject(&slot);
                 }
-                None => slots.extend(Check::of(&slot)),
+                None => Check::of(&slot).into_iter().for_each(|it| slots.add(it)),
             }
         });
         if !agree {
@@ -191,9 +191,7 @@ pub(crate) fn typed(premises: &[Premise], types: &HashMap<String, Kind>) -> Type
     // Whether a variable bound to a value of `one` type, or of any, is no
     // slot's, or that of a slot which takes the type.
     let fits = |name: &str, one: &dyn Fn() -> Option<ValueType>| {
-        slots
-            .iter()
-            .all(|slot| *slot.variable != *name || one() == Some(slot.needs))
+        slots.get(name).is_none_or(|slot| one() == Some(slot.needs))
     };
     for proposition in premises.iter().filter_map(positive) {
         let fit = match proposition {
@@ -215,7 +213,48 @@ pub(crate) fn typed(premises: &[Premise], types: &HashMap<String, Kind>) -> Type
             return None;
         }
     }
-    Some(slots)
+    Some(slots.checks)
+}
+
+/// The slots [`typed`] has found so far, one for each variable.
+#[derive(Default)]
+struct Slots {
+    checks: Vec<Check>,
+    /// Where the check of each variable is, once there are more than
+    /// [`FEW`]: fewer are looked through.
+    places: HashMap<Arc<str>, usize>,
+}
+
+/// How many variables are looked through for one: more than all but few
+/// rules have.
+const FEW: usize = 32;
+
+impl Slots {
+    fn place(&self, name: &str) -> Option<usize> {
+        match self.checks.len() > FEW {
+            true => self.places.get(name).copied(),
+            false => (self.checks.iter()).position(|check| *check.variable == *name),
+        }
+    }
+
+    fn get(&self, name: &str) -> Option<&Check> {
+        self.place(name).map(|at| &self.checks[at])
+    }
+
+    fn get_mut(&mut self, name: &str) -> Option<&mut Check> {
+        self.place(name).map(|at| &mut self.checks[at])
+    }
+
+    /// Add `check`, of a variable that has none.
+    fn add(&mut self, check: Check) {
+        self.checks.push(check);
+        if self.checks.len() > FEW {
+            let known = self.places.len();
+            for (at, check) in self.checks.iter().enumerate().skip(known) {
+                self.places.insert(check.variable.clone(), at);
+            }
+        }
+    }
 }
 
 /// Whether `row` holds in every one of the `typed` slots a value it takes.

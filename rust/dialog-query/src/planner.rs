@@ -36,7 +36,7 @@ use crate::types::Any;
 use crate::{Environment, Premise, Term};
 use core::mem;
 use dialog_corpus::Relation;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 /// Greedily orders a rule's premises into an execution plan.
@@ -189,19 +189,42 @@ impl Planner {
         };
         let premises = narrowed.as_deref().unwrap_or(premises);
         let mut bound = Environment::new();
-        let mut waiting: Vec<Needs> = premises.iter().map(Needs::of).collect();
-        while !waiting.is_empty() {
-            let before = waiting.len();
-            waiting.retain(|premise| match premise.feasible(&bound) {
-                Ok(binds) => {
-                    bound.absorb(&binds);
-                    false
+        let needs: Vec<Needs> = premises.iter().map(Needs::of).collect();
+        let mut waiting: Vec<bool> = vec![false; needs.len()];
+        let mut left = 0;
+        for (needs, waiting) in needs.iter().zip(&mut waiting) {
+            match needs.feasible(&bound) {
+                Ok(binds) => bound.absorb(&binds),
+                Err(_) => {
+                    *waiting = true;
+                    left += 1;
                 }
-                Err(_) => true,
-            });
-            if waiting.len() == before {
-                return planned();
             }
+        }
+        if left > 0 {
+            // A premise that waits is asked again when a variable it holds is
+            // bound, and not each time anything is.
+            let mut holders: HashMap<&str, Vec<usize>> = HashMap::new();
+            for (at, needs) in needs.iter().enumerate().filter(|(at, _)| waiting[*at]) {
+                for name in needs.held() {
+                    holders.entry(name).or_default().push(at);
+                }
+            }
+            let mut news: Vec<String> = bound.iter().map(String::from).collect();
+            while let Some(name) = news.pop() {
+                for at in holders.remove(name.as_str()).into_iter().flatten() {
+                    if waiting[at]
+                        && let Ok(binds) = needs[at].feasible(&bound)
+                    {
+                        waiting[at] = false;
+                        left -= 1;
+                        news.extend(bound.extend(&binds).iter().map(String::from));
+                    }
+                }
+            }
+        }
+        if left > 0 {
+            return planned();
         }
         debug_assert!(
             planned().is_ok_and(|planned| planned == bound),
@@ -743,6 +766,22 @@ struct Waits {
     feasible: Vec<usize>,
 }
 
+/// How many premises a plan may still look at to tell what [waits](Waits).
+#[derive(Clone, Copy)]
+struct Looks(usize);
+
+/// More premises would have to be looked at than [`Looks`] allows.
+struct Exhausted;
+
+impl Looks {
+    /// Take `looks` as made.
+    fn spend(&mut self, looks: usize) -> Result<(), Exhausted> {
+        let left = self.0.checked_sub(looks);
+        self.0 = left.unwrap_or_default();
+        left.map(|_| ()).ok_or(Exhausted)
+    }
+}
+
 /// A read of [`Waits`].
 struct Waiting {
     /// The premise that waits.
@@ -759,7 +798,7 @@ struct Waiting {
 impl Waits {
     /// What waits of `premises`, each of which needs what `needs` says, where
     /// those at `open` are still to plan and `bound` is bound. `None` where
-    /// nothing does.
+    /// nothing does. It looks at no more premises than `looks` has left.
     fn of(
         premises: &[Premise],
         needs: &[Needs],
@@ -767,13 +806,15 @@ impl Waits {
         bound: &Environment,
         proved: Option<&Environment>,
         relative: Option<&[RelativeBound]>,
-    ) -> Option<Self> {
+        looks: &mut Looks,
+    ) -> Result<Option<Self>, Exhausted> {
         // Only a comparison gives a key a range.
         if proved.is_none() && relative.is_none() {
-            return None;
+            return Ok(None);
         }
         let relative = relative.unwrap_or(&[]);
         let mut reads = Vec::new();
+        looks.spend(open.len())?;
         for index in open.iter().copied() {
             let premise = &premises[index];
             let awaits = awaits_relative_bound(premise, bound, relative);
@@ -804,7 +845,8 @@ impl Waits {
                             needs,
                             open,
                             bound,
-                        ));
+                            looks,
+                        )?);
                     }
                 }
             }
@@ -812,7 +854,7 @@ impl Waits {
             if let Some(entity) = entity
                 && !bound.contains(&entity)
             {
-                let entities = supplying(&entity, index, &values, needs, open, bound);
+                let entities = supplying(&entity, index, &values, needs, open, bound, looks)?;
                 let shared = |name: &str| {
                     let mut others = suppliers.iter().flat_map(|at: &usize| needs[*at].joins());
                     name != entity && (bound.contains(name) || others.any(|other| other == name))
@@ -829,13 +871,17 @@ impl Waits {
                 }
             }
             if !suppliers.is_empty() {
+                looks.spend(open.len())?;
                 let rivalled = rivalled(index, &values, &suppliers, premises, needs, open, bound);
                 let most = match listed {
                     true => RANGE_SCAN_COST - 1,
                     false => RANGE_SCAN_COST,
                 };
                 let narrowing = match rivalled {
-                    true => narrowing(index, &values, &suppliers, premises, needs, open, bound),
+                    true => {
+                        let found = &suppliers;
+                        narrowing(&values, found, premises, needs, open, bound, looks)?
+                    }
                     false => Vec::new(),
                 };
                 reads.push(Waiting {
@@ -847,12 +893,12 @@ impl Waits {
             }
         }
         if reads.is_empty() {
-            return None;
+            return Ok(None);
         }
         let feasible = open.iter().copied();
         let feasible = feasible.filter(|index| needs[*index].feasible(bound).is_ok());
         let feasible = feasible.collect();
-        Some(Waits { reads, feasible })
+        Ok(Some(Waits { reads, feasible }))
     }
 
     /// Whether the premise at `index` waits for the one at `other`.
@@ -907,7 +953,8 @@ fn supplying(
     needs: &[Needs],
     open: &[usize],
     bound: &Environment,
-) -> Vec<usize> {
+    looks: &mut Looks,
+) -> Result<Vec<usize>, Exhausted> {
     let mut known = bound.clone();
     let mut binders: Vec<(usize, Environment)> = Vec::new();
     let mut open: Vec<usize> = (open.iter().copied())
@@ -917,6 +964,7 @@ fn supplying(
         })
         .collect();
     loop {
+        looks.spend(open.len())?;
         // What can be read now, asked of the same variables each, and `name`
         // left unknown: so whatever can bind it is found, whichever is
         // written first and however many steps lead to it.
@@ -938,6 +986,7 @@ fn supplying(
     let mut supplying = Vec::new();
     let mut wanted = vec![name.to_string()];
     while let Some(name) = wanted.pop() {
+        looks.spend(binders.len())?;
         for (index, binds) in binders.iter().filter(|(_, binds)| binds.contains(&name)) {
             if !supplying.contains(index) {
                 supplying.push(*index);
@@ -946,7 +995,7 @@ fn supplying(
             }
         }
     }
-    supplying
+    Ok(supplying)
 }
 
 /// Whether `premise` reads facts of an entity, or for a value, that is written
@@ -963,28 +1012,29 @@ fn is_narrowed(premise: &Premise, bound: &Environment) -> bool {
 
 /// The reads that narrow what `suppliers` read, as each is itself of something
 /// known and shares a variable with one of them, or with a read between the
-/// two. None that reads one of `values`, those the premise at `reader` reads,
-/// and none beside a supplier that is of something known already.
+/// two. None that reads one of `values`, those the reader that waits reads,
+/// and none beside a supplier that is of something known already. The reader
+/// reads `values` itself, so it is none of them either.
 fn narrowing(
-    reader: usize,
     values: &[String],
     suppliers: &[usize],
     premises: &[Premise],
     needs: &[Needs],
     open: &[usize],
     bound: &Environment,
-) -> Vec<usize> {
+    looks: &mut Looks,
+) -> Result<Vec<usize>, Exhausted> {
     if (suppliers.iter()).any(|at| is_narrowed(&premises[*at], bound)) {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     let mut reached = suppliers.to_vec();
     let mut narrowing = Vec::new();
     let mut next = 0;
     while let Some(from) = reached.get(next).copied() {
         next += 1;
+        looks.spend(open.len())?;
         for index in open.iter().copied() {
-            if index == reader
-                || reached.contains(&index)
+            if reached.contains(&index)
                 || narrowing.contains(&index)
                 || members(&premises[index]).is_none()
                 || needs[index]
@@ -1002,7 +1052,7 @@ fn narrowing(
             }
         }
     }
-    narrowing
+    Ok(narrowing)
 }
 
 /// Whether a read of facts that is none of `suppliers` can come to bind one of
@@ -1204,6 +1254,17 @@ fn awaits_relative_bound(
         }
         _ => false,
     }
+}
+
+/// The variables that hold the key of a collection `premise` reads: those a
+/// comparison bounds the read by.
+fn range_keys(premise: &Premise) -> impl Iterator<Item = &str> {
+    let (concept, attribute) = match premise {
+        Premise::Assert(Proposition::Concept(query)) => (Some(query.range_keys()), None),
+        Premise::Assert(Proposition::Attribute(query)) => (None, query.entry_variable()),
+        _ => (None, None),
+    };
+    concept.into_iter().flatten().chain(attribute)
 }
 
 /// Whether `range` bounds the key of a collection `premise` reads.
@@ -2289,8 +2350,38 @@ mod plan_ordering {
         let open: Vec<usize> = (0..premises.len()).collect();
         let at = premises.iter().position(|one| ptr::eq(one, log));
         let at = at.expect("the read is one of the premises");
-        Waits::of(premises, &needs, &open, bound, None, Some(relative))
-            .map_or(1_200, |waits| waits.cost(at, 1_200))
+        let mut looks = Looks(usize::MAX);
+        let waits = Waits::of(
+            premises,
+            &needs,
+            &open,
+            bound,
+            None,
+            Some(relative),
+            &mut looks,
+        );
+        let waits = waits.ok().flatten();
+        waits.map_or(1_200, |waits| waits.cost(at, 1_200))
+    }
+
+    /// What waits for a range is told by looking at the premises again and
+    /// again. Where that would take more looks than are left, none is told,
+    /// and the plan goes on without.
+    #[dialog_common::test]
+    fn it_tells_no_wait_past_the_looks_it_has() {
+        let premises = relative_window_premises(true);
+        let relative = relative_ranges(&premises).expect("the rule compares two variables");
+        let needs: Vec<_> = premises.iter().map(Needs::of).collect();
+        let open: Vec<usize> = (0..premises.len()).collect();
+        let nothing = Environment::new();
+        let waits = |mut looks: Looks| {
+            let relative = Some(&*relative);
+            Waits::of(
+                &premises, &needs, &open, &nothing, None, relative, &mut looks,
+            )
+        };
+        assert!(matches!(waits(Looks(usize::MAX)), Ok(Some(_))));
+        assert!(matches!(waits(Looks(premises.len())), Err(Exhausted)));
     }
 
     /// A read of a collection whose key range waits on a bound another

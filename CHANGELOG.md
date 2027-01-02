@@ -208,6 +208,84 @@ Only a program that uses the Rust API meets these:
 - A premise read as a whole number or a decimal, `uint` with `decimal`, gives a
   stored 1.5 as 1 ([#1844](https://github.com/dialog-db/dialog-db/issues/1844)).
 
+### A view shows a `max` or a `min` of what several conditions find
+
+[#2877](https://github.com/dialog-db/dialog-db/pull/2877), for [#2876](https://github.com/dialog-db/dialog-db/issues/2876) and [#2874](https://github.com/dialog-db/dialog-db/issues/2874).
+
+```clj
+(view/html (?team :team/page [:p "Oldest: " ?top])
+  (?p :person/team ?team)
+  (?p :person/age ?age)
+  (?top = (max ?age)))
+```
+
+This was accepted, and the page stayed empty. What a condition gathers is
+answered by a rule of its own, and the branch takes that rule only under the
+name made from it. It made such a name for `count`, `distinct` and a list, and
+none for `max` and `min`. A program that draws a view from the stored rule gave
+the gather another name again.
+
+What this changes for you:
+
+- A view that shows a `max` or a `min` over several conditions is drawn.
+- A view that asks something of what it gathers, `(?n = (count ?p)) (?n > 0)`,
+  is drawn by a program that did not write it. It was empty there, with a
+  warning.
+- A select can compare what `max` or `min` gives, `(?top > 1)`, or read by it,
+  `(?who :person/age ?top)`. It was refused with an inner message.
+- No stored form changes: a view stored before is drawn as it is.
+
+Why: what the check accepts has to run.
+
+### A large rule is prepared in time that grows with its size
+
+[#2862](https://github.com/dialog-db/dialog-db/pull/2862)
+
+Lowering a rule and planning it took time that grew with the square of its
+premises. A select plans each rule it uses, so one rule of 307 KB, which a
+peer may have written, cost every select that used it 3.7 seconds. It costs
+0.11 now, in a release build.
+
+What this changes for you:
+
+- A rule with hundreds of premises, comparisons or computed values no longer
+  holds up what reads through it.
+- Stored rules, their names, and plans stay as they are, with one exception:
+  a rule with so many comparisons and windows over lists that telling which
+  narrows which takes more than four million looks may have its steps in
+  another order. It answers the same, and still reads no list whole that it can
+  read a range of.
+- There is no bound on the size of a rule.
+
+Why: each step of a plan looked at every premise again, where it had changed
+what a few of them wait for.
+
+### A page composed of views is checked without doing its work several times
+
+[#2864](https://github.com/dialog-db/dialog-db/pull/2864).
+
+Before a page is drawn, the check compiles every view it places, each after
+those inside it. A view composed of many did the same work several times: the
+queries of each level were compiled into rules nobody asked, every inner view was
+laid out as if it were drawn alone, rules that were equal were written out to be
+compared, and the engine and the notation each compiled a stored rule for
+themselves. Each of these is done once now, or not at all.
+
+What this changes for you:
+
+- A page composed of views shows sooner after a start. With Tonk's pages composed
+  so, the list of 13 spaces shows after 1,848 ms for 2,130, and the settings
+  after 1,871 for 2,188. Made of nested displays instead, the list shows after
+  1,611 and the settings are whole no sooner. For pages of nested
+  displays no gain was measured.
+- `Branch::rule_of(entity, body)` is new: the rule that a stored definition is,
+  compiled once for its caller and for the reads of the branch.
+- Nothing else: the same answers and refusals, no more waves of fetches, and no
+  stored form changes.
+
+Why: a page composed of views should not cost more than the same page made of
+nested displays, or nobody can compose one.
+
 ### A page that is opened again reads none of its stored rules anew
 
 [#2858](https://github.com/dialog-db/dialog-db/pull/2858), for [#2856](https://github.com/dialog-db/dialog-db/issues/2856).
@@ -1149,6 +1227,54 @@ What this changes for you:
 Why: a variable after `...` was one collection in one place and each of several
 values in another, and a record with one entry was a list after `...` and a
 record elsewhere. The word says which it is.
+
+### Breaking: a backtick before a record says nothing of its other keys
+
+[#2871](https://github.com/dialog-db/dialog-db/pull/2871)
+
+A record a condition reads by takes every stored record that holds what it says,
+and `...` alone says anything of the other keys. With a backtick before it, it
+was all of the stored record. It is now read as it is without one:
+
+```clj
+(assert (item:1 :item/info {:name "Eggs" :shelf 2}))
+(select (?item :item/info {:name "Eggs"}))    ; item:1
+(select (?item :item/info `{:name "Eggs"}))   ; item:1, and found nothing before
+```
+
+What this changes for you:
+
+- A condition with `` `{…} `` or `` `[… {…}] `` may find more than it did, in a
+  select, a rule, a view and under `unless`, and so may one with a record in the
+  result of a formula, `` (?all collection-member `{:a ?a}) ``. It is the same rule
+  as the one written without the backtick.
+- For a record with no other key, write `'{:name "Eggs"}`, or, where it has
+  variables, `(?item :item/info ?all) (?all = {:name ?name})`. A side of `=` is a
+  whole record with a backtick and without, as before.
+- `` `{…} `` is taken where a concept's type is a record. It was refused.
+- What the plain record cannot say there, the one with a backtick cannot either,
+  and is refused as it is: a record under `unless` in a rule, which a rule of its
+  own has to read, and a record alone in a set, `` #{`{:a 1}} ``. Write
+  `'{:a 1}` in both for that one record.
+- Not changed: a record inside parentheses, `` `(shop/buy {:item ?item}) ``, is a
+  part of the form and is matched whole, in a condition and in the pattern of a
+  rule about syntax. Nor is what a head or a write says, or a rule written as it is
+  stored, where `` :is `{…} `` in `(:memory claim-one {…})` is all of the record.
+
+Why: a backtick says that what follows is data. That it also closed a record was
+meant by nobody, and no other mark than `...` should say which keys may be there.
+
+#### Compatibility and migration
+
+- Nothing is rewritten, and no stored rule answers otherwise: a stored rule says of
+  each record whether it takes more. One that was written with a backtick goes on
+  reading the whole record. No text of a rule says that now, so `(select (?def
+  :syntax ?form))` shows it as it is stored, with a note that it can't be saved as
+  shown, as it did before.
+- Submitting such a text again writes another rule beside the stored one. Take the
+  old one out with `(uninstall …)`.
+- A stored rule about syntax whose template writes `` `{…} `` in a condition is read
+  anew at each use, so what it writes from now on is read as above.
 
 ### Breaking: a branch that has a remote is not migrated without it
 
