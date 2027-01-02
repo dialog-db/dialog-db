@@ -6224,6 +6224,10 @@ fn claimed(
         // One read as a listing is one of its cases, and one read as a record
         // is one, whatever the claim it is read by holds.
         if let Some((said, inner)) = super::stating(value) {
+            let said = match listing(value) {
+                Some((cases, _)) => Type::Enum(super::claim::Cases::read(&cases, kind)),
+                None => said,
+            };
             return bind(inner, &said, optional, known);
         }
         if let Some((_, inner)) = written_type(value) {

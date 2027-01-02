@@ -123,6 +123,17 @@ impl Cases {
         }
     }
 
+    /// The cases `written` where a value of `held` is read, `(#[:done :open]
+    /// ?state)`: as they are written, and of no rank where the choice `held`
+    /// ranks them in another order.
+    pub(crate) fn read<S: AsRef<str>>(written: &[S], held: &Type) -> Cases {
+        let written = Cases::ranked(written.iter().map(|case| case.as_ref().to_string()));
+        match held {
+            Type::Enum(held) if held.ranked => written.shared(held),
+            _ => written,
+        }
+    }
+
     /// Whether the cases stand in the order of their rank.
     pub fn is_ranked(&self) -> bool {
         self.ranked

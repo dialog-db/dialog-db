@@ -123,6 +123,29 @@ async fn it_ranks_a_choice_in_a_select_by_the_order_written() -> Result<()> {
             "(select [?n] (?t :t/name ?n) (?t :t/level ?s) (?t :t/goal ?g) (?s < ?g))",
             "[\"b\"]",
         ),
+        // So where one fact reads several relations.
+        (
+            "(select [?n] (?t :t/name ?n :t/level ?s) (?s > :mid))",
+            "[\"a\"]",
+        ),
+        // Cases written where the value is read, whose concept lists them or
+        // none.
+        (
+            "(select [?n] (?t :t/name ?n) (?t :t/level (#[:mid :high] ?s)) (?s > :mid))",
+            "[\"a\"]",
+        ),
+        (
+            "(select {:m (max ?s)} (?t :t/level (#[:low :mid] ?s)))",
+            "{:m :mid}",
+        ),
+        (
+            "(select [?n] (?t :t/name ?n) (?t :t/any (#[:low :high] ?s)) (?s > :low))",
+            "[\"a\"]",
+        ),
+        (
+            "(select [?n] (?t :t/name ?n) (?t :t/any (#[:high :low] ?s)) (?s > :high))",
+            "[\"c\"]",
+        ),
         // A choice of some of the cases ranks as the whole one does.
         (
             "(select [?n] (?t :t/name ?n) (?t :t/level ?s) (?t :t/few ?g) (?s >= ?g))",
@@ -167,7 +190,7 @@ async fn it_ranks_a_choice_in_a_select_by_the_order_written() -> Result<()> {
 }
 
 /// The rules that rank, each with what it answers.
-const RULES: [(&str, &str, &str); 9] = [
+const RULES: [(&str, &str, &str); 11] = [
     (
         "(rule (deduce (?t :o/name ?n)) (?t :t/name ?n) (?t :t/level ?s) (?s > :mid))",
         "(select [?n] (?t :o/name ?n))",
@@ -182,6 +205,16 @@ const RULES: [(&str, &str, &str); 9] = [
         "(rule (deduce (?g :o/any (max ?s))) (?t :t/of ?g) (?t :t/few ?s))",
         "(select (?g :o/any ?s))",
         "(g:1 :o/any :high)",
+    ),
+    (
+        "(rule (deduce (?t :o/name ?n)) (?t :t/name ?n :t/level ?s) (?s > :mid))",
+        "(select [?n] (?t :o/name ?n))",
+        "[\"a\"]",
+    ),
+    (
+        "(rule (deduce (?t :o/name ?n)) (?t :t/name ?n) (?t :t/any (#[:low :high] ?s)) (?s > :low))",
+        "(select [?n] (?t :o/name ?n))",
+        "[\"a\"]",
     ),
     (
         "(rule (deduce (?g :o/any ?m)) (?t :t/of ?g) (?t :t/level ?s) (?m = (min ?s)))",
@@ -301,6 +334,26 @@ async fn it_refuses_what_has_no_place_in_the_order() -> Result<()> {
             "{refused:?}"
         );
     }
+    // Cases written where the value is read, in another order than its
+    // concept's or than beside another read: what ranks nothing takes them.
+    let apart = "(?t :t/level (#[:high :mid] ?s))";
+    for ranks in [
+        format!("(select [?t] {apart} (?s > :mid))"),
+        format!("(select [?t] (?t :t/name _ :t/level (#[:high :mid] ?s)) (?s > :mid))"),
+        format!("(select {{:m (max ?s)}} {apart})"),
+        format!("(select [... {{?s ?t}}] {apart})"),
+        format!("(rule (deduce (?t :o/any ?s)) {apart} (?s > :mid))"),
+        "(select [?t] (?t :t/any (#[:high :mid] ?s)) (?t :t/any (#[:mid :high] ?s)) (?s > :mid))"
+            .into(),
+    ] {
+        let refused = refusal(&mut notebook, &ranks).await;
+        assert!(
+            matches!(&refused, Error::RankedApart(..)),
+            "{ranks}: {refused:?}"
+        );
+    }
+    let read = rows(&mut notebook, &format!("(select [?t] {apart})")).await?;
+    assert_eq!(read, ["[t:a]", "[t:b]"]);
     // The place of a case gives no variable a value: one that nothing else
     // binds is refused, as a number is.
     for (unbound, why) in [

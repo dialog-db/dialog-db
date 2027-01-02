@@ -71,13 +71,14 @@ use crate::claimed;
 use crate::compile::Step;
 use crate::pattern::rest_of;
 use crate::pattern::{bounded, replaced};
-use crate::phase::claim::{Claim, Type, bare, untyped};
+use crate::phase::claim::{Cases, Claim, Type, bare, untyped};
 use crate::phase::expand::FORM_WORK;
 use crate::phase::primitive::{Definition, Fact, Premise, Selector as Pick, The};
 use crate::phase::ranked::placed;
 use crate::phase::resolve::firing;
 use crate::phase::{
-    self, Core, Kind, apply, is_data, keyword, member, option, wrapped, written_type,
+    self, Core, Kind, apply, is_data, keyword, listing, member, option, stated, wrapped,
+    written_type,
 };
 use crate::primitive::{QUASIQUOTE, QUOTE, TYPED};
 use crate::supplied::ungathered::ungathered;
@@ -1287,6 +1288,10 @@ fn ranked(shown: &Definition) -> Option<Definition> {
             }
         }
     }
+    // A choice written where the value is read is stored with its cases in the
+    // order of their names, and the places say in which they were written.
+    let orders: BTreeMap<String, Vec<String>> = places.values().cloned().collect();
+    each_term(&mut plain, &mut |term| *term = in_order(term, &orders));
     let of = |(place, (of, _)): (&String, &(String, Vec<String>))| {
         (place.clone(), Syntax::Variable(of.clone()))
     };
@@ -1295,6 +1300,25 @@ fn ranked(shown: &Definition) -> Option<Definition> {
         *term = by_itself(&replaced(term, &of));
     });
     Some(plain)
+}
+
+/// `term` with each choice in it, `(#[:done :open] ?s)`, in the order of
+/// `orders` its variable is ranked by.
+fn in_order(term: &Syntax, orders: &BTreeMap<String, Vec<String>>) -> Syntax {
+    if let Some((cases, of @ Syntax::Variable(name))) = listing(term)
+        && let Some(order) = orders.get(name)
+        && cases
+            .iter()
+            .all(|case| order.iter().any(|known| known == case))
+    {
+        let cases = order.iter().filter(|case| cases.contains(&case.as_str()));
+        let kind = Type::Enum(Cases::ranked(cases.cloned()));
+        return stated(&kind, of.clone());
+    }
+    match is_data(term) {
+        true => term.clone(),
+        false => super::asked::within(term, &|part| in_order(part, orders)),
+    }
 }
 
 /// `term` with each `(max ?s :by ?s)` in it as `(max ?s)`, which says the same.

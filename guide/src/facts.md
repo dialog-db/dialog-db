@@ -199,6 +199,8 @@ The cases of a choice are written from the least to the greatest. With
 
 `(?state > :open)` holds of `:doing` and `:done`, `(max ?state)` is `:done` wherever there is one and `(min ?state)` is `:open`, and the list `[... {?state ?title}]` has what is open first. `<`, `<=` and `>=` go by the same order. A case the choice does not list, `(?state > :dnoe)`, is refused. So is a comparison of two choices that list the cases they share in two orders; one that lists some cases of the other, in the same order, compares with it.
 
+Cases can also be written where a value is read, `(?todo :todo/state (#[:open :done] ?state))`. Where the concept lists no cases, as one typed `any` does, they rank as they are written there. Where it does, its order is the one that ranks. Written in another order, `#[:done :open]`, they still say which cases to read, and `(?state > :open)` beside them is refused, since there would be two orders to go by.
+
 The concept keeps the order, so a text that only uses `:todo/state` goes by it too. Write the concept with its cases in another order and that order takes the place of the one before, with a warning. It is the same concept, and its facts stay as they are.
 
 A rule keeps the order it was written with. When you add a case to the concept, or move one, apply each rule that ranks by it again. Until then it goes by the cases it knew.

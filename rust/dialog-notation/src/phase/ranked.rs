@@ -28,7 +28,7 @@ use super::optional::{self, missing};
 use super::view::{Bound, types_written};
 use super::{
     Refusal, apply, apply_parts, concluded, fact_parts, formula_parts, is_data, is_fact, keyword,
-    member, wrapped,
+    listing, member, wrapped,
 };
 use crate::Error;
 use crate::pattern::rest_of;
@@ -119,6 +119,8 @@ pub(crate) fn ranked(
     let mut ranking = Ranking {
         selects: tree.applies() == Some("select"),
         premises,
+        facts: apart(premises),
+        body: apart(premises.get(1..).unwrap_or_default()),
         relations,
         types: None,
         ranks: Vec::new(),
@@ -192,6 +194,10 @@ fn number(at: usize) -> Syntax {
 struct Ranking<'a> {
     selects: bool,
     premises: &'a [Syntax],
+    /// The premises, each relation of a fact that says several by itself.
+    facts: Vec<Syntax>,
+    /// Those after the first, which is a select's head.
+    body: Vec<Syntax>,
     relations: &'a Relations,
     types: Option<BTreeMap<String, Bound>>,
     ranks: Vec<Rank>,
@@ -255,9 +261,9 @@ impl<'a> Ranking<'a> {
         {
             operand.items.push(apply_parts(named, "=", subject.clone()));
         }
-        let types = types_written(&operand.items, self.relations);
-        self.types = Some(types);
-        self.given = Some(given(&operand.items));
+        self.facts = apart(&operand.items);
+        self.types = Some(types_written(&self.facts, self.relations));
+        self.given = Some(given(&self.facts));
         Ok(Some(Syntax::Application(operator.clone(), operand)))
     }
 
@@ -265,8 +271,8 @@ impl<'a> Ranking<'a> {
     /// place of a case would give one that none gives each case in turn, so
     /// such a name is not ranked, and is refused as it is where it is a number.
     fn is_given(&mut self, name: &str) -> bool {
-        let premises = self.premises;
-        let given = self.given.get_or_insert_with(|| given(premises));
+        let facts = &self.facts;
+        let given = self.given.get_or_insert_with(|| given(facts));
         given.contains(name)
     }
 
@@ -281,40 +287,63 @@ impl<'a> Ranking<'a> {
         if !self.is_given(name) {
             return None;
         }
-        let (premises, relations) = (self.premises, self.relations);
+        let (facts, relations) = (&self.facts, self.relations);
         let all = self
             .types
-            .get_or_insert_with(|| types_written(premises, relations));
-        let own = match (absent, premises) {
-            (Some(absent), _) => {
-                let within = [premises, &absent.items].concat();
+            .get_or_insert_with(|| types_written(facts, relations));
+        let own = match absent {
+            Some(absent) => {
+                let within = [facts.as_slice(), &apart(&absent.items)].concat();
                 Some(types_written(&within, relations))
             }
             // A select's head reads too, and where another premise says what it
             // ranks, only that says what it is.
-            (None, [_, body @ ..]) if self.selects => {
-                Some(types_written(body, relations)).filter(|types| types.contains_key(name))
+            None if self.selects => {
+                let types = types_written(&self.body, relations);
+                Some(types).filter(|types| types.contains_key(name))
             }
-            _ => None,
+            None => None,
         };
         let read = own.as_ref().unwrap_or(all).get(name).and_then(choice_of);
         // The greatest of some cases is one of them.
-        let of = premises.iter().filter_map(names_a_gather);
+        let of = facts.iter().filter_map(names_a_gather);
         let of = of
             .filter(|gather| gather.name == name && HEAD_FOLDS.contains(&gather.word))
-            .find(|gather| gather.of != name);
-        if let (None, Some(gather)) = (&read, of) {
-            return self.choice(&gather.of, absent, None);
+            .find(|gather| gather.of != name)
+            .map(|gather| gather.of.to_string());
+        if let (None, Some(of)) = (&read, of) {
+            return self.choice(&of, absent, None);
         }
+        let facts = &self.facts;
         // What a fact concludes is a case its concept lists, whatever it is
         // read as.
         read.or_else(|| {
-            let tied = premises.iter().filter(|it| equated(it).is_some());
+            let tied = facts.iter().filter(|it| equated(it).is_some());
             let said: Vec<Syntax> = iter::once(concluded(fact?)).chain(tied.cloned()).collect();
             types_written(&said, relations)
                 .get(name)
                 .and_then(choice_of)
         })
+    }
+
+    /// Why `tree` can't rank `name`, one of `cases`: they are written where it is
+    /// read in another order than its concept's or than beside another read of
+    /// it, or there is no order.
+    fn no_order(&self, tree: &Syntax, name: &str, cases: &Cases) -> Error {
+        let mut written = Vec::new();
+        let bare: Vec<Syntax> = (self.facts.iter())
+            .map(|fact| unlisted(fact, name, &mut written))
+            .collect();
+        let types = types_written(&bare, self.relations);
+        let held = types.get(name).and_then(choice_of);
+        let orders: Vec<&Cases> = written.iter().chain(&held).collect();
+        for (at, one) in orders.iter().enumerate() {
+            if let Some(other) = orders[at + 1..].iter().find(|other| !one.agrees(other)) {
+                let form = |cases: &Cases| Type::Enum(cases.clone()).form().to_string();
+                return Error::RankedApart(tree.to_string(), form(one), form(other));
+            }
+        }
+        unranked(tree, name, cases)
     }
 
     /// Whether `name` may hold a case though no choice says so.
@@ -337,11 +366,11 @@ impl<'a> Ranking<'a> {
             return false;
         };
         // A select's head asks nothing of a variable its premises read.
-        let premises: Vec<&Syntax> = match self.premises {
-            [_, body @ ..] if self.selects && !body.is_empty() => body.iter().collect(),
-            premises => premises.iter().collect(),
+        let premises = match self.selects && !self.body.is_empty() {
+            true => &self.body,
+            false => &self.facts,
         };
-        missing(&premises).contains(name)
+        missing(&premises.iter().collect::<Vec<_>>()).contains(name)
     }
 
     /// Refuses `tree`, which takes or orders by `name`, where that may have no
@@ -403,7 +432,7 @@ impl<'a> Ranking<'a> {
                 return Ok(tree.clone());
             };
             if !cases.is_ranked() {
-                return Err((at.clone(), unranked(tree, name, &cases)));
+                return Err((at.clone(), self.no_order(tree, name, &cases)));
             }
             self.is_there(tree, name)
                 .map_err(|error| (at.clone(), error))?;
@@ -414,7 +443,7 @@ impl<'a> Ranking<'a> {
         if let Some((name, row)) = keyed(tree) {
             let key = match self.choice(name, None, None) {
                 Some(cases) if !cases.is_ranked() => {
-                    return Err((at.clone(), unranked(tree, name, &cases)));
+                    return Err((at.clone(), self.no_order(tree, name, &cases)));
                 }
                 Some(cases) => {
                     self.is_there(tree, name)
@@ -494,7 +523,7 @@ impl<'a> Ranking<'a> {
             return Ok(None);
         };
         if !cases.is_ranked() {
-            return Err((at.clone(), unranked(&fields[field].1, name, &cases)));
+            return Err((at.clone(), self.no_order(&fields[field].1, name, &cases)));
         }
         let mut whole = fields.clone();
         whole[field].1 = Syntax::Variable(name.to_string());
@@ -554,7 +583,7 @@ impl<'a> Ranking<'a> {
             return Ok(tree.clone());
         }
         if !cases.is_ranked() {
-            return Err(unranked(tree, named.unwrap_or_default(), &cases));
+            return Err(self.no_order(tree, named.unwrap_or_default(), &cases));
         }
         // One that may have no value has no place either, which would end the
         // row: what is not there is none of the cases refused.
@@ -589,6 +618,39 @@ impl<'a> Ranking<'a> {
         let (one, other) = (place(one)?, place(other)?);
         Ok(apply_parts(one, word, other))
     }
+}
+
+/// `tree` with each choice written on `name`, `(#[:open :done] ?state)`, left
+/// out, and into `found` those choices.
+fn unlisted(tree: &Syntax, name: &str, found: &mut Vec<Cases>) -> Syntax {
+    if let Some((cases, of @ Syntax::Variable(held))) = listing(tree)
+        && held == name
+    {
+        found.push(Cases::ranked(cases.into_iter().map(str::to_string)));
+        return of.clone();
+    }
+    let mut made = tree.clone();
+    match &mut made {
+        Syntax::Application(_, operand) => {
+            for part in operand.items.iter_mut().chain(operand.terms.values_mut()) {
+                *part = unlisted(part, name, found);
+            }
+        }
+        Syntax::Map(entries) => {
+            for (_, part) in entries {
+                *part = unlisted(part, name, found);
+            }
+        }
+        _ => {}
+    }
+    made
+}
+
+/// `premises` with each relation of a fact that says several, `(?t :t/name ?n
+/// :t/level ?s)`, as a fact of its own.
+fn apart(premises: &[Syntax]) -> Vec<Syntax> {
+    let each = premises.iter().flat_map(super::resolve::members_of);
+    each.map(|member| member.form).collect()
 }
 
 /// The variables `premises` give a value: those a fact, a formula or an equality

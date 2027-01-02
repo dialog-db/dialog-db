@@ -234,6 +234,10 @@ What this changes for you:
 - A comparison with a case that the choice does not list is refused
   (`Error::NoCase`), and so is one of two choices that rank a case they share
   differently (`Error::RankedApart`).
+- Cases written where a value is read, `(?todo :todo/state (#[:open :done]
+  ?state))`, rank as they are written where the concept lists none. What ranks
+  by them is refused where they stand in another order than the concept's
+  (`Error::RankedApart`).
 - A rule keeps the order it was written with. After you add a case to a concept
   or move one, apply each rule that ranks by it again.
 - A text that writes a concept with its cases in another order than the space
