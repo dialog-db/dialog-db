@@ -1085,7 +1085,7 @@ Why: the value says nothing of the row, so what has it is the same for each.
 
 ### A macro used with a key it does not take says which key, and how to take it
 
-[#NNNN](https://github.com/dialog-db/dialog-db/pull/NNNN)
+[#2888](https://github.com/dialog-db/dialog-db/pull/2888)
 
 A pattern of a call is exact: `` `(app/buy {:item ?i}) `` is met by a call with
 the key `:item` and no other. `{:item ?i ...}` takes any other key too, `... _`
