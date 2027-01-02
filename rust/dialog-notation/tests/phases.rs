@@ -1004,7 +1004,7 @@ fn it_spells_every_kind_of_engine_premise_both_ways() -> Result<()> {
             "optional attribute",
         ),
         ("(?done boolean-not ?flipped)", "formula"),
-        ("({:of ?n :with 1} math-sum ?total)", "formula"),
+        ("([?n 1] math-sum ?total)", "formula"),
         ("(?a = ?b)", "=="),
         ("(?n < 10)", "<"),
         ("(?n <= 10)", "<="),
@@ -1012,7 +1012,7 @@ fn it_spells_every_kind_of_engine_premise_both_ways() -> Result<()> {
         ("(?n >= 10)", ">="),
         (r#"(?name starts-with "Oat")"#, "starts-with"),
         ("(text ?name)", "type"),
-        ("({:source ?a :fallback ?b} coalesce ?c)", "coalesce"),
+        ("({:value ?a :default ?b} coalesce ?c)", "coalesce"),
         ("(?node tree-block {:bytes ?bytes})", "resolver"),
         ("(?key key-part {:kind ?kind})", "formula"),
     ] {
@@ -1757,7 +1757,7 @@ async fn it_refuses_an_unless_that_expands_to_no_form() -> Result<()> {
     let (refused, steps) =
         refusals("(query (deduce (my:row :my/row* {:t ?t :x ?x})) (?t :todo/title ?x) (unless (app/nothing ?x)))").await?;
     assert!(
-        matches!(refused.as_slice(), [Error::Unknown(form)] if form == "(frobnicate ?x)"),
+        matches!(refused.as_slice(), [Error::Refused(why)] if why.starts_with("(frobnicate ?x) is no fact")),
         "{refused:?}"
     );
     assert_eq!(steps, 0);

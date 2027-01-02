@@ -6,6 +6,10 @@
 
 #![allow(deprecated)]
 
+#[path = "support/elects.rs"]
+mod elects;
+use elects::elects;
+
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
@@ -165,6 +169,7 @@ async fn both(replica: &mut Replica, at: usize, premises: &str) -> Result<Vec<St
         "(concept {name} :the app.o/both{at} :as {{:beside any :picked any}})
          (rule (deduce (?c {name} {{:beside ?k :picked ?v}})) {premises})"
     );
+    let concept = elects(CLAIMS, &concept);
     replica.write(&concept).await?;
     let select = format!("(?c {name} {{:beside ?k :picked ?v}})");
     held_alone(replica, &select).await

@@ -58,7 +58,16 @@ A rule that writes is held to the same. The values one rule writes are written a
   (assert (?to :grocery/tag* ?tag)))       ; :grocery/tag here is an error
 ```
 
-What the command brings is one value each time, and so is what is read without a star of what it names. Two constants under one plain name, `(assert (?item :grocery/label "new" :grocery/label "sale"))`, are an error too, and in a `deduce` as well. A rule that asserts both `:grocery/tag` and `:grocery/tag*` of one item gets a warning.
+Several entities that meet the conditions give several values as well, star or not. Each item of a shop has a name, so this rule is an error until it says `:shop/stock*`, or writes what another rule picks of them:
+
+```clojure
+(rule (_ :shop/list! {:shop ?shop})
+  (?item :grocery/shop ?shop)
+  (?item :grocery/name ?name)
+  (assert (?shop :shop/stock ?name)))
+```
+
+What the command brings is one value each time, and so is what is read without a star of what it names. What is read of any entity, `(_ :grocery/user ?who :in :session)`, is taken for one. Two constants under one plain name, `(assert (?item :grocery/label "new" :grocery/label "sale"))`, are an error too, and in a `deduce` as well. A rule that asserts both `:grocery/tag` and `:grocery/tag*` of one item gets a warning.
 
 The third concept is of a **command**, which nothing in the concept shows. A command is any relation written into the channel, with a `!` after its name (see [Channels](./channels.md)).
 
@@ -207,7 +216,7 @@ Beside the form, resolving keeps a list of **uses**: for each short name, the co
 
 ## Compiling
 
-Two people can write the same rule with different variable names, or with the premises in another order. They should store one rule. Compiling makes that so. It sorts the premises and renames the variables to `?0`, `?1` and so on, in a way that depends on the rule's structure alone. A variable used only once becomes `_`. A record that a fact is read through takes one that holds more, and the form says so: `{:item ?i}` is `{:item ?i ... _}` there. A number written in a rule is seen through its relation's type, so `1` and `1.0` are the same where the concept says `integer`. The form says the type beside the number, `(integer 1)`, since a rule holds its relations and not the concepts. Under `float` it is the nearest float, and a number its type does not have, `(natural 4.3)`, is refused. A number that `=` ties to a variable is put in the variable's place. A formula, a check and a pick are written by their full names, `dialog/boolean-not` for `boolean-not` and `dialog/=` for `=`. What is left is the rule's **canonical form**.
+Two people can write the same rule with different variable names, or with the premises in another order. They should store one rule. Compiling makes that so. It sorts the premises and renames the variables to `?0`, `?1` and so on, in a way that depends on the rule's structure alone. A variable used only once becomes `_`, except in the place of the layer a plain premise reads in: `:in _` and `:in ?layer` are both written with a variable there. A record that a fact is read through takes one that holds more, and the form says so: `{:item ?i}` is `{:item ?i ... _}` there. A number written in a rule is seen through its relation's type, so `1` and `1.0` are the same where the concept says `integer`. The form says the type beside the number, `(integer 1)`, since a rule holds its relations and not the concepts. Under `float` it is the nearest float, and a number its type does not have, `(natural 4.3)`, is refused. A number that `=` ties to a variable is put in the variable's place. A formula, a check and a pick are written by their full names, `dialog/boolean-not` for `boolean-not` and `dialog/=` for `=`. What is left is the rule's **canonical form**.
 
 **Out:**
 
@@ -264,7 +273,7 @@ A rule can gather what it finds into one value. `(count ?item)` in a head is how
 
 The gathering is done for each `?shop`, as the head has no other variable. What leads only to the thing counted may be missing, and everything else has to hold. So a shop with nothing left has a `count` of `0`, a `distinct` of `#{}` and an empty tuple, and another condition has to say which shops are meant, `(?shop :shop/name _)`. A rule without one is refused, with the condition to add. With two gathered beside each other, what leads only to the one asks nothing of the other. `(max ?x)` and `(min ?x)` find no greatest or least of nothing, and conclude nothing then. A condition that needs the result names it, `(?n = (count ?item))`, and `?n` is then a variable like any other: `(?n > 3)`. `(?last = (max ?at))` works the same way. The time orders the names and is not in the tuple. Two names added at one time are both there, and a name added at two times is there twice. The rule is kept as one, whatever it gathers: you list it, change it and uninstall it by its one name.
 
-`...` puts the items of one collection among others: `["Get:" ... (list ?name :by ?at)]`, or `["Get:" ... ?names]` where `?names` holds a tuple. A `?name` that takes several values is not one collection, so `[... ?name]` is refused, and the message shows the set and the list to write.
+`...` puts the items of one collection among others: `["Get:" ... (list ?name :by ?at)]`, or `["Get:" ... ?names]` where `?names` holds a tuple or a set, whose items come in the order the set keeps them. In a set, `#{"Milk" ... (distinct ?name)}` is the set of both. In a condition `...` takes the other items: `(?list = ["Get:" ... ?names])` and `(?shop :grocery/list ["Get:" ... ?names])` give the tuple of them, or the set where another condition reads a set as `?names`. What `...` takes of a set is a set. A `?name` that takes several values is not one collection, so `[... ?name]` is refused, and the message shows the set and the list to write.
 
 A rule that writes gathers only where it reads a command, when the command comes. To keep a fact up with a count, conclude the count by a rule and have the one that writes read it, [under a guard](./commands.md).
 
@@ -390,7 +399,7 @@ type       ::= bytes | entity | boolean | text | symbol
             |  #[ keyword … ]              ; one of these, #[:done :todo]
 
 formula    ::= (input name output)         ; (?done dialog/boolean-not ?flipped)
-            |  ({:of ?a :with ?b} dialog/math-sum ?c)
+            |  ([?a ?b] dialog/math-sum ?c)
 constraint ::= (term name term)            ; dialog/=, dialog/<, dialog/<=,
                                            ; dialog/>, dialog/>=,
                                            ; dialog/starts-with

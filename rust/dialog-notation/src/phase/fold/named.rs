@@ -16,7 +16,7 @@ use std::collections::BTreeSet;
 use super::{Folding, HEAD_FOLDS, Lifted, no_number, placed, renamed, told_as};
 use crate::Error;
 use crate::phase::claim::Relations;
-use crate::phase::{fact_parts, formula_parts, wrapped};
+use crate::phase::{applied_layer, fact_parts, formula_parts, keyword, wrapped};
 use crate::syntax::{Parameters, Syntax};
 use crate::view::shape::ShapeError;
 use crate::view::shape::branches::{Branches, Names, Premises, rooting};
@@ -390,7 +390,7 @@ impl Asked<'_> {
             && let [only] = Vec::from_iter(&hung).as_slice()
             && let read = self.written[**only]
             && matches!(fact_parts(read), Some((Some(Syntax::Constant(_)), ..)))
-            && let Some(read) = self.read(read)
+            && let Some(read) = self.read(read, relations)
         {
             return Ok(vec![read]);
         }
@@ -427,7 +427,7 @@ impl Asked<'_> {
         if let [only] = Vec::from_iter(&hung).as_slice()
             && let read = self.written[**only]
             && matches!(fact_parts(read), Some((Some(Syntax::Variable(held)), ..)) if held == subject)
-            && let Some(read) = self.read(read)
+            && let Some(read) = self.read(read, relations)
         {
             return Ok(vec![read]);
         }
@@ -532,7 +532,7 @@ impl Asked<'_> {
     }
 
     /// The one read that says it, `(?l :list/item* (word ?n))`.
-    fn read(&self, read: &Syntax) -> Option<Syntax> {
+    fn read(&self, read: &Syntax, relations: &Relations) -> Option<Syntax> {
         let one = self.one;
         if !one.elects() {
             return of_one_read(read, one, &said(one.word));
@@ -540,9 +540,65 @@ impl Asked<'_> {
         // A read elects among the values of a relation that holds several.
         let (_, relation, value) = fact_parts(read)?;
         let several = relation.as_label().is_some_and(|name| name.ends_with('*'));
-        (several && matches!(value, Syntax::Variable(_)))
-            .then(|| of_one_read(read, one, one.word))
-            .flatten()
+        if !several || !matches!(value, Syntax::Variable(_)) {
+            return None;
+        }
+        match self.in_any_layer(read) {
+            true => self.across(read, relations),
+            false => of_one_read(read, one, one.word),
+        }
+    }
+
+    /// Whether `read` is `:in _`, or in a layer that nothing else names.
+    fn in_any_layer(&self, read: &Syntax) -> bool {
+        match applied_layer(read) {
+            Some(Syntax::Blank) => true,
+            Some(Syntax::Variable(layer)) => {
+                let mut named = Vec::new();
+                for premise in self.written {
+                    premise.variables(&mut named);
+                }
+                !self.root.contains(layer)
+                    && named.iter().filter(|held| *held == layer).count() == 1
+            }
+            _ => false,
+        }
+    }
+
+    /// `read` of any layer, electing among what all of them hold, which the
+    /// primitive form alone says: `(max ?n)` in a read `:in _` elects in each.
+    fn across(&self, read: &Syntax, relations: &Relations) -> Option<Syntax> {
+        let (Some(of), relation, _) = fact_parts(read)? else {
+            return None;
+        };
+        let claims = relations.claims(relation.as_label()?);
+        let [claim] = claims else {
+            return None;
+        };
+        let (word, kind, name) = (self.one.word, claim.value.form(), &self.one.name);
+        let is = match kind.to_string().as_str() {
+            "any" => Syntax::Variable(name.clone()),
+            _ => Syntax::Application(
+                Box::new(kind),
+                Parameters {
+                    items: vec![Syntax::Variable(name.clone())],
+                    terms: Default::default(),
+                },
+            ),
+        };
+        let fact = Syntax::Map(vec![
+            (keyword("the"), keyword(&claim.the)),
+            (keyword("of"), of.clone()),
+            (keyword("is"), is),
+        ]);
+        let claims = Syntax::Reference(format!("claim-{word}"));
+        Some(Syntax::Application(
+            Box::new(Syntax::Blank),
+            Parameters {
+                items: vec![claims, fact],
+                terms: Default::default(),
+            },
+        ))
     }
 
     /// A premise that gives `name` a value that is no entity, with its type.

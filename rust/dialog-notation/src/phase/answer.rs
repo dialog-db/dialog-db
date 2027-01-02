@@ -223,6 +223,15 @@ fn gathers(tree: &Syntax) -> Option<&Syntax> {
     parts(tree).into_iter().find_map(self::gathers)
 }
 
+/// The variables `head` shows by themselves, and not within what gathers them.
+pub(crate) fn shown(head: &Syntax) -> Vec<String> {
+    let whole = |part: &Syntax| match gathers(part) {
+        Some(gathered) if gathered == part => Some(Syntax::Blank),
+        _ => None,
+    };
+    named(&changed(head, &mut { whole }))
+}
+
 /// Whether `tree`, a head, holds a `_` where a value stands.
 fn blank(tree: &Syntax) -> bool {
     *tree == Syntax::Blank
@@ -335,6 +344,16 @@ fn fill(head: &Syntax, held: &BTreeMap<String, Syntax>) -> Option<Syntax> {
         Syntax::Map(entries) => {
             let mut filled: Vec<(Syntax, Syntax)> = Vec::with_capacity(entries.len());
             for (key, value) in entries {
+                // What a set takes after `...`, each member once.
+                if let Some(run) = crate::pattern::rest_of(value) {
+                    for member in run_of(run, held) {
+                        let entry = (key.clone(), member);
+                        if !filled.contains(&entry) {
+                            filled.push(entry);
+                        }
+                    }
+                    continue;
+                }
                 let Some(entry) = fill_key(key, held).zip(fill(value, held)) else {
                     continue;
                 };
@@ -343,7 +362,18 @@ fn fill(head: &Syntax, held: &BTreeMap<String, Syntax>) -> Option<Syntax> {
                     filled.push(entry);
                 }
             }
-            Some(Syntax::Map(filled))
+            if !crate::select::is_set(head) {
+                return Some(Syntax::Map(filled));
+            }
+            // A set says its members in the order it keeps them.
+            let set = match filled.is_empty() {
+                true => crate::select::empty_set(),
+                false => Syntax::Map(filled),
+            };
+            Some(match set.value() {
+                Ok(value) => crate::compile::written(&value),
+                Err(_) => set,
+            })
         }
         Syntax::Tuple(items) => {
             let mut filled = Vec::with_capacity(items.len());

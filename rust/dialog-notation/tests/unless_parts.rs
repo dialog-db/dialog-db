@@ -160,6 +160,10 @@ async fn it_parts_the_rows_with_and_without_the_read() -> Result<()> {
     Ok(())
 }
 
+/// A read of `:k/p` that elects across every layer, as a rule stored before
+/// `:in _` read any layer has it.
+const ELECTED: &str = "(_ claim-one {:the :up.k/w :of ?x :is ?v})";
+
 /// What stands beside the read of `:k/p` here: a stored relation and one a
 /// rule derives; each holds an older text and a newer
 /// value of another type for `x:*`, the text alone for `y:*`, and another text
@@ -180,7 +184,7 @@ async fn it_parts_them_in_every_form_over_few_rows_and_many() -> Result<()> {
     let mut wrong = Vec::new();
     for count in [2, 20] {
         for newer in ["", " :in :session"] {
-            for read in ["(?x :k/p ?v)", "(?x :k/d ?v)", "(?x :k/p ?v :in _)"] {
+            for read in ["(?x :k/p ?v)", "(?x :k/d ?v)", ELECTED] {
                 let beside = "(_ :c/x* ?x) (_ :c/label* ?v)";
                 for (absent, form) in [
                     (false, read.to_string()),

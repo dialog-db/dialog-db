@@ -80,7 +80,7 @@ async fn it_fills_a_record_or_a_list_for_each_answer() -> Result<()> {
             &[r#"{:a [1 "Rye" {:b item:2}] :s #{"Rye"} :k true}"#],
         ),
         (
-            "(query (deduce (my:row :my/row* {:x ?x})) (item:1 :g/pos ?p) ({:of ?p :with 1} math-sum ?x))",
+            "(query (deduce (my:row :my/row* {:x ?x})) (item:1 :g/pos ?p) ([?p 1] math-sum ?x))",
             &["{:x 3}"],
         ),
         (r#"(query (deduce (my:row :my/row* {:i ?i})) (?i :g/name "Zed"))"#, &[]),
@@ -298,11 +298,6 @@ async fn it_leaves_out_what_may_be_missing() -> Result<()> {
                 "{:item item:4 :n 0 :tags #{}}",
             ],
         ),
-        (
-            "(query (deduce (my:row :my/row* {:tag (option ?t) :n (count ?i)}))
-               (?o :g/name _) (?o :g/tag* (option ?t)) (?i :g/name _) (?i :g/tag* (option ?t)))",
-            &["{:n 2}", r#"{:tag "a" :n 2}"#, r#"{:tag "b" :n 1}"#],
-        ),
     ])
     .await?;
     let mut notebook = held().await?;
@@ -504,10 +499,6 @@ async fn it_keeps_two_lists_of_one_read_apart() -> Result<()> {
 async fn it_refuses_a_head_that_no_answer_fills() -> Result<()> {
     let mut notebook = held().await?;
     for (select, says) in [
-        (
-            "(query (deduce (my:row :my/row* #{?n})) (?i :g/name ?n))",
-            "is a set",
-        ),
         (
             "(query (deduce (my:row :my/row* {:x _})) (?i :g/name _))",
             "`_` is no value",

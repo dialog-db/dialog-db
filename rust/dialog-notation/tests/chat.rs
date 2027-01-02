@@ -1060,7 +1060,7 @@ async fn it_computes_from_what_a_concept_it_reads_binds() -> Result<()> {
              (concept :seat/next :the xyz.seat/next :as {:n any})
              (rule (deduce (?s :seat/next {:n ?more}))
                (?s :seat/entry {:n (integer ?n)})
-               ({:of ?n :with 1} math-sum ?more))
+               ([?n 1] math-sum ?more))
              (assert (seat:1 :seat/number 1))
              (assert (seat:2 :seat/number 41))",
         )

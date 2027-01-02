@@ -1,6 +1,7 @@
 use super::fit::Check;
 use crate::attribute::Cardinality;
 use crate::attribute::query::{AttributeQuery, DynamicAttributeQuery};
+use crate::concept::descriptor::ConceptFieldDescriptor;
 use crate::concept::query::nesting::Descent;
 use crate::concept::query::{ConceptNarrowing, ConceptQuery};
 use crate::constraint::{Constraint, Equality};
@@ -372,15 +373,19 @@ impl Plan {
     }
 
     /// Whether this step can answer one binding with several rows: once for
-    /// each value, entity or key a blank of its meets. Each such step
-    /// multiplies the rows of the others.
-    pub(crate) fn repeats(&self) -> bool {
+    /// each value, entity or key a blank of its meets, or for each layer where
+    /// `unread` names the variable of it. Each such step multiplies the rows
+    /// of the others.
+    pub(crate) fn repeats(&self, unread: &[String]) -> bool {
+        let layered =
+            |layer: Option<&str>| layer.is_some_and(|name| unread.iter().any(|it| it == name));
         // Several entities and several keys can hold one value, however many
         // values each of them holds.
         let blank = |query: &DynamicAttributeQuery| {
             query.of().is_blank()
                 || query.the().is_blank()
                 || (query.cardinality() == Cardinality::Many && query.is().is_blank())
+                || layered(query.layer().name())
         };
         match self {
             Plan::Scan(_, query) => blank(query),
@@ -389,7 +394,18 @@ impl Plan {
             // the concept's fields say of themselves.
             Plan::Concept(_, query) => {
                 let blank = |name: &str| query.terms.get(name).is_none_or(Term::is_blank);
-                blank("this") || query.predicate.with().iter().any(|(name, _)| blank(name))
+                // A layer that a field names is one of the concept's slots,
+                // and one left blank is read in each layer, as by a variable
+                // nothing reads.
+                let layered = |field: &ConceptFieldDescriptor| {
+                    let slot = field.descriptor().layer().and_then(Term::name);
+                    slot.is_some_and(|slot| {
+                        blank(slot) || layered(query.terms.get(slot).and_then(Term::name))
+                    })
+                };
+                blank("this")
+                    || (query.predicate.with().iter())
+                        .any(|(name, field)| blank(name) || layered(field))
             }
             _ => false,
         }
@@ -1478,7 +1494,7 @@ pub(crate) fn unless_tied(premise: Premise, tied: &[Tied]) -> Premise {
 /// `premise`, where it is a formula, with the number each variable of `tied`
 /// ([`tied_numbers`]) is tied to written in its place among what the formula
 /// is computed of: `(?k = 18446744073709551616)` beside
-/// `({:of ?k :by 1} math-quotient ?v)` asks what the number written there
+/// `([?k 1] math-quotient ?v)` asks what the number written there
 /// asks. What the formula makes keeps its variable, which is compared by value.
 pub(crate) fn operands_tied(premise: Premise, tied: &[Tied]) -> Premise {
     match premise {

@@ -1035,7 +1035,7 @@ async fn it_types_a_sent_variable_by_every_kind_of_binding() -> Result<()> {
         ),
         (
             say,
-            "(?p :board/num* ?x-each) (?x = (max ?x-each)) ({:of ?x :with 1} math-sum ?n)",
+            "(?p :board/num* ?x-each) (?x = (max ?x-each)) ([?x 1] math-sum ?n)",
             "text",
             "natural",
         ),
@@ -1114,7 +1114,7 @@ async fn it_accepts_a_send_its_field_holds_whatever_binds_it() -> Result<()> {
         ),
         (
             "(:app/n! {:n ?n})",
-            "(?p :board/num* ?x-each) (?x = (max ?x-each)) ({:of ?x :with 1} math-sum ?n)",
+            "(?p :board/num* ?x-each) (?x = (max ?x-each)) ([?x 1] math-sum ?n)",
             None,
         ),
         ("(:app/i! {:n ?n})", "(?n = 5)", None),

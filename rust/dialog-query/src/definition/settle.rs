@@ -13,6 +13,7 @@ use super::{
     Member, Pick, Premise, Shape, Term, The, Write, WriteError, Written,
 };
 use crate::corpus::{Draft, Value};
+use crate::formula::arguments::{Arguments, arguments};
 use std::collections::BTreeSet;
 use std::mem::swap;
 
@@ -417,7 +418,19 @@ fn settle_premise(premise: &mut Premise) -> Result<(), WriteError> {
             settle(&mut constraint.right);
             direct(constraint)?;
         }
-        Premise::Formula(Formula { input, output, .. }) => {
+        Premise::Formula(Formula {
+            name,
+            input,
+            output,
+        }) => {
+            // The list of a formula holds its two inputs and is no value.
+            if let Some(Arguments::Listed(_)) = arguments(name)
+                && let Shape::Tuple(Items { first, .. }) = input
+            {
+                first.iter_mut().for_each(settle);
+                settle(output);
+                return Ok(());
+            }
             // The record of a formula names its several inputs, which one
             // input that is a map does not.
             for side in [input, output] {

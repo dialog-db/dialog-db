@@ -358,14 +358,11 @@ async fn it_takes_a_written_number_and_arithmetic_beside_a_float() -> Result<()>
     for (last, made) in [
         ("(?v = 0.5)", "?v"),
         ("(?v = 1)", "?v"),
-        ("({:of ?v :with 1} math-sum ?r)", "?r"),
-        ("({:of ?v :with 0.5} math-sum ?r)", "?r"),
-        ("({:of ?v :by 3} math-quotient ?r)", "?r"),
-        ("({:of ?v :with ?v} math-sum ?r)", "?r"),
-        (
-            "({:of ?v :with 1} math-sum ?r) (unless ({:of ?v :with 0.5} math-sum 1))",
-            "?r",
-        ),
+        ("([?v 1] math-sum ?r)", "?r"),
+        ("([?v 0.5] math-sum ?r)", "?r"),
+        ("([?v 3] math-quotient ?r)", "?r"),
+        ("([?v ?v] math-sum ?r)", "?r"),
+        ("([?v 1] math-sum ?r) (unless ([?v 0.5] math-sum 1))", "?r"),
     ] {
         let rule = |body: &str| {
             [

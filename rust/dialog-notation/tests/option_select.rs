@@ -98,7 +98,7 @@ async fn it_reports_a_required_read_beside_an_optional_one() -> Result<()> {
             "(query (deduce (my:row :my/row* {:p ?p :b ?b})) (?p :a/n ?b) (?p :a/b (option ?n)))",
         )
         .await?;
-    assert_eq!(rows, ["{:p z:1 :b 3}"]);
+    assert_eq!(rows, ["{:b 3 :p z:1}"]);
     Ok(())
 }
 
@@ -116,7 +116,7 @@ async fn it_reports_the_first_read_whatever_the_claims_call_their_attributes() -
         ),
         (
             "(query (deduce (my:row :my/row* {:p ?p :n ?n})) (?p :c/n ?n) (?p :c/t (option ?t)))",
-            vec!["{:p y:1 :n 3}"],
+            vec!["{:n 3 :p y:1}"],
         ),
         (
             "(query (deduce (my:row :my/row* {:p ?p :t ?t})) (?p :c/title ?t) (?p :c/n (option ?x)))",
@@ -167,7 +167,7 @@ async fn it_reports_the_first_read_beside_a_filter_unless_or_another_subject() -
         ),
         (
             "(query (deduce (my:row :my/row* {:p ?p :m ?m})) (?p :a/m* ?m) (?p :a/n (option ?n)))",
-            vec![r#"{:p z:1 :m "m1"}"#],
+            vec![r#"{:m "m1" :p z:1}"#],
         ),
     ] {
         let (mut rows, said) = notebook.submit(select).await?;
@@ -190,11 +190,11 @@ async fn it_reports_a_first_read_that_may_be_missing() -> Result<()> {
     for (select, expected) in [
         (
             "(query (deduce (my:row :my/row* {:p ?p :n (option ?n)})) (?p :a/n (option ?n)) (?p :a/t ?t))",
-            vec!["{:p z:1 :n 3}", "{:p z:2}"],
+            vec!["{:n 3 :p z:1}", "{:p z:2}"],
         ),
         (
             "(query (deduce (my:row :my/row* {:p ?p :n (option ?n) :b (option ?b)})) (?p :a/n (option ?n) :a/b (option ?b)) (?p :a/t ?t))",
-            vec!["{:p z:1 :n 3}", "{:p z:2}"],
+            vec!["{:n 3 :p z:1}", "{:p z:2}"],
         ),
         (
             r#"(query (deduce (my:row :my/row* {:p ?p :n (option ?n)})) (?p :a/n (option ?n)) (?p :a/t "two"))"#,
@@ -241,7 +241,7 @@ fn it_refuses_a_select_that_says_not_which_subjects_to_list() -> Result<()> {
             "?p",
         ),
         (
-            "(query (deduce (my:row :my/row* {:p ?p :n (option ?n)})) (?p :a/n (option ?n)) ({:source ?n :fallback 9} coalesce ?w))",
+            "(query (deduce (my:row :my/row* {:p ?p :n (option ?n)})) (?p :a/n (option ?n)) ({:value ?n :default 9} coalesce ?w))",
             "?p",
         ),
     ] {

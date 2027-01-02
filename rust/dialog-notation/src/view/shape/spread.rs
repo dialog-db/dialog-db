@@ -124,12 +124,9 @@ pub(crate) fn written(tree: &Syntax) -> Result<Option<Syntax>, ShapeError> {
                         row: row.to_string(),
                     });
                 }
-                if distinct(next) {
-                    // The set of one set is that set.
-                    return match entries.len() {
-                        1 => Ok(Some(written(next)?.unwrap_or_else(|| next.clone()))),
-                        _ => Err(ShapeError::SetAmong(member.to_string(), next.to_string())),
-                    };
+                // The set of one set is that set.
+                if distinct(next) && entries.len() == 1 {
+                    return Ok(Some(written(next)?.unwrap_or_else(|| next.clone())));
                 }
             }
             let members: Vec<Syntax> = entries.iter().map(|(_, member)| member.clone()).collect();

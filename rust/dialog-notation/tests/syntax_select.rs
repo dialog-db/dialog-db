@@ -130,6 +130,23 @@ async fn a_premise_and_a_pattern_are_expanded() -> Result<()> {
     Ok(())
 }
 
+/// A question that a macro writes, with two expansions, is both of them: what
+/// each finds is answered, as each fact of a form that stores several is stored.
+#[dialog_common::test]
+async fn a_question_with_two_expansions_asks_both() -> Result<()> {
+    let (answers, warned) = asked("(app/over ?t)").await?;
+    let answers: Vec<String> = answers.into_iter().flatten().collect();
+    let expected = [
+        "(t:1 :todo/done true)",
+        "(t:3 :todo/done true)",
+        "(t:2 :todo/dropped true)",
+        "(t:3 :todo/dropped true)",
+    ];
+    assert_eq!(answers, expected);
+    assert_eq!(warned, 1);
+    Ok(())
+}
+
 /// A premise with two expansions means either. The select is one, and t:3,
 /// which meets both, is one row. Under `unless` neither may hold.
 #[dialog_common::test]
@@ -259,7 +276,6 @@ async fn a_pattern_takes_one_form() -> Result<()> {
     let many: String = (0..7).map(|at| format!(" (app/over ?t{at})")).collect();
     let many = format!("(query (deduce (my:row :my/row* [?t0 ?x])) (?t0 :todo/title ?x){many})");
     for (ask, why) in [
-        ("(app/over ?t)", "it is what the select answers"),
         (
             "(?t :todo/title (app/over ?t))",
             "it is what the select answers",

@@ -315,7 +315,7 @@ fn it_says_the_type_of_a_typed_number_it_refuses() -> Result<()> {
     for (typed, word) in [("(natural 1)", "natural"), ("(float 1.5)", "float")] {
         for body in [
             format!("(?e :c/on true) (?x = {typed})"),
-            format!("(?e :c/v (option ?y)) ({{:source ?y :fallback {typed}}} coalesce ?x)"),
+            format!("(?e :c/v (option ?y)) ({{:value ?y :default {typed}}} coalesce ?x)"),
         ] {
             let text = format!("{} (rule (deduce (?e :c/v ?x)) {body})", claims("text"));
             let refused = refusals(&text)?;

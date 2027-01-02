@@ -275,7 +275,7 @@ async fn it_reads_a_member_that_may_be_missing() -> Result<()> {
             &format!(
                 "(rule (deduce (?t :out/v* ?v))
                    (?t :c/r* {{:m ?m :n {typed}}})
-                   ({{:source ?n :fallback :none}} coalesce ?v))"
+                   ({{:value ?n :default :none}} coalesce ?v))"
             ),
             &format!("(assert (t:1 :c/r* {{:m 1 :n {held}}}))"),
             "(assert (t:2 :c/r* {:m 1}))",

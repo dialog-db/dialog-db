@@ -67,9 +67,9 @@ async fn notebook(steps: &[&str]) -> Result<Notebook> {
 #[dialog_common::test]
 async fn it_divides_as_floats_whatever_the_operands() -> Result<()> {
     for premises in [
-        "(?p :src/n ?x) (?p :src/f ?y) ({:of ?x :by ?y} math-quotient ?r)",
-        "(?p :src/any ?x) ({:of ?x :by 2} math-quotient ?r)",
-        "(?p :src/any ?x) ({:of ?x :by 2.0} math-quotient ?r)",
+        "(?p :src/n ?x) (?p :src/f ?y) ([?x ?y] math-quotient ?r)",
+        "(?p :src/any ?x) ([?x 2] math-quotient ?r)",
+        "(?p :src/any ?x) ([?x 2.0] math-quotient ?r)",
     ] {
         for rule in [
             format!("(rule (deduce (?p :dst/f ?r)) {premises})"),
@@ -88,14 +88,14 @@ async fn it_divides_as_floats_whatever_the_operands() -> Result<()> {
     let data = "(assert (e:1 :src/n 3)) (assert (e:1 :src/i -3)) (assert (e:1 :src/f 2.0)) \
                 (assert (e:1 :src/any 3))";
     for (premises, quotient) in [
-        ("(?p :src/n ?x) ({:of ?x :by 2} math-quotient ?r)", "1.5"),
-        ("(?p :src/i ?x) ({:of ?x :by 2} math-quotient ?r)", "-1.5"),
-        ("(?p :src/f ?x) ({:of ?x :by 4} math-quotient ?r)", "0.5"),
-        ("(?p :src/n ?x) ({:of 3 :by 2} math-quotient ?r)", "1.5"),
-        ("(?p :src/n ?x) ({:of ?x :by 2.5} math-quotient ?r)", "1.2"),
+        ("(?p :src/n ?x) ([?x 2] math-quotient ?r)", "1.5"),
+        ("(?p :src/i ?x) ([?x 2] math-quotient ?r)", "-1.5"),
+        ("(?p :src/f ?x) ([?x 4] math-quotient ?r)", "0.5"),
+        ("(?p :src/n ?x) ([3 2] math-quotient ?r)", "1.5"),
+        ("(?p :src/n ?x) ([?x 2.5] math-quotient ?r)", "1.2"),
         (
-            "(?p :src/n ?x) (?p :src/i ?y) ({:of ?x :by ?y} math-quotient ?q) \
-             ({:of ?q :by 2} math-quotient ?r)",
+            "(?p :src/n ?x) (?p :src/i ?y) ([?x ?y] math-quotient ?q) \
+             ([?q 2] math-quotient ?r)",
             "-0.5",
         ),
     ] {
@@ -130,13 +130,13 @@ async fn it_divides_as_floats_whatever_the_operands() -> Result<()> {
 async fn it_refuses_a_quotient_into_a_natural_or_an_integer_field() -> Result<()> {
     for (rule, declared, read) in [
         (
-            "(rule (deduce (?p :dst/n ?r)) (?p :src/n ?x) ({:of ?x :by 2} math-quotient ?r))",
+            "(rule (deduce (?p :dst/n ?r)) (?p :src/n ?x) ([?x 2] math-quotient ?r))",
             "natural",
             "(?p :dst/n ?v)",
         ),
         (
             "(induce {:when   #{(?p :src/i ?x)
-                                ({:of ?x :by 2} math-quotient ?r)}
+                                ([?x 2] math-quotient ?r)}
                       :assert #{(?p :dst/i ?r)}})",
             "integer",
             "(?p :dst/i ?v)",
@@ -171,7 +171,7 @@ async fn it_refuses_a_quotient_into_a_natural_or_an_integer_field() -> Result<()
 /// of `-7 / 2` is `-4`.
 #[dialog_common::test]
 async fn it_divides_whole_numbers_by_the_floor_of_the_quotient() -> Result<()> {
-    let rule = "(rule (deduce (?p :dst/i ?r)) (?p :src/i ?x) ({:of ?x :by 2} math-quotient ?q) \
+    let rule = "(rule (deduce (?p :dst/i ?r)) (?p :src/i ?x) ([?x 2] math-quotient ?q) \
                 (?q math-floor ?r))";
     assert!(refusals(rule).is_empty(), "{:?}", refusals(rule));
     for (value, floor) in [(7, 3), (-7, -4)] {
@@ -189,7 +189,7 @@ async fn it_divides_whole_numbers_by_the_floor_of_the_quotient() -> Result<()> {
 async fn it_keeps_a_quotient_concluded_into_a_float_field() -> Result<()> {
     let mut notebook = notebook(&[
         "(concept :wide/f :the xyz.dst/f2 :as float)",
-        "(rule (deduce (?p :dst/f2 ?r)) (?p :src/n ?x) ({:of ?x :by 3} math-quotient ?r))",
+        "(rule (deduce (?p :dst/f2 ?r)) (?p :src/n ?x) ([?x 3] math-quotient ?r))",
         "(assert (e:1 :src/n 1))",
     ])
     .await?;
@@ -216,7 +216,7 @@ async fn it_answers_nothing_of_a_division_by_an_integer_zero() -> Result<()> {
     for by in ["n", "i"] {
         let rule = format!(
             "(rule (deduce (?p :dst/any ?r)) (?p :src/n ?x) (?p :src/e ?d) (?d :src/{by} ?y) \
-             ({{:of ?x :by ?y}} math-quotient ?r))"
+             ([?x ?y] math-quotient ?r))"
         );
         let zero =
             format!("(assert (e:1 :src/n 3)) (assert (e:1 :src/e d:1)) (assert (d:1 :src/{by} 0))");
@@ -241,22 +241,22 @@ async fn it_answers_nothing_of_a_division_by_an_integer_zero() -> Result<()> {
 async fn it_refuses_a_quotient_of_a_layer_or_of_what_is_no_number() -> Result<()> {
     for (rule, variable, bound) in [
         (
-            "(rule (deduce (?p :dst/fs* ?r)) (?p :src/m* ?x :in ?l) ({:of ?l :by 2} math-quotient ?r))",
+            "(rule (deduce (?p :dst/fs* ?r)) (?p :src/m* ?x :in ?l) ([?l 2] math-quotient ?r))",
             "?l",
             "entity",
         ),
         (
-            "(rule (deduce (?p :dst/fs* ?r)) (?p :src/m* ?x :in ?l) ({:of 2 :by ?l} math-quotient ?r))",
+            "(rule (deduce (?p :dst/fs* ?r)) (?p :src/m* ?x :in ?l) ([2 ?l] math-quotient ?r))",
             "?l",
             "entity",
         ),
         (
-            "(rule (deduce (?p :dst/f ?r)) (?p :src/t ?t) ({:of ?t :by 2} math-quotient ?r))",
+            "(rule (deduce (?p :dst/f ?r)) (?p :src/t ?t) ([?t 2] math-quotient ?r))",
             "?t",
             "text",
         ),
         (
-            "(rule (deduce (?p :dst/f ?r)) (?p :src/e ?e) ({:of 2 :by ?e} math-quotient ?r))",
+            "(rule (deduce (?p :dst/f ?r)) (?p :src/e ?e) ([2 ?e] math-quotient ?r))",
             "?e",
             "entity",
         ),
@@ -317,11 +317,11 @@ async fn it_divides_a_whole_number_no_float_holds_as_the_nearest() -> Result<()>
         let field = if number < 0 { ":src/i" } else { ":src/n" };
         let near = number as f64;
         for (formula, quotient) in [
-            ("{:of ?x :by 1}", near),
-            ("{:of ?x :by 2}", near / 2.0),
-            ("{:of 1 :by ?x}", 1.0 / near),
-            ("{:of ?x :by ?x}", 1.0),
-            (&format!("{{:of {number} :by 1}}"), near),
+            ("[?x 1]", near),
+            ("[?x 2]", near / 2.0),
+            ("[1 ?x]", 1.0 / near),
+            ("[?x ?x]", 1.0),
+            (&format!("[{number} 1]"), near),
         ] {
             let premises = format!("(?p {field} ?x) ({formula} math-quotient ?r)");
             for rule in [
@@ -370,11 +370,11 @@ async fn it_keeps_under_unless_what_a_quotient_does_not_hold_of() -> Result<()> 
             })
             .collect();
         for quotient in [
-            "({:of ?x :by 1} math-quotient 7)",
-            "({:of ?x :by 1} math-quotient 9007199254740992.0)",
-            "({:of ?x :by 1} math-quotient 5.5)",
-            "({:of 1 :by ?x} math-quotient 5)",
-            "({:of ?x :by ?x} math-quotient 1)",
+            "([?x 1] math-quotient 7)",
+            "([?x 1] math-quotient 9007199254740992.0)",
+            "([?x 1] math-quotient 5.5)",
+            "([1 ?x] math-quotient 5)",
+            "([?x ?x] math-quotient 1)",
         ] {
             let found = format!(
                 "(deduce {{:when #{{(?p {field} ?x) {quotient}}} :assert #{{(?p :dst/any ?x)}}}})"
@@ -430,7 +430,7 @@ async fn it_joins_the_operand_of_a_quotient_as_the_number_it_is() -> Result<()> 
         ("(?x > 9007199254740992)", &["e:1"]),
     ] {
         let read = "(?p :src/n ?x)";
-        let quotient = "({:of ?x :by 1} math-quotient ?r)";
+        let quotient = "([?x 1] math-quotient ?r)";
         for premises in [
             [read, quotient, beside],
             [beside, quotient, read],

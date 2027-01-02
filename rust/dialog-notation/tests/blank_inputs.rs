@@ -45,14 +45,14 @@ const BLANK: [(&str, &str); 17] = [
     ("(_ <= _)", "its left side"),
     ("(_ = _)", "one of its sides"),
     ("(natural _)", "what it types"),
-    ("({:source _ :fallback 1} coalesce _)", "`:source`"),
-    ("({:source ?a :fallback _} coalesce _)", "`:fallback`"),
-    ("({:source ?a :fallback _} coalesce 3)", "`:fallback`"),
-    ("({:source _ :fallback _} coalesce _)", "`:fallback`"),
-    ("({:of _ :with 1} math-sum _)", "`:of`"),
-    ("({:of 1 :with _} math-sum _)", "`:with`"),
-    ("({:of _ :with _} math-sum _)", "`:of`"),
-    ("({:of _ :by 2} math-quotient 1)", "`:of`"),
+    ("({:value _ :default 1} coalesce _)", "`:value`"),
+    ("({:value ?a :default _} coalesce _)", "`:default`"),
+    ("({:value ?a :default _} coalesce 3)", "`:default`"),
+    ("({:value _ :default _} coalesce _)", "`:default`"),
+    ("([_ 1] math-sum _)", "its first value"),
+    ("([1 _] math-sum _)", "its second value"),
+    ("([_ _] math-sum _)", "its first value"),
+    ("([_ 2] math-quotient 1)", "its first value"),
     ("(_ math-floor _)", "its input"),
     ("(_ boolean-not _)", "its input"),
 ];
@@ -172,9 +172,9 @@ fn it_refuses_to_build_of_what_may_have_no_value() -> Result<()> {
         "#{(option ?x)}",
     ] {
         for (cell, other) in [
-            ("source", ":fallback 0"),
-            ("fallback", ":source ?m"),
-            ("fallback", ":source ?a"),
+            ("value", ":default 0"),
+            ("default", ":value ?m"),
+            ("default", ":value ?a"),
         ] {
             for (missing, ties) in [("m", ""), ("f", "(?f = ?m)"), ("f", "(?m = ?g) (?g = ?f)")] {
                 let composite = composite.replace("?x", &format!("?{missing}"));
@@ -208,19 +208,19 @@ async fn it_builds_of_what_is_given_a_value_first() -> Result<()> {
     let read = "(?e :c/v ?a) (?e :c/m (option ?m))";
     for (premises, expected) in [
         (
-            "({:source ?m :fallback 0} coalesce ?n) ({:source ?m :fallback [?n 1]} coalesce ?b)",
+            "({:value ?m :default 0} coalesce ?n) ({:value ?m :default [?n 1]} coalesce ?b)",
             &["(c:1 :o/r* 7)", "(c:2 :o/r* [0 1])"][..],
         ),
         (
-            "({:source ?m :fallback 0} coalesce ?n) ({:source [?n 1] :fallback 0} coalesce ?b)",
+            "({:value ?m :default 0} coalesce ?n) ({:value [?n 1] :default 0} coalesce ?b)",
             &["(c:1 :o/r* [7 1])", "(c:2 :o/r* [0 1])"],
         ),
         (
-            "(natural ?m) ({:source [?m 1] :fallback 0} coalesce ?b)",
+            "(natural ?m) ({:value [?m 1] :default 0} coalesce ?b)",
             &["(c:1 :o/r* [7 1])"],
         ),
         (
-            "(?m > 1) ({:source {:k ?m} :fallback 0} coalesce ?b)",
+            "(?m > 1) ({:value {:k ?m} :default 0} coalesce ?b)",
             &["(c:1 :o/r* {:k 7})"],
         ),
     ] {
@@ -326,7 +326,7 @@ async fn it_runs_a_blank_that_needs_no_value() -> Result<()> {
     for premise in [
         "(?a = _)",
         "(_ = ?a)",
-        "({:source ?a :fallback 1} coalesce _)",
+        "({:value ?a :default 1} coalesce _)",
         "(?e :c/l ?l) (?l = [_ _])",
         "(?e :c/l ?l) ([_ _] = ?l)",
         "(?e :c/l ?l) (?l = [_ ...])",
@@ -366,10 +366,10 @@ async fn it_runs_a_blank_that_needs_no_value() -> Result<()> {
 fn it_refuses_a_fallback_that_is_its_own_source() -> Result<()> {
     let mut wrong = Vec::new();
     for premise in [
-        "({:source ?m :fallback ?m} coalesce ?b)",
-        "({:fallback ?m :source ?m} coalesce ?b)",
-        "({:source ?m :fallback ?m} coalesce _)",
-        "({:source ?a :fallback ?a} coalesce ?b)",
+        "({:value ?m :default ?m} coalesce ?b)",
+        "({:default ?m :value ?m} coalesce ?b)",
+        "({:value ?m :default ?m} coalesce _)",
+        "({:value ?a :default ?a} coalesce ?b)",
     ] {
         for written in [
             premise.to_string(),
@@ -397,7 +397,7 @@ fn it_refuses_a_fallback_that_is_its_own_source() -> Result<()> {
 /// one name.
 #[dialog_common::test]
 fn it_refuses_a_fallback_tied_to_its_source() -> Result<()> {
-    let premise = "({:source ?m :fallback ?f} coalesce ?b)";
+    let premise = "({:value ?m :default ?f} coalesce ?b)";
     let mut wrong = Vec::new();
     for ties in [
         "(?f = ?m)",
@@ -431,14 +431,14 @@ fn it_refuses_a_fallback_tied_to_its_source() -> Result<()> {
 #[dialog_common::test]
 async fn it_answers_a_fallback_that_is_another_variable() -> Result<()> {
     for (fallback, given) in [
-        ("({:source ?m :fallback ?a} coalesce ?b)", "4"),
-        ("(?f = ?a) ({:source ?m :fallback ?f} coalesce ?b)", "4"),
-        ("({:source ?m :fallback ?f} coalesce ?b) (?a = ?f)", "4"),
+        ("({:value ?m :default ?a} coalesce ?b)", "4"),
+        ("(?f = ?a) ({:value ?m :default ?f} coalesce ?b)", "4"),
+        ("({:value ?m :default ?f} coalesce ?b) (?a = ?f)", "4"),
         (
-            "(?f = ?g) (?g = ?a) ({:source ?m :fallback ?f} coalesce ?b)",
+            "(?f = ?g) (?g = ?a) ({:value ?m :default ?f} coalesce ?b)",
             "4",
         ),
-        ("(?f = 9) ({:source ?m :fallback ?f} coalesce ?b)", "9"),
+        ("(?f = 9) ({:value ?m :default ?f} coalesce ?b)", "9"),
     ] {
         let mut notebook = Notebook::open().await?;
         notebook.submit(CLAIMS).await?;
@@ -517,33 +517,29 @@ async fn answers_with_fallback(fallback: Value) -> Result<()> {
 async fn it_builds_a_source_or_a_fallback() -> Result<()> {
     let given = |cells: &str| format!("({{{cells}}} coalesce ?b)");
     for (premise, first, second) in [
-        (given(":source ?m :fallback [1 1]"), "7", "[1 1]"),
-        (given(":source ?m :fallback [?a 1]"), "7", "[4 1]"),
-        (given(":source ?m :fallback []"), "7", "[]"),
-        (given(":source ?m :fallback {}"), "7", "{}"),
-        (given(":source ?m :fallback {:k 1}"), "7", "{:k 1}"),
-        (given(":source ?m :fallback {:k ?a}"), "7", "{:k 4}"),
+        (given(":value ?m :default [1 1]"), "7", "[1 1]"),
+        (given(":value ?m :default [?a 1]"), "7", "[4 1]"),
+        (given(":value ?m :default []"), "7", "[]"),
+        (given(":value ?m :default {}"), "7", "{}"),
+        (given(":value ?m :default {:k 1}"), "7", "{:k 1}"),
+        (given(":value ?m :default {:k ?a}"), "7", "{:k 4}"),
         // The mark says that the entry may be missing.
-        (given(":source ?m :fallback {:k (option ?m)}"), "7", "{}"),
+        (given(":value ?m :default {:k (option ?m)}"), "7", "{}"),
+        (given(":value {:k (option ?m)} :default 1"), "{:k 7}", "{}"),
+        (given(":value ?m :default #{1 2}"), "7", "#{1 2}"),
+        (given(":value ?m :default #{?a}"), "7", "#{4}"),
         (
-            given(":source {:k (option ?m)} :fallback 1"),
-            "{:k 7}",
-            "{}",
-        ),
-        (given(":source ?m :fallback #{1 2}"), "7", "#{1 2}"),
-        (given(":source ?m :fallback #{?a}"), "7", "#{4}"),
-        (
-            given(":source ?m :fallback [[1] {:k [?a]}]"),
+            given(":value ?m :default [[1] {:k [?a]}]"),
             "7",
             "[[1] {:k [4]}]",
         ),
-        (given(":source [1 ?a] :fallback 1"), "[1 3]", "[1 4]"),
-        (given(":source {:k ?a} :fallback 1"), "{:k 3}", "{:k 4}"),
+        (given(":value [1 ?a] :default 1"), "[1 3]", "[1 4]"),
+        (given(":value {:k ?a} :default 1"), "{:k 3}", "{:k 4}"),
         (
             format!(
                 "{} {}",
-                given(":source ?m :fallback [1 1]"),
-                "({:source ?m :fallback {:k ?a}} coalesce ?c)"
+                given(":value ?m :default [1 1]"),
+                "({:value ?m :default {:k ?a}} coalesce ?c)"
             ),
             "7",
             "[1 1]",
@@ -586,10 +582,10 @@ async fn it_builds_a_source_or_a_fallback() -> Result<()> {
 #[dialog_common::test]
 fn it_refuses_a_source_or_a_fallback_that_holds_a_blank() -> Result<()> {
     for composite in ["[_ 1]", "[1 [_]]", "{:k _}", "[1 ...]", "{:k 1 ... _}"] {
-        for cell in ["source", "fallback"] {
+        for cell in ["value", "default"] {
             let other = match cell {
-                "source" => ":fallback 1",
-                _ => ":source ?a",
+                "value" => ":default 1",
+                _ => ":value ?a",
             };
             let premise = format!("({{:{cell} {composite} {other}}} coalesce ?b)");
             for form in FORMS {
@@ -624,7 +620,7 @@ async fn it_refuses_to_build_a_fallback_under_unless() -> Result<()> {
         .await?;
     let read = "(?e :c/v ?a) (?e :c/l ?l) (?e :c/m (option ?m))";
     let refused = asking(&format!(
-        "{read} (unless ({{:source ?m :fallback [1 1]}} coalesce ?l))"
+        "{read} (unless ({{:value ?m :default [1 1]}} coalesce ?l))"
     ));
     let checked = check(&Analyzer::new()?, &format!("{CLAIMS} {refused}"));
     let said: Vec<_> = checked
@@ -636,7 +632,7 @@ async fn it_refuses_to_build_a_fallback_under_unless() -> Result<()> {
         "{said:?}"
     );
     let taken = asking(&format!(
-        "{read} (?value = [1 1]) (unless ({{:source ?m :fallback ?value}} coalesce ?l))"
+        "{read} (?value = [1 1]) (unless ({{:value ?m :default ?value}} coalesce ?l))"
     ));
     let rows = notebook.submit(&taken).await?.0;
     assert_eq!(rows.len(), 1, "{rows:?}");

@@ -451,7 +451,7 @@ async fn it_narrows_what_a_pattern_takes_out_of_any() -> Result<()> {
             vec![r#"{:v "listed"}"#],
         ),
         (
-            "(?x :any/v* {:a (option ?u)}) ({:source ?u :fallback \"f\"} coalesce ?a)",
+            "(?x :any/v* {:a (option ?u)}) ({:value ?u :default \"f\"} coalesce ?a)",
             "(?x :out/t* {:v ?a})",
             vec![r#"{:v "f"}"#, r#"{:v "p"}"#, r#"{:v "t"}"#],
         ),
@@ -538,10 +538,10 @@ async fn it_judges_a_fallback_only_where_the_source_is_missing() -> Result<()> {
     let write = "(?x :out/t* {:v ?a})";
     for read in FALLBACKS {
         for coalesce in [
-            "(?x :out/o (option ?u)) ({:source ?u :fallback ?f} coalesce ?a)",
-            "(?x :out/o (option ?u)) ({:source ?u :fallback ?f} coalesce ?b) (?a = ?b)",
+            "(?x :out/o (option ?u)) ({:value ?u :default ?f} coalesce ?a)",
+            "(?x :out/o (option ?u)) ({:value ?u :default ?f} coalesce ?b) (?a = ?b)",
             "(?x :out/o (option ?u)) (?x :none/o (option ?n)) \
-             ({:source ?n :fallback ?f} coalesce ?m) ({:source ?u :fallback ?m} coalesce ?a)",
+             ({:value ?n :default ?f} coalesce ?m) ({:value ?u :default ?m} coalesce ?a)",
         ] {
             let body = format!("{read} {coalesce}");
             for rule in [
@@ -591,7 +591,7 @@ async fn it_judges_a_fallback_in_a_standing_read() -> Result<()> {
         notebook
             .submit(&format!(
                 "(rule (deduce (?x :out/t* {{:v ?a}})) {read} (?x :out/o (option ?u)) \
-                 ({{:source ?u :fallback ?f}} coalesce ?a))"
+                 ({{:value ?u :default ?f}} coalesce ?a))"
             ))
             .await?;
         let query = notebook.select("(?x :out/t* ?v)")?;
@@ -631,7 +631,7 @@ async fn it_reads_a_number_a_fallback_gives_as_one_read_alone() -> Result<()> {
                    (induce {{:when #{{(?x :any/one* ?f) (unless (?x :out/a* _))}}
                             :assert #{{(?x :out/a* ?f)}}}})
                    (induce {{:when #{{(?x :any/one* ?f) (?x :no/o (option ?u))
-                                    ({{:source ?u :fallback ?f}} coalesce ?a)
+                                    ({{:value ?u :default ?f}} coalesce ?a)
                                     (unless (?x :out/b* _))}}
                             :assert #{{(?x :out/b* ?a)}}}})"#
             ))
@@ -658,7 +658,7 @@ fn it_types_what_a_coalesce_gives_only_where_its_fallback_may_not_fit() -> Resul
             "(concept :any/odd :the demo.any/odd :as any) (concept :out/o :the demo.out/none :as text)
              (concept :ty/t :the demo.ty/t :as {{:a text}}) (concept :out/t :the demo.out/t :as {{:v {into}}})
              (rule (deduce (?x :out/t* {{:v ?a}})) {read} (?x :out/o (option ?u))
-               ({{:source ?u :fallback ?f}} coalesce ?a))"
+               ({{:value ?u :default ?f}} coalesce ?a))"
         );
         let checked = check(&Analyzer::new()?, &text);
         assert_eq!(checked.refusals().next(), None, "{text}");
@@ -676,8 +676,8 @@ fn it_types_what_a_coalesce_gives_only_where_its_fallback_may_not_fit() -> Resul
     for typed in [
         "(?x :ty/t* {:a ?f})",
         "(?x :ty/t* ?w) (?w = {:a ?f})",
-        "(?x :ty/t* {:a ?t}) ({:first ?t :second \"!\"} text-concatenate ?f)",
-        "(?x :any/odd* ?t) ({:first ?t :second \"!\"} text-concatenate ?f)",
+        "(?x :ty/t* {:a ?t}) ([?t \"!\"] text-concatenate ?f)",
+        "(?x :any/odd* ?t) ([?t \"!\"] text-concatenate ?f)",
     ] {
         assert_eq!(identity("text", typed)?, identity("any", typed)?, "{typed}");
     }
@@ -848,7 +848,7 @@ fn it_holds_what_an_equality_takes_out_of_a_typed_record_to_its_claim() -> Resul
     }
     // A value made by a formula that is no text is held to the claim beside
     // the text it is tied to, and one written out is refused in its place.
-    let made = "(?x :ty/t* ?w) (?w = {:a ?a}) ({:of 1 :with 2} math-sum ?a)";
+    let made = "(?x :ty/t* ?w) (?w = {:a ?a}) ([1 2] math-sum ?a)";
     for rule in written(":out/t*", made) {
         let refused = refusal(&rule)?;
         assert!(

@@ -238,10 +238,13 @@ async fn it_refuses_a_retract_by_pattern_of_a_view() -> Result<()> {
     Ok(())
 }
 
-/// `_` as a layer is no pattern: a write names one layer, `Error::Unplaced`.
+/// A retract beside premises is no pattern: it names the layer it takes from,
+/// so `_` is refused there, `Error::Unplaced`. At the top level it takes from
+/// every layer (`any_layer.rs`).
 #[dialog_common::test]
-async fn it_still_refuses_every_layer() -> Result<()> {
-    let (outcome, rows) = refused("(retract (todo:1 :todo/title _ :in _))").await?;
+async fn it_refuses_any_layer_beside_premises() -> Result<()> {
+    let (outcome, rows) =
+        refused("(rule (?t :todo/title ?x) (retract (?t :todo/title ?x :in _)))").await?;
     assert!(matches!(&outcome, Err(Error::Unplaced(_))), "{outcome:?}");
     assert_eq!(rows, UNTOUCHED);
     Ok(())

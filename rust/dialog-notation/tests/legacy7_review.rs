@@ -160,10 +160,9 @@ fn telling(op: fn(f32, f32) -> f32, op64: fn(f64, f64) -> f64, c: f64) -> Option
         })
 }
 
-/// An infix operator, its engine name and operand cell, and it on
+/// An infix operator, its name, and it on
 /// single and double floats.
 type Op = (
-    &'static str,
     &'static str,
     &'static str,
     fn(f32, f32) -> f32,
@@ -171,16 +170,10 @@ type Op = (
 );
 
 const OPS: [Op; 4] = [
-    ("+", "math-sum", ":with", |a, b| a + b, |a, b| a + b),
-    (
-        "-",
-        "math-difference",
-        ":subtract",
-        |a, b| a - b,
-        |a, b| a - b,
-    ),
-    ("*", "math-product", ":times", |a, b| a * b, |a, b| a * b),
-    ("/", "math-quotient", ":by", |a, b| a / b, |a, b| a / b),
+    ("+", "math-sum", |a, b| a + b, |a, b| a + b),
+    ("-", "math-difference", |a, b| a - b, |a, b| a - b),
+    ("*", "math-product", |a, b| a * b, |a, b| a * b),
+    ("/", "math-quotient", |a, b| a / b, |a, b| a / b),
 ];
 
 /// `body` written as a rule of `kind`, concluding or writing `head`: a
@@ -199,7 +192,7 @@ fn written(kind: &str, head: &str, body: &str) -> String {
 #[dialog_common::test]
 async fn it_answers_each_float_operation_exactly_in_any_order() -> Result<()> {
     let mut wrong = Vec::new();
-    for (_infix, name, cell, op, op64) in OPS {
+    for (_infix, name, op, op64) in OPS {
         for c in [3.0f64, 7.0] {
             let Some(a) = telling(op, op64, c) else {
                 continue;
@@ -214,7 +207,7 @@ async fn it_answers_each_float_operation_exactly_in_any_order() -> Result<()> {
             ])
             .await?;
             let c = c as u64;
-            let formula = format!("({{:of ?x {cell} {c}}} {name} ?r)");
+            let formula = format!("([?x {c}] {name} ?r)");
             for (read, expected) in [
                 (
                     format!(
@@ -267,7 +260,7 @@ async fn it_answers_each_float_operation_exactly_in_any_order() -> Result<()> {
 async fn it_combines_two_float_reads_exactly() -> Result<()> {
     let mut wrong = Vec::new();
     let (a, b) = (0.1f64, 0.7f64);
-    for (_infix, name, cell, op, op64) in OPS {
+    for (_infix, name, op, op64) in OPS {
         let narrow = op(a as f32, b as f32);
         let wide = op64(a, b);
         if narrow == wide as f32 {
@@ -282,7 +275,7 @@ async fn it_combines_two_float_reads_exactly() -> Result<()> {
             ("xyz.r/f2", "x:2", Value::Float(f64::from(narrow))),
         ])
         .await?;
-        let formula = format!("({{:of ?x {cell} ?y}} {name} ?r)");
+        let formula = format!("([?x ?y] {name} ?r)");
         for (read, expected) in [
             (
                 format!(
@@ -346,23 +339,23 @@ async fn it_chains_float_arithmetic_exactly() -> Result<()> {
     let mut wrong = Vec::new();
     for (read, expected) in [
         (
-            "(query (deduce (my:row :my/row* [?p ?x])) (?p :a/f2 ?x) (?p :r/f2 ?r) ({:of ?x :times 3} math-product ?_n) ({:of ?_n :with 1} math-sum ?r))",
+            "(query (deduce (my:row :my/row* [?p ?x])) (?p :a/f2 ?x) (?p :r/f2 ?r) ([?x 3] math-product ?_n) ([?_n 1] math-sum ?r))",
             ["x:1"],
         ),
         (
-            "(query (deduce (my:row :my/row* [?p ?r])) (?p :r/f2 ?r) ({:of ?x :times 3} math-product ?_n) ({:of ?_n :with 1} math-sum ?r) (?p :a/f2 ?x))",
+            "(query (deduce (my:row :my/row* [?p ?r])) (?p :r/f2 ?r) ([?x 3] math-product ?_n) ([?_n 1] math-sum ?r) (?p :a/f2 ?x))",
             ["x:1"],
         ),
         (
-            "(query (deduce (my:row :my/row* [?p ?x])) (?p :a/f2 ?x) (?p :r/f2 ?r) ({:of ?x :times 3} math-product ?t) ({:of ?t :with 1} math-sum ?r))",
+            "(query (deduce (my:row :my/row* [?p ?x])) (?p :a/f2 ?x) (?p :r/f2 ?r) ([?x 3] math-product ?t) ([?t 1] math-sum ?r))",
             ["x:1"],
         ),
         (
-            "(query (deduce (my:row :my/row* [?p ?r])) (?p :r/f2 ?r) ({:of ?t :with 1} math-sum ?r) ({:of ?x :times 3} math-product ?t) (?p :a/f2 ?x))",
+            "(query (deduce (my:row :my/row* [?p ?r])) (?p :r/f2 ?r) ([?t 1] math-sum ?r) ([?x 3] math-product ?t) (?p :a/f2 ?x))",
             ["x:1"],
         ),
         (
-            "(query (deduce (my:row :my/row* [?p ?x])) (?p :a/f2 ?x) (?p :r/f2 ?r) ({:of ?x :times 3} math-product ?t) (unless ({:of ?t :with 1} math-sum ?r)))",
+            "(query (deduce (my:row :my/row* [?p ?x])) (?p :a/f2 ?x) (?p :r/f2 ?r) ([?x 3] math-product ?t) (unless ([?t 1] math-sum ?r)))",
             ["x:2"],
         ),
     ] {
@@ -383,59 +376,26 @@ async fn it_chains_float_arithmetic_exactly() -> Result<()> {
 fn it_refuses_a_result_written_into_another_number_type_everywhere() {
     let mut wrong = Vec::new();
     for (head, body) in [
-        (
-            "(?p :c/n ?r)",
-            "(?p :a/n8 ?x) ({:of ?x :with 1} math-sum ?r)",
-        ),
-        (
-            "(?p :c/n8 ?r)",
-            "(?p :a/n16 ?x) ({:of ?x :with 1} math-sum ?r)",
-        ),
-        (
-            "(?p :c/n16 ?r)",
-            "(?p :a/n8 ?x) ({:of ?x :with 1} math-sum ?r)",
-        ),
-        (
-            "(?p :c/i ?r)",
-            "(?p :a/i8 ?x) ({:of ?x :times 2} math-product ?r)",
-        ),
-        (
-            "(?p :c/i8 ?r)",
-            "(?p :a/i ?x) ({:of ?x :subtract 1} math-difference ?r)",
-        ),
-        (
-            "(?p :c/i ?r)",
-            "(?p :a/n ?x) ({:of ?x :with 1} math-sum ?r)",
-        ),
-        (
-            "(?p :c/f ?r)",
-            "(?p :a/n ?x) ({:of ?x :times 2} math-product ?r)",
-        ),
-        (
-            "(?p :c/f2 ?r)",
-            "(?p :a/i8 ?x) ({:of ?x :times 2} math-product ?r)",
-        ),
+        ("(?p :c/n ?r)", "(?p :a/n8 ?x) ([?x 1] math-sum ?r)"),
+        ("(?p :c/n8 ?r)", "(?p :a/n16 ?x) ([?x 1] math-sum ?r)"),
+        ("(?p :c/n16 ?r)", "(?p :a/n8 ?x) ([?x 1] math-sum ?r)"),
+        ("(?p :c/i ?r)", "(?p :a/i8 ?x) ([?x 2] math-product ?r)"),
+        ("(?p :c/i8 ?r)", "(?p :a/i ?x) ([?x 1] math-difference ?r)"),
+        ("(?p :c/i ?r)", "(?p :a/n ?x) ([?x 1] math-sum ?r)"),
+        ("(?p :c/f ?r)", "(?p :a/n ?x) ([?x 2] math-product ?r)"),
+        ("(?p :c/f2 ?r)", "(?p :a/i8 ?x) ([?x 2] math-product ?r)"),
         ("(?p :c/i8 ?r)", "(?p :a/f ?x) ({:of ?x} math-floor ?r)"),
-        (
-            "(?p :c/recn {:v ?r})",
-            "(?p :a/n8 ?x) ({:of ?x :with 1} math-sum ?r)",
-        ),
-        (
-            "(?p :c/rec {:v ?r})",
-            "(?p :a/n ?x) ({:of ?x :with 1} math-sum ?r)",
-        ),
-        (
-            "(?p :c/k {:v ?r})",
-            "(?p :a/n8 ?x) ({:of ?x :with 1} math-sum ?r)",
-        ),
+        ("(?p :c/recn {:v ?r})", "(?p :a/n8 ?x) ([?x 1] math-sum ?r)"),
+        ("(?p :c/rec {:v ?r})", "(?p :a/n ?x) ([?x 1] math-sum ?r)"),
+        ("(?p :c/k {:v ?r})", "(?p :a/n8 ?x) ([?x 1] math-sum ?r)"),
         // Through a variable `=` ties to what arithmetic makes.
         (
             "(?p :c/n ?r)",
-            "(?p :a/n8 ?x) ({:of ?x :with 1} math-sum ?s) (?r = ?s)",
+            "(?p :a/n8 ?x) ([?x 1] math-sum ?s) (?r = ?s)",
         ),
         (
             "(?p :c/i ?r)",
-            "(?p :a/n ?x) ({:of ?x :with 1} math-sum ?s) (?s = ?r)",
+            "(?p :a/n ?x) ([?x 1] math-sum ?s) (?s = ?r)",
         ),
     ] {
         for kind in ["deduce", "assert", "retract"] {
@@ -447,8 +407,8 @@ fn it_refuses_a_result_written_into_another_number_type_everywhere() {
         }
     }
     for document in [
-        "(view/html (?p :app/page [:h1 {:onclick (:app/n! {:n ?n})} ?t]) (?p :app/title ?t) (?p :a/n8 ?x) ({:of ?x :with 1} math-sum ?n))",
-        "(view/html (?p :app/page [:h1 {:onclick (:app/n8! {:n ?n})} ?t]) (?p :app/title ?t) (?p :a/n ?x) ({:of ?x :with 1} math-sum ?n))",
+        "(view/html (?p :app/page [:h1 {:onclick (:app/n! {:n ?n})} ?t]) (?p :app/title ?t) (?p :a/n8 ?x) ([?x 1] math-sum ?n))",
+        "(view/html (?p :app/page [:h1 {:onclick (:app/n8! {:n ?n})} ?t]) (?p :app/title ?t) (?p :a/n ?x) ([?x 1] math-sum ?n))",
     ] {
         let refused = refusals(document);
         if !refused_at_check(&refused) {
@@ -467,59 +427,23 @@ fn it_refuses_a_result_written_into_another_number_type_everywhere() {
 fn it_accepts_a_result_written_into_its_own_number_type_everywhere() {
     let mut wrong = Vec::new();
     for (head, body) in [
-        (
-            "(?p :c/n8 ?r)",
-            "(?p :a/n8 ?x) ({:of ?x :with 1} math-sum ?r)",
-        ),
-        (
-            "(?p :c/n16 ?r)",
-            "(?p :a/n16 ?x) ({:of ?x :times 2} math-product ?r)",
-        ),
-        (
-            "(?p :c/i8 ?r)",
-            "(?p :a/i8 ?x) ({:of ?x :subtract 1} math-difference ?r)",
-        ),
-        (
-            "(?p :c/f2 ?r)",
-            "(?p :a/f2 ?x) ({:of ?x :times 2} math-product ?r)",
-        ),
-        (
-            "(?p :c/f2 ?r)",
-            "(?p :a/f2 ?x) ({:of ?x :by 2} math-quotient ?r)",
-        ),
-        (
-            "(?p :c/f2 ?r)",
-            "(?p :a/n ?x) ({:of ?x :by 2} math-quotient ?r)",
-        ),
-        (
-            "(?p :c/f ?r)",
-            "(?p :a/n ?x) ({:of ?x :by 2} math-quotient ?r)",
-        ),
-        (
-            "(?p :c/i ?r)",
-            "(?p :a/n ?x) ({:of ?x :subtract 5} math-difference ?r)",
-        ),
+        ("(?p :c/n8 ?r)", "(?p :a/n8 ?x) ([?x 1] math-sum ?r)"),
+        ("(?p :c/n16 ?r)", "(?p :a/n16 ?x) ([?x 2] math-product ?r)"),
+        ("(?p :c/i8 ?r)", "(?p :a/i8 ?x) ([?x 1] math-difference ?r)"),
+        ("(?p :c/f2 ?r)", "(?p :a/f2 ?x) ([?x 2] math-product ?r)"),
+        ("(?p :c/f2 ?r)", "(?p :a/f2 ?x) ([?x 2] math-quotient ?r)"),
+        ("(?p :c/f2 ?r)", "(?p :a/n ?x) ([?x 2] math-quotient ?r)"),
+        ("(?p :c/f ?r)", "(?p :a/n ?x) ([?x 2] math-quotient ?r)"),
+        ("(?p :c/i ?r)", "(?p :a/n ?x) ([?x 5] math-difference ?r)"),
         ("(?p :c/i ?r)", "(?p :a/f ?x) ({:of ?x} math-floor ?r)"),
         (
             "(?p :c/n ?r)",
-            "(?p :a/n ?x) ({:of ?x :with 1} math-sum ?_n) ({:of ?_n :with 1} math-sum ?r)",
+            "(?p :a/n ?x) ([?x 1] math-sum ?_n) ([?_n 1] math-sum ?r)",
         ),
-        (
-            "(?p :dst/any ?r)",
-            "(?p :a/n8 ?x) ({:of ?x :with 1} math-sum ?r)",
-        ),
-        (
-            "(?p :c/n8 ?r)",
-            "(?p :a/n ?x) ({:of 1 :with 2} math-sum ?r)",
-        ),
-        (
-            "(?p :c/rec {:v ?r})",
-            "(?p :a/n8 ?x) ({:of ?x :with 1} math-sum ?r)",
-        ),
-        (
-            "(?p :c/k {:v ?r})",
-            "(?p :a/n ?x) ({:of ?x :with 1} math-sum ?r)",
-        ),
+        ("(?p :dst/any ?r)", "(?p :a/n8 ?x) ([?x 1] math-sum ?r)"),
+        ("(?p :c/n8 ?r)", "(?p :a/n ?x) ([1 2] math-sum ?r)"),
+        ("(?p :c/rec {:v ?r})", "(?p :a/n8 ?x) ([?x 1] math-sum ?r)"),
+        ("(?p :c/k {:v ?r})", "(?p :a/n ?x) ([?x 1] math-sum ?r)"),
     ] {
         for kind in ["deduce", "assert", "retract"] {
             let document = written(kind, head, body);
@@ -530,8 +454,8 @@ fn it_accepts_a_result_written_into_its_own_number_type_everywhere() {
         }
     }
     for document in [
-        "(view/html (?p :app/page [:h1 {:onclick (:app/n8! {:n ?n})} ?t]) (?p :app/title ?t) (?p :a/n8 ?x) ({:of ?x :with 1} math-sum ?n))",
-        "(view/html (?p :app/page [:h1 {:onclick (:app/n! {:n ?n})} ?t]) (?p :app/title ?t) (?p :a/n ?x) ({:of ?x :with 1} math-sum ?n))",
+        "(view/html (?p :app/page [:h1 {:onclick (:app/n8! {:n ?n})} ?t]) (?p :app/title ?t) (?p :a/n8 ?x) ([?x 1] math-sum ?n))",
+        "(view/html (?p :app/page [:h1 {:onclick (:app/n! {:n ?n})} ?t]) (?p :app/title ?t) (?p :a/n ?x) ([?x 1] math-sum ?n))",
     ] {
         let refused = refusals(document);
         if !refused.is_empty() {
@@ -561,27 +485,27 @@ async fn it_concludes_nothing_past_a_sized_types_range() -> Result<()> {
     let mut wrong = Vec::new();
     for (rule, read, expected) in [
         (
-            "(rule (deduce (?p :c/n8 ?r)) (?p :a/n8 ?x) ({:of ?x :with 100} math-sum ?r))",
+            "(rule (deduce (?p :c/n8 ?r)) (?p :a/n8 ?x) ([?x 100] math-sum ?r))",
             "(?p :c/n8-any ?v)",
             vec!["(x:2 :c/n8-any 120)"],
         ),
         (
-            "(rule (deduce (?p :c/rec {:v ?r})) (?p :a/n8 ?x) ({:of ?x :times 2} math-product ?r))",
+            "(rule (deduce (?p :c/rec {:v ?r})) (?p :a/n8 ?x) ([?x 2] math-product ?r))",
             "(?p :c/rec ?v)",
             vec!["x:2"],
         ),
         (
-            "(rule (deduce (?p :c/i8 ?r)) (?p :a/i8 ?x) ({:of ?x :with 100} math-sum ?r))",
+            "(rule (deduce (?p :c/i8 ?r)) (?p :a/i8 ?x) ([?x 100] math-sum ?r))",
             "(?p :c/i8 ?v)",
             vec!["x:3", "x:2"],
         ),
         (
-            "(rule (deduce (?p :c/i8 ?r)) (?p :a/i8 ?x) ({:of ?x :subtract 100} math-difference ?r))",
+            "(rule (deduce (?p :c/i8 ?r)) (?p :a/i8 ?x) ([?x 100] math-difference ?r))",
             "(?p :c/i8 ?v)",
             vec!["x:1", "x:3"],
         ),
         (
-            "(rule (deduce (?p :c/n16 ?r)) (?p :a/n16 ?x) ({:of ?x :with 10000} math-sum ?r))",
+            "(rule (deduce (?p :c/n16 ?r)) (?p :a/n16 ?x) ([?x 10000] math-sum ?r))",
             "(?p :c/n16 ?v)",
             vec!["x:2"],
         ),
@@ -635,7 +559,7 @@ async fn it_writes_nothing_past_a_sized_types_range() -> Result<()> {
     ])
     .await?;
     let rule = "(induce {:when   #{(?p :a/n8 ?x)
-                                   ({:of ?x :with 100} math-sum ?r)
+                                   ([?x 100] math-sum ?r)
                                    (unless (?p :c/n8 _))}
                          :assert #{(?p :c/n8 ?r)}})";
     let refused = refusals(rule);
@@ -663,9 +587,9 @@ async fn it_keeps_a_float_sum_tied_to_a_float_read_exact() -> Result<()> {
     .await?;
     let mut wrong = Vec::new();
     for read in [
-        "(query (deduce (my:row :my/row* [?p ?x])) (?p :a/f ?x) (?p :r/f ?a) (?p :r/f2 ?b) (?a = ?b) ({:of ?x :with 1} math-sum ?a))",
-        "(query (deduce (my:row :my/row* [?p ?x])) (?p :a/f ?x) (?p :r/f ?a) (?p :r/f2 ?b) (?a = ?b) ({:of ?x :with 1} math-sum ?a))",
-        "(query (deduce (my:row :my/row* [?p ?x])) (?p :a/f ?x) (?p :r/f ?a) ({:of ?x :with 1} math-sum ?a))",
+        "(query (deduce (my:row :my/row* [?p ?x])) (?p :a/f ?x) (?p :r/f ?a) (?p :r/f2 ?b) (?a = ?b) ([?x 1] math-sum ?a))",
+        "(query (deduce (my:row :my/row* [?p ?x])) (?p :a/f ?x) (?p :r/f ?a) (?p :r/f2 ?b) (?a = ?b) ([?x 1] math-sum ?a))",
+        "(query (deduce (my:row :my/row* [?p ?x])) (?p :a/f ?x) (?p :r/f ?a) ([?x 1] math-sum ?a))",
     ] {
         if refused_at_check(&refusals(read)) {
             continue;
@@ -690,8 +614,7 @@ async fn it_concludes_no_natural8_sum_through_an_equality_into_a_natural() -> Re
         ("xyz.a/n8", "x:2", Value::UnsignedInt(20)),
     ])
     .await?;
-    let rule =
-        "(rule (deduce (?p :c/n ?r)) (?p :a/n8 ?x) ({:of ?x :with 100} math-sum ?s) (?r = ?s))";
+    let rule = "(rule (deduce (?p :c/n ?r)) (?p :a/n8 ?x) ([?x 100] math-sum ?s) (?r = ?s))";
     if refused_at_check(&refusals(rule)) {
         return Ok(());
     }
@@ -717,8 +640,7 @@ async fn it_reads_no_natural8_record_field_past_its_range() -> Result<()> {
         ("xyz.a/n8", "x:2", Value::UnsignedInt(20)),
     ])
     .await?;
-    let rule =
-        "(rule (deduce (?p :c/rec {:v ?r})) (?p :a/n8 ?x) ({:of ?x :times 2} math-product ?r))";
+    let rule = "(rule (deduce (?p :c/rec {:v ?r})) (?p :a/n8 ?x) ([?x 2] math-product ?r))";
     anyhow::ensure!(refusals(rule).is_empty(), "{:?}", refusals(rule));
     notebook.submit(rule).await?;
     let mut wrong = Vec::new();
