@@ -594,6 +594,9 @@ What this changes for you:
   is shown as before.
 - A map is read only where a rule is shown, never to run a rule or to save. Where
   it cannot be fetched, the rule is shown as before.
+- A name in a quote, the `?who` of `'(call ?who)`, is a part of that value and no
+  variable of the rule, so it stays as it is whatever the rule calls its own
+  ([#2866](https://github.com/dialog-db/dialog-db/pull/2866)).
 - Rules stored before, rules built in Rust, and what a rule about syntax expands to
   have no map and are shown as before. Nor has a rule that says something the
   stored one does not hold, such as one condition twice or a count that nothing
