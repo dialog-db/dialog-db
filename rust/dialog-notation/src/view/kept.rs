@@ -263,9 +263,7 @@ impl Entry {
     /// that reaches it, and is weighed once.
     fn weight(&self) -> usize {
         let shapes = self.by.values().chain(&self.shaped);
-        let shapes: usize = shapes
-            .map(|shaped| shaped.weight(|shaped| weight(shaped)))
-            .sum();
+        let shapes: usize = shapes.map(|shaped| shaped.weight(weight)).sum();
         weight(&self.form) + shapes
     }
 

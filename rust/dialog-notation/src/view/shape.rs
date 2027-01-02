@@ -187,6 +187,7 @@ struct Once(Arc<Found>);
 #[derive(Default)]
 struct Found {
     lowers: OnceLock<Result<(), ShapeError>>,
+    #[cfg(feature = "repository")]
     weight: OnceLock<usize>,
 }
 

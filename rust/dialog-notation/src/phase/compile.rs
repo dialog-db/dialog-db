@@ -72,6 +72,7 @@ pub(crate) enum Lowers {
     Now,
     /// By the caller, of what it draws: a shape placed in another is drawn by
     /// the levels of that one alone.
+    #[cfg(feature = "repository")]
     Later,
 }
 
