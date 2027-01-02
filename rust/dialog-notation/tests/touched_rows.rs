@@ -39,7 +39,7 @@ const PAGE: &str = r#"
     (rule (deduce (p:1 :o/fix* ?i))
       (w:1 :w/lo ?lo) (w:1 :w/hi ?hi) (?i :i/key ?k)
       (?lo <= ?k) (?k < ?hi) (?i :i/body _))
-    (select (?p :o/fix* ?i))"#;
+    (?p :o/fix* ?i)"#;
 
 /// The items whose note is the body of one the page shows.
 const SHOWN_BY_PAGE: &str = r#"
@@ -49,7 +49,7 @@ const SHOWN_BY_PAGE: &str = r#"
       (?lo <= ?k) (?k < ?hi) (?i :i/body ?b))
     (rule (deduce (?i :o/row* {:k ?k :b ?b}))
       (?i :i/key ?k) (?i :i/a ?b) (p:1 :o/fixn* ?b))
-    (select (?i :o/row* {:k ?k :b ?b}))"#;
+    (?i :o/row* {:k ?k :b ?b})"#;
 
 /// The items whose body the page does not show.
 const HIDDEN_BY_PAGE: &str = r#"
@@ -59,7 +59,7 @@ const HIDDEN_BY_PAGE: &str = r#"
       (?lo <= ?k) (?k < ?hi) (?i :i/body ?b))
     (rule (deduce (?i :o/row* {:k ?k :b ?b}))
       (?i :i/key ?k) (?i :i/body ?b) (unless (p:1 :o/fixn* ?b)))
-    (select (?i :o/row* {:k ?k :b ?b}))"#;
+    (?i :o/row* {:k ?k :b ?b})"#;
 
 /// The items that are on, each with one setting: few, and found by a query
 /// that begins with every item.
@@ -67,14 +67,14 @@ const FEW_OF_MANY: &str = r#"
     (concept :o/row :the xyz.o/row :as {:k integer :b text})
     (rule (deduce (?i :o/row* {:k ?k :b ?b}))
       (w:1 :w/pre ?p) (?i :i/v "on") (?i :i/key ?k) (?i :i/body ?b))
-    (select {:i ?i :k ?k} (?i :i/key ?k) (?i :i/a ?a) (?i :o/row* {:k ?k :b ?b}))"#;
+    (query (deduce (my:row :my/row* {:i ?i :k ?k})) (?i :i/key ?k) (?i :i/a ?a) (?i :o/row* {:k ?k :b ?b}))"#;
 
 /// The same rows, by a query that begins with the few.
 const FEW_FIRST: &str = r#"
     (concept :o/row :the xyz.o/row :as {:k integer :b text})
     (rule (deduce (?i :o/row* {:k ?k :b ?b}))
       (w:1 :w/pre ?p) (?i :i/key ?k) (?i :i/body ?b))
-    (select {:i ?i} (?i :i/v "on") (?i :i/a ?a) (?i :o/row* {:k ?k :b ?b}))"#;
+    (query (deduce (my:row :my/row* {:i ?i})) (?i :i/v "on") (?i :i/a ?a) (?i :o/row* {:k ?k :b ?b}))"#;
 
 /// The items of the lists in a window over the lists.
 const LISTS: &str = r#"
@@ -84,7 +84,7 @@ const LISTS: &str = r#"
       (?lo <= ?r) (?r < ?hi) (?l :l/body ?t))
     (rule (deduce (?i :o/row* {:k ?k :b ?t :n ?n}))
       (?i :i/key ?k) (?i :i/a ?n) (?i :i/list ?l) (?l :o/shown ?t))
-    (select (?i :o/row* {:k ?k :b ?t :n ?n}))"#;
+    (?i :o/row* {:k ?k :b ?t :n ?n})"#;
 
 /// A query kept live beside the branch it reads.
 struct Kept {

@@ -30,7 +30,7 @@ const FACTS: &str =
     "(assert (s:1 :s/case* {:rank 2 :state :b})) (assert (s:1 :s/case* {:rank 1 :state :a}))
     (assert (s:2 :s/case* {:rank 3 :state :b})) (assert (s:1 :s/less* {:rank 4 :state :a}))";
 
-const PICK: &str = "(select (?s :s/pick ?v))";
+const PICK: &str = "(?s :s/pick ?v)";
 
 /// The rule is taken as written, whichever elector picks and however the
 /// listed field is read, and answers the same whatever is written first.
@@ -82,12 +82,12 @@ async fn it_takes_one_into_a_collection_and_a_set() -> Result<()> {
     for (head, read, rows) in [
         (
             ":s/keyed* {\"x\" ?c}",
-            "(select (s:1 :s/keyed* {?k ?v}))",
+            "(s:1 :s/keyed* {?k ?v})",
             ["(s:1 :s/keyed* {\"x\" :a})", "(s:1 :s/keyed* {\"x\" :b})"],
         ),
         (
             ":s/set* ?c",
-            "(select (s:1 :s/set* ?v))",
+            "(s:1 :s/set* ?v)",
             ["(s:1 :s/set* :a)", "(s:1 :s/set* :b)"],
         ),
     ] {
@@ -181,7 +181,7 @@ async fn it_elects_no_case_a_peer_writes_that_is_not_listed() -> Result<()> {
                 here.submit(&rule).await?;
             }
             assert_eq!(
-                here.submitted("(select (s:3 :s/wide* ?v))").await?.0,
+                here.submitted("(s:3 :s/wide* ?v)").await?.0,
                 ["(s:3 :s/wide* {:rank 0 :state :z})"],
                 "it is there, for a concept that takes any case"
             );

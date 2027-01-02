@@ -7,6 +7,9 @@
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
+#[path = "support/row.rs"]
+mod row;
+
 use anyhow::{Context as _, Result};
 use dialog_notation::compiler::check;
 use dialog_notation::live::Live;
@@ -74,7 +77,7 @@ async fn answers(rules: &str, select: &str) -> Result<[Vec<String>; 3]> {
             notebook.submit(step).await?;
         }
         if let Some(rows) = standing.poll(&notebook.operator).await? {
-            followed = rows.iter().map(ToString::to_string).collect();
+            followed = rows.iter().map(row::value).collect();
             followed.sort();
         }
         *found = notebook.submit(select).await?.0;
@@ -92,7 +95,7 @@ fn counted(head: &str, more: &str) -> String {
 
 #[dialog_common::test]
 async fn it_takes_a_count_for_a_variable_like_any_other() -> Result<()> {
-    let one = "(select (?l :out/one ?v))";
+    let one = "(?l :out/one ?v)";
     let badges = ["(l:1 :out/badge* g:2)", "(l:2 :out/badge* g:0)"];
     let more = ["(l:1 :out/badge* g:3)", "(l:2 :out/badge* g:0)"];
     let more_than_none = format!(
@@ -103,19 +106,19 @@ async fn it_takes_a_count_for_a_variable_like_any_other() -> Result<()> {
         // A value that joins, either way round.
         (
             counted("(?l :out/badge* ?b)", "(?b :badge/at ?c)"),
-            "(select (?l :out/badge* ?b))",
+            "(?l :out/badge* ?b)",
             badges.as_slice(),
             more.as_slice(),
         ),
         (
             counted("(?b :out/badge* ?l)", "(?b :badge/at ?c)"),
-            "(select (?b :out/badge* ?l))",
+            "(?b :out/badge* ?l)",
             &["(g:0 :out/badge* l:2)", "(g:2 :out/badge* l:1)"],
             &["(g:0 :out/badge* l:2)", "(g:3 :out/badge* l:1)"],
         ),
         // One a formula takes.
         (
-            counted("(?l :out/one ?s)", "([?c 1] math-sum ?s)"),
+            counted("(?l :out/one ?s)", "({:of ?c :with 1} math-sum ?s)"),
             one,
             &["(l:1 :out/one 3)", "(l:2 :out/one 1)"],
             &["(l:1 :out/one 4)", "(l:2 :out/one 1)"],
@@ -145,7 +148,7 @@ async fn it_takes_a_count_for_a_variable_like_any_other() -> Result<()> {
         ),
         (
             more_than_none,
-            "(select (?l :out/two ?v))",
+            "(?l :out/two ?v)",
             &["(l:1 :out/two {:n 2})"],
             &["(l:1 :out/two {:n 3})"],
         ),
@@ -177,15 +180,15 @@ async fn it_takes_a_count_for_a_variable_like_any_other() -> Result<()> {
         // In a select alone.
         (
             String::new(),
-            "(select {:l ?l :x ?x} (?l :list/name ?x) (?l :list/item* ?i) (?c = (count ?i)) \
+            "(query (deduce (my:row :my/row* {:l ?l :x ?x})) (?l :list/name ?x) (?l :list/item* ?i) (?c = (count ?i)) \
              (unless (?l :list/cap ?c)))",
             &["{:l l:2 :x \"b\"}"],
             &["{:l l:1 :x \"a\"}", "{:l l:2 :x \"b\"}"],
         ),
         (
             String::new(),
-            "(select {:l ?l :x ?x} (?l :list/name ?x) (?l :list/item* ?i) (?c = (count ?i)) \
-             ([?c 1] math-sum ?s) (_ :badge/at ?s))",
+            "(query (deduce (my:row :my/row* {:l ?l :x ?x})) (?l :list/name ?x) (?l :list/item* ?i) (?c = (count ?i)) \
+             ({:of ?c :with 1} math-sum ?s) (_ :badge/at ?s))",
             &["{:l l:1 :x \"a\"}"],
             &[],
         ),
@@ -255,7 +258,7 @@ async fn it_counts_whatever_the_things_are_called() -> Result<()> {
     ];
     for (board, list, item) in named {
         let rule = rule(board, list, item);
-        let [before, more, after] = answers(&rule, "(select (?x :out/one ?n))").await?;
+        let [before, more, after] = answers(&rule, "(?x :out/one ?n)").await?;
         assert_eq!(before, ["(b:1 :out/one 2)"], "{rule}");
         assert_eq!(more, ["(b:1 :out/one 3)"], "{rule}");
         assert_eq!(after, before, "{rule}");
@@ -291,7 +294,7 @@ async fn it_says_that_a_count_read_is_told_by_an_entity() -> Result<()> {
          (rule (deduce (?each :app/count (count ?i))) (?each :list/of _) \
          (?each :list/cap ?b) (?o :list/cap ?b) (?o :list/item* ?i)) \
          (rule (deduce (?l :out/one [?b ?n])) (?l :list/cap ?b) (?l :app/count ?n) (?n > 1))";
-    let [before, more, _] = answers(apart, "(select (?x :out/one ?n))").await?;
+    let [before, more, _] = answers(apart, "(?x :out/one ?n)").await?;
     assert_eq!(before, ["(l:1 :out/one [2 2])", "(l:2 :out/one [2 2])"]);
     assert_eq!(more, ["(l:1 :out/one [2 3])", "(l:2 :out/one [2 3])"]);
     Ok(())
@@ -310,11 +313,13 @@ async fn it_takes_the_greatest_for_a_variable_like_any_other() -> Result<()> {
         let when = format!("{LED} {named} (?held :list/item* ?top)");
         let shown = |top: &str| vec![format!("{{:board b:1 :held l:1 :top {top}}}")];
         let expected = [shown(first), shown(then), shown(first)];
-        let select = format!("(select {{:board ?b :held ?held :top ?top}} {when})");
+        let select = format!(
+            "(query (deduce (my:row :my/row* {{:board ?b :held ?held :top ?top}})) {when})"
+        );
         assert_eq!(answers("", &select).await?, expected, "{select}");
 
         let rule = format!("(rule (deduce (?b :out/one* {{:held ?held :top ?top}})) {when})");
-        let concluded = "(select {:board ?b :held ?held :top ?top} \
+        let concluded = "(query (deduce (my:row :my/row* {:board ?b :held ?held :top ?top})) \
                          (?b :out/one* {:held ?held :top ?top}))";
         assert_eq!(answers(&rule, concluded).await?, expected, "{rule}");
     }

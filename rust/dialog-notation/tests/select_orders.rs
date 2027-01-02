@@ -142,7 +142,7 @@ async fn it_answers_alike_whichever_fact_a_select_shows() -> Result<()> {
         let expected: BTreeSet<String> = expected.iter().map(|of| of.to_string()).collect();
         for order in orders(premises) {
             let body = order.join(" ");
-            let ask = Some("(select (?p :o/v ?v))");
+            let ask = Some("(?p :o/v ?v)");
             let mut forms = vec![
                 (format!("(rule (deduce (?p :o/v true)) {body})"), ask),
                 (
@@ -165,10 +165,10 @@ async fn it_answers_alike_whichever_fact_a_select_shows() -> Result<()> {
     Ok(())
 }
 
-/// A select that begins with a premise that is no fact is refused, whatever
-/// premise it is, saying what to write first, which then runs.
+/// A condition that is no fact shows nothing by itself, and is refused saying
+/// what does.
 #[dialog_common::test]
-async fn it_refuses_a_select_that_begins_with_no_fact() -> Result<()> {
+async fn it_refuses_a_condition_asked_by_itself() -> Result<()> {
     for first in [
         "(?t = ?w)",
         "(?h = {:a 1})",
@@ -180,36 +180,19 @@ async fn it_refuses_a_select_that_begins_with_no_fact() -> Result<()> {
         "(unless (?p :a/n _))",
         "(unless (?t = ?w))",
     ] {
-        for (form, select) in [
-            (
-                format!("(select {first} (?p :a/t ?t))"),
-                Some(format!("(select {{:p ?p :t ?t}} {first} (?p :a/t ?t))")),
-            ),
-            (format!("(select {first})"), None),
-        ] {
-            let mut notebook = Notebook::open().await?;
-            notebook.submit(FACTS).await?;
-            let error = notebook.submit(&form).await.expect_err(&form);
-            let said = format!("{error:#}");
-            assert!(said.contains("line 1, column 9"), "{form}: {said}");
-            assert!(said.contains(first), "{form}: {said}");
-            assert!(
-                said.contains(select.as_deref().unwrap_or("(?t :rel ?v)")),
-                "{form}: {said}"
-            );
-            let error = error.downcast::<Error>()?;
-            assert!(
-                matches!(&error, Error::Unshown(_, shown) if *shown == select),
-                "{form}: {error:?}"
-            );
-        }
+        let mut notebook = Notebook::open().await?;
+        notebook.submit(FACTS).await?;
+        let error = notebook.submit(first).await.expect_err(first);
+        assert!(format!("{error:#}").contains(first), "{first}: {error:#}");
+        let error = error.downcast::<Error>()?;
+        assert!(
+            matches!(&error, Error::Unshown(said) if said == first),
+            "{first}: {error:?}"
+        );
     }
     // What is no premise at all is no form, as before.
     let mut notebook = Notebook::open().await?;
-    let error = notebook
-        .submit("(select (nothing ?t))")
-        .await
-        .expect_err("no form");
+    let error = notebook.submit("(nothing ?t)").await.expect_err("no form");
     let error = error.downcast::<Error>()?;
     assert!(matches!(&error, Error::Unknown(_)), "{error:?}");
     Ok(())

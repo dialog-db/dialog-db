@@ -17,6 +17,9 @@ use dialog_peer::{Peer, Session};
 use dialog_repository::Branch;
 use dialog_storage::provider::storage::VolatileSpace;
 
+#[path = "row.rs"]
+pub mod row;
+
 /// Panics where `message`, said of the document `text`, names what the
 /// notation made and the author did not write: a variable the compiler
 /// made, `?[2]` or `?v[1]`, or a name in the notation's own namespace,
@@ -257,7 +260,7 @@ impl<E: dialog_notation::apply::Writer> Notebook<E> {
         let mut report: Vec<String> = Vec::new();
         for form in applied.answers.forms {
             let rows = form.answered.map_err(live)?;
-            report.extend(rows.iter().map(ToString::to_string));
+            report.extend(rows.iter().map(row::value));
         }
         // Sorted, so a report reads the same whatever order the rows came
         // in, and never deduplicated: an answer given twice is seen twice.

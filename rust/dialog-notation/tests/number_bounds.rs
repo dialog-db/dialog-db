@@ -114,10 +114,10 @@ async fn compared(word: &str, many: &str) -> Result<Vec<String>> {
             for (select, expected) in [
                 (asking(&format!("{is} {test}")), &met),
                 (asking(&format!("{is} (unless {test})")), &unmet),
-                (format!("(select (?p :o/r{name} true))"), &met),
-                (format!("(select (?p :o/s{name} true))"), &met),
-                (format!("(select (?p :o/u{name} true))"), &unmet),
-                (format!("(select (?p :k/c{name} {{:x ?p}}))"), &met),
+                (format!("(?p :o/r{name} true)"), &met),
+                (format!("(?p :o/s{name} true)"), &met),
+                (format!("(?p :o/u{name} true)"), &unmet),
+                (format!("(?p :k/c{name} {{:x ?p}})"), &met),
             ] {
                 asked.push((select, expected.clone()));
             }

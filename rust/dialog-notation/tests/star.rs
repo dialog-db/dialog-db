@@ -233,11 +233,11 @@ async fn it_supersedes_an_unstarred_relation_and_adds_to_a_starred_one() -> Resu
         )
         .await?;
     assert_eq!(
-        rows(&mut notebook, "(select (?t :todo/title ?title))").await?,
+        rows(&mut notebook, "(?t :todo/title ?title)").await?,
         [r#"(todo:1 :todo/title "Buy oat milk")"#]
     );
     assert_eq!(
-        rows(&mut notebook, "(select (?t :todo/tag* ?tag))").await?,
+        rows(&mut notebook, "(?t :todo/tag* ?tag)").await?,
         [
             r#"(todo:1 :todo/tag* "home")"#,
             r#"(todo:1 :todo/tag* "shop")"#
@@ -252,11 +252,11 @@ async fn it_supersedes_an_unstarred_relation_and_adds_to_a_starred_one() -> Resu
         .submit(r#"(:todo/label! {:todo todo:1 :tag "urgent"})"#)
         .await?;
     assert_eq!(
-        rows(&mut notebook, "(select (?t :todo/title ?title))").await?,
+        rows(&mut notebook, "(?t :todo/title ?title)").await?,
         [r#"(todo:1 :todo/title "Call the plumber")"#]
     );
     assert_eq!(
-        rows(&mut notebook, "(select (?t :todo/tag* ?tag))").await?,
+        rows(&mut notebook, "(?t :todo/tag* ?tag)").await?,
         [
             r#"(todo:1 :todo/tag* "home")"#,
             r#"(todo:1 :todo/tag* "shop")"#,
@@ -269,7 +269,7 @@ async fn it_supersedes_an_unstarred_relation_and_adds_to_a_starred_one() -> Resu
         .submit(r#"(retract (todo:1 :todo/tag* "shop"))"#)
         .await?;
     assert_eq!(
-        rows(&mut notebook, "(select (?t :todo/tag* ?tag))").await?,
+        rows(&mut notebook, "(?t :todo/tag* ?tag)").await?,
         [
             r#"(todo:1 :todo/tag* "home")"#,
             r#"(todo:1 :todo/tag* "urgent")"#
@@ -279,7 +279,7 @@ async fn it_supersedes_an_unstarred_relation_and_adds_to_a_starred_one() -> Resu
         .submit(r#"(retract (todo:1 :todo/title "Call the plumber"))"#)
         .await?;
     assert_eq!(
-        rows(&mut notebook, "(select (?t :todo/title ?title))").await?,
+        rows(&mut notebook, "(?t :todo/title ?title)").await?,
         Vec::<String>::new()
     );
     Ok(())
@@ -325,7 +325,7 @@ async fn it_reads_a_command_premise_with_no_subject() -> Result<()> {
         .await?;
     notebook.submit("(:todo/done! {:todo todo:1})").await?;
     assert_eq!(
-        rows(&mut notebook, "(select (?t :todo/status ?s))").await?,
+        rows(&mut notebook, "(?t :todo/status ?s)").await?,
         ["(todo:1 :todo/status :done)"]
     );
 
@@ -361,7 +361,7 @@ const CARDS: &str = r#"
       (?d :doc/shared* {:rank ?r :title ?t}))"#;
 
 /// The card a select answers, for each document, sorted.
-const CARD: &str = "(select (?d :doc/card {:rank ?r :title ?t}))";
+const CARD: &str = "(?d :doc/card {:rank ?r :title ?t})";
 
 /// A card's row as the select answers it.
 fn card(doc: &str, rank: u32, title: &str) -> String {
@@ -531,11 +531,7 @@ async fn it_elects_by_max_on_a_relation_written_in_full() -> Result<()> {
         .submit(r#"(assert (doc:a :doc/shared* {:rank 2 :title "Zebra"}))"#)
         .await?;
     assert_eq!(
-        rows(
-            &mut notebook,
-            "(select (?d :app-doc/card {:rank ?r :title ?t}))"
-        )
-        .await?,
+        rows(&mut notebook, "(?d :app-doc/card {:rank ?r :title ?t})").await?,
         [r#"(doc:a :app-doc/card {:rank 10 :title "Ant"})"#]
     );
     Ok(())
@@ -585,32 +581,20 @@ async fn it_filters_on_the_elected_record_after_the_election() -> Result<()> {
     notebook.submit(ZEBRA).await?;
     notebook.submit(ANT).await?;
     assert_eq!(
-        rows(
-            &mut notebook,
-            r#"(select (?d :doc/card {:rank ?r :title "Ant"}))"#
-        )
-        .await?,
+        rows(&mut notebook, r#"(?d :doc/card {:rank ?r :title "Ant"})"#).await?,
         [card("doc:a", 10, "Ant")]
     );
     assert_eq!(
-        rows(
-            &mut notebook,
-            "(select (?d :doc/card {:rank 10 :title ?t}))"
-        )
-        .await?,
+        rows(&mut notebook, "(?d :doc/card {:rank 10 :title ?t})").await?,
         [card("doc:a", 10, "Ant")]
     );
     assert_eq!(
-        rows(
-            &mut notebook,
-            r#"(select (?d :doc/card {:rank ?r :title "Zebra"}))"#
-        )
-        .await?,
+        rows(&mut notebook, r#"(?d :doc/card {:rank ?r :title "Zebra"})"#).await?,
         Vec::<String>::new(),
         "the losing title is no card"
     );
     assert_eq!(
-        rows(&mut notebook, "(select (?d :doc/card {:rank 2 :title ?t}))").await?,
+        rows(&mut notebook, "(?d :doc/card {:rank 2 :title ?t})").await?,
         Vec::<String>::new(),
         "the losing rank is no card"
     );
@@ -631,11 +615,9 @@ async fn it_picks_a_record_in_the_layer_the_head_names() -> Result<()> {
     .await?;
     book.submit("(assert (x:1 :a/rank* 4)) (assert (x:1 :a/rank* 3))")
         .await?;
-    let (plain, _) = book.submit("(select (?t :a/best {:rank ?r}))").await?;
+    let (plain, _) = book.submit("(?t :a/best {:rank ?r})").await?;
     assert_eq!(plain, Vec::<String>::new());
-    let (there, _) = book
-        .submit("(select (?t :a/best {:rank ?r} :in :session))")
-        .await?;
+    let (there, _) = book.submit("(?t :a/best {:rank ?r} :in :session)").await?;
     assert_eq!(there.len(), 1, "{there:?}");
     assert!(there[0].contains(":rank 4"), "{there:?}");
     Ok(())
@@ -657,8 +639,8 @@ async fn it_picks_among_values_of_several_types() -> Result<()> {
         r#"(assert (x:1 :a/rank* 3)) (assert (x:1 :a/rank* "b")) (assert (x:1 :a/rank* -2.5))"#,
     )
     .await?;
-    let found = rows(&mut book, "(select (?t :a/best {:rank ?r}))").await?;
-    let read = rows(&mut book, "(select (?t :a/rank* (max ?r)))").await?;
+    let found = rows(&mut book, "(?t :a/best {:rank ?r})").await?;
+    let read = rows(&mut book, "(?t :a/rank* (max ?r))").await?;
     assert_eq!(found, ["(x:1 :a/best {:rank 3})"]);
     assert_eq!(
         read,
@@ -672,9 +654,7 @@ async fn it_picks_among_values_of_several_types() -> Result<()> {
 /// `attribute`.
 async fn rules_reading(notebook: &mut Notebook, attribute: &str) -> Result<Vec<String>> {
     let rows = notebook
-        .submit(
-            "(concept :rule/reads :the dialog.rule/reads :as any) (select (?r :rule/reads* ?v))",
-        )
+        .submit("(concept :rule/reads :the dialog.rule/reads :as any) (?r :rule/reads* ?v)")
         .await?
         .0;
     let mut rules: Vec<String> = rows

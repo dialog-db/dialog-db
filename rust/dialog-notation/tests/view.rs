@@ -374,10 +374,10 @@ async fn asked_items(notebook: &mut Notebook) -> Result<Vec<(String, String)>> {
         Some((entity.to_string(), value.to_string()))
     };
     let (titles, _) = notebook
-        .submit("(select [?t ?title] (?t :todo/title ?title) (?t :todo/list list:home))")
+        .submit("(query (deduce (my:row :my/row* [?t ?title])) (?t :todo/title ?title) (?t :todo/list list:home))")
         .await?;
     let (states, _) = notebook
-        .submit("(select [?t ?s] (?t :todo/state ?s) (?t :todo/list list:home))")
+        .submit("(query (deduce (my:row :my/row* [?t ?s])) (?t :todo/state ?s) (?t :todo/list list:home))")
         .await?;
     let states: std::collections::BTreeMap<String, String> =
         states.iter().filter_map(|row| value(row)).collect();
@@ -412,7 +412,7 @@ async fn the_card_asked(asked: bool) -> Result<(Vec<Stepped>, Vec<Evaluated>)> {
     let mut card = Page::new(
         &notebook,
         &[CONCEPTS, CARD],
-        "(select (list:home :list/card {:html ?card}))",
+        "(list:home :list/card {:html ?card})",
     )?;
     let mut log = Vec::new();
 
@@ -629,7 +629,7 @@ async fn drawn_through(row: &str) -> Result<(String, Vec<Vec<String>>)> {
     let mut page = Page::new(
         &notebook,
         &[CONCEPTS, &rows_of(row)],
-        "(select (list:home :list/rows {:html ?h}))",
+        "(list:home :list/rows {:html ?h})",
     )?;
     page.step(&notebook).await?;
     let first = page.html();
@@ -717,7 +717,7 @@ async fn it_draws_a_placed_card_with_a_list_for_each_thing() -> Result<()> {
     .await?;
     let mut pages = Vec::new();
     for page in ["lists", "whole", "merged"] {
-        let select = format!("(select (page:1 :page/{page} {{:html ?h}}))");
+        let select = format!("(page:1 :page/{page} {{:html ?h}})");
         pages.push(Page::new(&notebook, &[CONCEPTS, CARDS], &select)?);
     }
     for (change, cards, merged) in [
@@ -832,11 +832,7 @@ async fn it_maintains_a_row_whose_chips_are_collected() -> Result<()> {
            (assert (task:2 :task/title "Call mum"))"#,
     )
     .await?;
-    let mut rows = Page::new(
-        &notebook,
-        &[TASKS, TAGGED],
-        "(select (?t :task/row {:html ?row}))",
-    )?;
+    let mut rows = Page::new(&notebook, &[TASKS, TAGGED], "(?t :task/row {:html ?row})")?;
     rows.step(&notebook).await?;
     assert_eq!(
         rows.html(),
@@ -888,11 +884,7 @@ async fn it_drives_a_view_with_a_collected_part_as_the_layers_do() -> Result<()>
            (assert (task:1 :task/tag* "errand"))"#,
     )
     .await?;
-    let mut page = Page::new(
-        &notebook,
-        &[TASKS, TAGGED],
-        "(select (?t :task/row {:html ?row}))",
-    )?;
+    let mut page = Page::new(&notebook, &[TASKS, TAGGED], "(?t :task/row {:html ?row})")?;
     assert_eq!(
         page.step(&notebook).await?.edits,
         ["insert task:1", "insert task:1/errand"]
@@ -994,7 +986,7 @@ async fn it_maintains_a_view_nested_two_levels_deep() -> Result<()> {
     let mut card = Page::new(
         &notebook,
         &[BOARD, BOARD_VIEWS],
-        "(select (?l :shelf/card {:html ?card}))",
+        "(?l :shelf/card {:html ?card})",
     )?;
     card.step(&notebook).await?;
     assert_eq!(
@@ -1064,7 +1056,7 @@ async fn it_shows_a_count_in_a_view() -> Result<()> {
     )
     .await?;
     let (answers, _) = notebook
-        .submit("(select (list:home :list/summary {:html ?card}))")
+        .submit("(list:home :list/summary {:html ?card})")
         .await?;
     assert_eq!(
         answers,
@@ -1076,7 +1068,7 @@ async fn it_shows_a_count_in_a_view() -> Result<()> {
     )
     .await?;
     let (answers, _) = notebook
-        .submit("(select (list:home :list/summary {:html ?card}))")
+        .submit("(list:home :list/summary {:html ?card})")
         .await?;
     assert_eq!(
         answers,
@@ -1102,18 +1094,14 @@ async fn it_counts_in_a_concepts_field() -> Result<()> {
         &format!("{OPEN}\n(assert (list:home :list/name \"Home\"))"),
     )
     .await?;
-    let (answers, _) = notebook
-        .submit("(select (list:home :list/open {:n ?n}))")
-        .await?;
+    let (answers, _) = notebook.submit("(list:home :list/open {:n ?n})").await?;
     assert_eq!(answers, ["(list:home :list/open {:n 0})"]);
     write(
         &mut notebook,
         r#"(assert (todo:1 :todo/list list:home :todo/title "Buy milk" :todo/state :open))"#,
     )
     .await?;
-    let (answers, _) = notebook
-        .submit("(select (list:home :list/open {:n ?n}))")
-        .await?;
+    let (answers, _) = notebook.submit("(list:home :list/open {:n ?n})").await?;
     assert_eq!(answers, ["(list:home :list/open {:n 1})"]);
     Ok(())
 }
@@ -1148,7 +1136,7 @@ async fn it_maintains_the_notebook_page_by_position() -> Result<()> {
     let mut page = Page::new(
         &notebook,
         &[CORE, &sketch, NOTEBOOK_VIEWS],
-        "(select (notebook:1 :notebook/ui {:html ?ui}))",
+        "(notebook:1 :notebook/ui {:html ?ui})",
     )?;
     page.step(&notebook).await?;
     let empty = r#"<notebook-save style="display: block;"><tonk-notebook data-subject="notebook:1" data-notebook="notebook:1" title="Plan" style="display: block;"><div class="notebook-data" hidden=""><div class="notebook-order"></div><div class="notebook-block-rows"></div></div></tonk-notebook></notebook-save>"#;
@@ -1188,7 +1176,7 @@ async fn it_maintains_an_index_as_one_container() -> Result<()> {
     let mut index = Page::new(
         &notebook,
         &[CORE, &sketch, NOTEBOOK_VIEWS],
-        "(select (?d :notebook/directory {:html ?directory}))",
+        "(?d :notebook/directory {:html ?directory})",
     )?;
     index.step(&notebook).await?;
     assert_eq!(index.html(), r#"<div class="notebook-index"></div>"#);
@@ -1236,27 +1224,27 @@ async fn it_lays_out_every_view_of_the_sketches() -> Result<()> {
     for (documents, asked) in [
         (
             [CORE, notebook_sketch.as_str(), NOTEBOOK_VIEWS],
-            "(select (?n :notebook/ui {:html ?ui}))",
+            "(?n :notebook/ui {:html ?ui})",
         ),
         (
             [CORE, notebook_sketch.as_str(), NOTEBOOK_VIEWS],
-            "(select (?d :notebook/directory {:html ?d}))",
+            "(?d :notebook/directory {:html ?d})",
         ),
         (
             [CORE, notebook_sketch.as_str(), NOTEBOOK_VIEWS],
-            "(select (?site :notebook/index-page {:html ?page}))",
+            "(?site :notebook/index-page {:html ?page})",
         ),
         (
             [CORE, notebook_sketch.as_str(), NOTEBOOK_VIEWS],
-            "(select (?site :notebook/page {:html ?page}))",
+            "(?site :notebook/page {:html ?page})",
         ),
         (
             [CORE, table_sketch.as_str(), TABLE_VIEWS],
-            "(select (?t :table/ui {:html ?ui}))",
+            "(?t :table/ui {:html ?ui})",
         ),
         (
             [CORE, table_sketch.as_str(), TABLE_VIEWS],
-            "(select (?d :table/directory {:html ?d}))",
+            "(?d :table/directory {:html ?d})",
         ),
     ] {
         let subscription = subscription_of(&documents, asked)?;
@@ -1308,7 +1296,7 @@ async fn it_renders_the_tables_page_and_directory() -> Result<()> {
     let mut all = Page::new(
         &notebook,
         &[CORE, &sketch, TABLE_VIEWS],
-        "(select (?d :table/directory {:html ?d}))",
+        "(?d :table/directory {:html ?d})",
     )?;
     all.step(&notebook).await?;
     assert_eq!(all.html(), r#"<div class="table-directory"></div>"#);
@@ -1317,7 +1305,7 @@ async fn it_renders_the_tables_page_and_directory() -> Result<()> {
     let mut one = Page::new(
         &notebook,
         &[CORE, &sketch, TABLE_VIEWS],
-        "(select (id:table/book :table/ui {:html ?ui}))",
+        "(id:table/book :table/ui {:html ?ui})",
     )?;
     one.step(&notebook).await?;
     let written = one.html();
@@ -1360,7 +1348,7 @@ async fn it_renames_a_sheet_through_the_tables_page() -> Result<()> {
     let mut one = Page::new(
         &notebook,
         &[CORE, &sketch, TABLE_VIEWS],
-        "(select (id:table/book :table/ui {:html ?ui}))",
+        "(id:table/book :table/ui {:html ?ui})",
     )?;
     let first = one.step(&notebook).await?;
     assert!(
@@ -1423,7 +1411,7 @@ async fn it_joins_the_parts_of_an_attribute_written_as_a_list() -> Result<()> {
     let mut shown = Page::new(
         &notebook,
         &[CONCEPTS, link],
-        "(select (list:home :list/link {:html ?link}))",
+        "(list:home :list/link {:html ?link})",
     )?;
     shown.step(&notebook).await?;
     assert_eq!(
@@ -1468,7 +1456,7 @@ async fn it_renders_a_view_asked_once() -> Result<()> {
     )
     .await?;
     let (report, _) = notebook
-        .submit("(select (list:home :list/card {:html ?card}))")
+        .submit("(list:home :list/card {:html ?card})")
         .await?;
     assert_eq!(
         report,
@@ -1476,10 +1464,7 @@ async fn it_renders_a_view_asked_once() -> Result<()> {
             r#"(list:home :list/card {:html [:article [:h2 "Home"] [:ul [:li {:class :open :id todo:1} "Buy milk"]]]})"#
         ]
     );
-    let subscription = subscription_of(
-        &[CONCEPTS, CARD],
-        "(select (list:home :list/card {:html ?card}))",
-    )?;
+    let subscription = subscription_of(&[CONCEPTS, CARD], "(list:home :list/card {:html ?card})")?;
     let (places, frame) = Live::new(notebook.branch.clone())
         .once(&subscription, &dialog_html::policies(), &notebook.operator)
         .await?;
@@ -1621,7 +1606,7 @@ async fn a_document_may_define_a_macro_named_app_view() -> Result<()> {
                         :assert #{(?f :syntax-expansion* `(rule (deduce ?head) ?premise))}} @name :app/view)
                (app/view (?c :card/heading {:title ?t}) (?c :card/title ?t))
                (assert (card:a :card/title "one"))
-               (select (?c :card/heading {:title ?t}))"#,
+               (?c :card/heading {:title ?t})"#,
         )
         .await?;
     assert!(
@@ -1733,7 +1718,7 @@ async fn authored_view(notebook: &Notebook, asked: &str) -> Result<Page> {
 #[dialog_common::test]
 async fn it_repeats_a_span_per_author() -> Result<()> {
     let mut notebook = authored(&["Bo", "Ann"]).await?;
-    let mut view = authored_view(&notebook, "(select (?t :todo/byline {:html ?line}))").await?;
+    let mut view = authored_view(&notebook, "(?t :todo/byline {:html ?line})").await?;
     assert_eq!(
         view.html(),
         "<li>Buy milk<span>Ann</span><span>Bo</span></li>"
@@ -1751,7 +1736,7 @@ async fn it_repeats_a_span_per_author() -> Result<()> {
 #[dialog_common::test]
 async fn it_repeats_the_li_per_author_when_its_attribute_names_one() -> Result<()> {
     let notebook = authored(&["Ann", "Bo"]).await?;
-    let view = authored_view(&notebook, "(select (?t :todo/each {:html ?line}))").await?;
+    let view = authored_view(&notebook, "(?t :todo/each {:html ?line})").await?;
     assert_eq!(
         view.html(),
         r#"<ul><li data-for="Ann">Buy milk<span>Ann</span></li><li data-for="Bo">Buy milk<span>Bo</span></li></ul>"#
@@ -1764,7 +1749,7 @@ async fn it_repeats_the_li_per_author_when_its_attribute_names_one() -> Result<(
 #[dialog_common::test]
 async fn it_repeats_disjoint_holes_apart() -> Result<()> {
     let notebook = authored(&["Ann", "Bo"]).await?;
-    let view = authored_view(&notebook, "(select (?t :todo/apart {:html ?line}))").await?;
+    let view = authored_view(&notebook, "(?t :todo/apart {:html ?line})").await?;
     assert_eq!(
         view.html(),
         "<li><b>Ann</b><b>Bo</b><i>Ann</i><i>Bo</i></li>"
@@ -1777,7 +1762,7 @@ async fn it_repeats_disjoint_holes_apart() -> Result<()> {
 #[dialog_common::test]
 async fn it_never_shows_one_author_for_several() -> Result<()> {
     let mut notebook = authored(&["Mia"]).await?;
-    let mut view = authored_view(&notebook, "(select (?t :todo/byline {:html ?line}))").await?;
+    let mut view = authored_view(&notebook, "(?t :todo/byline {:html ?line})").await?;
     let mut authors = vec!["Mia"];
     for (change, name, added) in [
         ("assert", "Zed", true),
@@ -1833,18 +1818,15 @@ fn reversed(frame: Vec<Broadcast>) -> Vec<Broadcast> {
 async fn it_renders_the_same_for_both_orders_of_the_author_rows() -> Result<()> {
     let forward = authored(&["Ann", "Bo"]).await?;
     let backward = authored(&["Bo", "Ann"]).await?;
-    let one = authored_view(&forward, "(select (?t :todo/byline {:html ?line}))").await?;
-    let other = authored_view(&backward, "(select (?t :todo/byline {:html ?line}))").await?;
+    let one = authored_view(&forward, "(?t :todo/byline {:html ?line})").await?;
+    let other = authored_view(&backward, "(?t :todo/byline {:html ?line})").await?;
     assert_eq!(one.html(), other.html());
     assert_eq!(
         one.html(),
         "<li>Buy milk<span>Ann</span><span>Bo</span></li>"
     );
     // The rows of a frame, in either order, render alike.
-    let subscription = subscription_of(
-        &[AUTHORS, AUTHORED],
-        "(select (?t :todo/byline {:html ?line}))",
-    )?;
+    let subscription = subscription_of(&[AUTHORS, AUTHORED], "(?t :todo/byline {:html ?line})")?;
     let (places, frame) = Live::new(forward.branch.clone())
         .once(&subscription, &dialog_html::policies(), &forward.operator)
         .await?;
@@ -1919,7 +1901,7 @@ async fn it_repeats_a_span_for_each_name_the_authors_have() -> Result<()> {
     let mut view = Page::new(
         &notebook,
         &[PEOPLE, PEOPLE_VIEWS],
-        "(select (?t :todo/credits {:html ?line}))",
+        "(?t :todo/credits {:html ?line})",
     )?;
     view.step(&notebook).await?;
     assert_eq!(
@@ -1944,7 +1926,7 @@ async fn it_repeats_a_field_read_through_its_starred_claim() -> Result<()> {
     let mut view = Page::new(
         &notebook,
         &[PEOPLE, PEOPLE_VIEWS],
-        "(select (?t :todo/labels {:html ?line}))",
+        "(?t :todo/labels {:html ?line})",
     )?;
     view.step(&notebook).await?;
     assert_eq!(view.html(), "<li>Buy milk<em>home</em><em>soon</em></li>");
@@ -1969,7 +1951,7 @@ async fn it_shows_one_title_where_two_are_stored_and_one_is_read() -> Result<()>
     let mut view = Page::new(
         &notebook,
         &[PEOPLE, PEOPLE_VIEWS],
-        "(select (?t :todo/labels {:html ?line}))",
+        "(?t :todo/labels {:html ?line})",
     )?;
     view.step(&notebook).await?;
     let shown = view.html();
@@ -2007,11 +1989,11 @@ async fn labels_read(asked: &str) -> Result<String> {
 #[dialog_common::test]
 async fn it_shows_one_value_of_a_field_read_by_max() -> Result<()> {
     assert_eq!(
-        labels_read("(select (?t :todo/labels {:html ?line}))").await?,
+        labels_read("(?t :todo/labels {:html ?line})").await?,
         "<li>Buy milk<em>home</em><em>soon</em><em>work</em></li>"
     );
     assert_eq!(
-        labels_read("(select (?t :todo/top {:html ?line}))").await?,
+        labels_read("(?t :todo/top {:html ?line})").await?,
         "<li>Buy milk<em>work</em></li>"
     );
     Ok(())
@@ -2053,7 +2035,7 @@ async fn elected_read(asked: &str) -> Result<(String, String)> {
 
 #[dialog_common::test]
 async fn it_shows_one_value_of_a_field_read_by_min() -> Result<()> {
-    let (first, then) = elected_read("(select (?t :todo/least {:html ?line}))").await?;
+    let (first, then) = elected_read("(?t :todo/least {:html ?line})").await?;
     assert_eq!(first, "<li>Buy milk<em>home</em></li>");
     assert_eq!(then, "<li>Buy milk<em>apple</em></li>");
     Ok(())
@@ -2061,7 +2043,7 @@ async fn it_shows_one_value_of_a_field_read_by_min() -> Result<()> {
 
 #[dialog_common::test]
 async fn it_shows_one_value_of_a_field_read_in_the_view_by_max() -> Result<()> {
-    let (first, then) = elected_read("(select (?t :todo/greatest {:html ?line}))").await?;
+    let (first, then) = elected_read("(?t :todo/greatest {:html ?line})").await?;
     assert_eq!(first, "<li>Buy milk<em>work</em></li>");
     assert_eq!(then, "<li>Buy milk<em>work</em></li>");
     Ok(())
@@ -2148,7 +2130,7 @@ async fn rooms() -> Result<Notebook> {
 }
 
 /// The select of the page's view, and the view whose body is `premises`.
-const ROOMS: &str = "(select (page:1 :page/view {:html ?view}))";
+const ROOMS: &str = "(page:1 :page/view {:html ?view})";
 
 fn room_view(premises: &[&str]) -> String {
     format!("(view/html (?p :page/view ?view) {})", premises.join(" "))
@@ -6728,10 +6710,7 @@ async fn brought_back(seeds: std::ops::Range<u64>) -> Result<()> {
             let claim = format!("(concept :s/v{nth} :the xyz.s/v{nth} :as {{:html any}})");
             let view = format!("{claim} (view/html (?p :s/v{nth} ?view) {body})");
             write(&mut notebook, &view).await?;
-            let select = format!(
-                "{} {claim} (select (?p :s/v{nth} {{:html ?view}}))",
-                model::DOC
-            );
+            let select = format!("{} {claim} (?p :s/v{nth} {{:html ?view}})", model::DOC);
             let reader = analyzer()?;
             let (branch, operator) = (&notebook.branch, &notebook.operator);
             let checked = dialog_notation::check(&reader, branch, &select, operator).await?;
@@ -6789,7 +6768,7 @@ async fn it_keeps_a_list_beside_an_empty_one_of_the_same_thing() -> Result<()> {
         (?view = [:main ... (distinct [:p {:via ?row} [:b ?n]
           [:ul ... (distinct [:li ?k])] [:ol ... (distinct [:li {:of ?w}])]])]))"#;
     let documents = [model::DOC, view];
-    let ask = "(select (page:1 :s/view {:html ?view}))";
+    let ask = "(page:1 :s/view {:html ?view})";
     let mut page = Page::new(&notebook, &documents, ask)?;
     page.step(&notebook).await?;
     let drawn = |second: &str| {
@@ -6822,7 +6801,7 @@ async fn it_asks_the_same_of_an_entry_shown_by_its_key_alone() -> Result<()> {
                   [:div ... (distinct [:p {shows} [:ol ... (distinct [:li ?n])]])]]))"#
         );
         let documents = [model::DOC, &view];
-        let ask = "(select (page:1 :s/view {:html ?view}))";
+        let ask = "(page:1 :s/view {:html ?view})";
         let mut page = Page::new(&notebook, &documents, ask)?;
         page.step(&notebook).await?;
         let second = format!("<div><p {is}><ol></ol></p></div>");
@@ -6852,7 +6831,7 @@ async fn it_asks_the_same_of_an_entry_at_its_key_inside_another_entry() -> Resul
           [:div ... (distinct [:p {:at ?in} [:ul ... (list [:li] :by ?deep)]])]
           [:div ... (distinct [:p {:at ?in}])]] :by ?k)]))"#;
     let documents = [model::DOC, view];
-    let ask = "(select (page:1 :s/view {:html ?view}))";
+    let ask = "(page:1 :s/view {:html ?view})";
     let mut page = Page::new(&notebook, &documents, ask)?;
     page.step(&notebook).await?;
     let first = r#"<div><p at="c"><ul></ul></p></div>"#;
@@ -6888,7 +6867,7 @@ async fn it_keeps_a_list_beside_an_empty_one_of_the_same_hidden_thing() -> Resul
           [:div ... (distinct [:p {:of ?by} [:ul ... (list [:li ?n] :by ?k)]])]
           [:ol ... (list [:li {:of ?c}] :by ?at)]]))"#;
     let documents = [model::DOC, view];
-    let ask = "(select (page:1 :s/view {:html ?view}))";
+    let ask = "(page:1 :s/view {:html ?view})";
     let mut page = Page::new(&notebook, &documents, ask)?;
     page.step(&notebook).await?;
     assert_eq!(
@@ -6923,11 +6902,7 @@ async fn it_asks_of_a_hidden_thing_what_another_list_shows_of_it() -> Result<()>
         (?p :s/title _) (?a :s/inside ?p) (unless (?a :s/name _)) (?a :s/by ?by)
         (?view = [:main [:ul ... (distinct [:li {:of ?by}])] [:ol ... (distinct [:li {:of ?a}])]]))"#;
     let documents = [model::DOC, view];
-    let mut page = Page::new(
-        &notebook,
-        &documents,
-        "(select (page:1 :s/view {:html ?view}))",
-    )?;
+    let mut page = Page::new(&notebook, &documents, "(page:1 :s/view {:html ?view})")?;
     page.step(&notebook).await?;
     assert_eq!(page.html(), "<main><ul></ul><ol></ol></main>");
     write(&mut notebook, r#"(retract (e:1 :s/name "a"))"#).await?;
@@ -6953,11 +6928,7 @@ async fn it_stands_the_entries_at_one_key_by_what_they_hold() -> Result<()> {
         (?p :s/title _) (?p :s/has* ?a) (?a :s/by ?by) (?a :s/log {?k ?w})
         (?view = [:main ... (distinct [:ul {:of ?by} ... (list [:li {:of ?w}] :by ?k)])]))"#;
     let documents = [model::DOC, view];
-    let mut page = Page::new(
-        &notebook,
-        &documents,
-        "(select (page:1 :s/view {:html ?view}))",
-    )?;
+    let mut page = Page::new(&notebook, &documents, "(page:1 :s/view {:html ?view})")?;
     page.step(&notebook).await?;
     let rows: String = ["e:4", "e:5", "e:4", "e:4"]
         .iter()
@@ -7027,7 +6998,7 @@ async fn it_moves_a_row_whose_lists_change_in_the_same_commit() -> Result<()> {
         let mut page = Page::new(
             &notebook,
             &[document, &view],
-            "(select (page:1 :s/view {:html ?view}))",
+            "(page:1 :s/view {:html ?view})",
         )?;
         page.step(&notebook).await?;
         write(&mut notebook, commit).await?;

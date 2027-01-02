@@ -111,14 +111,16 @@ async fn it_matches_reads_of_no_common_type_where_all_are_missing_in_any_order()
             notebook.submit(&claims()).await?;
             notebook.submit(&facts).await?;
             let selected = notebook
-                .submit(&format!("(select [?p] (?p :w/a 1) {body})"))
+                .submit(&format!(
+                    "(query (deduce (my:row :my/row* [?p])) (?p :w/a 1) {body})"
+                ))
                 .await?;
             notebook
                 .submit(&format!(
                     "(rule (deduce (?p :w/out* 1)) (?p :w/a 1) {body})"
                 ))
                 .await?;
-            let deduced = notebook.submit("(select (?p :w/out* 1))").await?;
+            let deduced = notebook.submit("(?p :w/out* 1)").await?;
             for (rows, _) in [selected, deduced] {
                 let found: BTreeSet<String> = rows
                     .iter()
@@ -140,7 +142,7 @@ fn it_refuses_two_number_types_that_may_be_missing_alike_in_any_order() -> Resul
     analyzer.applied(&check(&analyzer, &claims()));
     for names in [&["n", "i"][..], &["n", "f"], &["i", "f"], &["n", "i", "f"]] {
         for form in [
-            "(select [?p] (?p :w/a 1) BODY)",
+            "(query (deduce (my:row :my/row* [?p])) (?p :w/a 1) BODY)",
             "(rule (deduce (?p :w/out* 1)) BODY)",
         ] {
             let mut said = BTreeSet::new();
@@ -234,9 +236,9 @@ async fn it_holds_two_missing_values_equal_in_every_form_and_order() -> Result<(
                     )
                     .await?;
                 let ask = match form {
-                    "" => format!("(select [?p ?t] (?p :a/t ?t) {body})"),
-                    rule if rule.contains(":c/r*") => "(select (?p :c/r* {:t ?t}))".to_string(),
-                    _ => "(select (?p :out/r* ?t))".to_string(),
+                    "" => format!("(query (deduce (my:row :my/row* [?p ?t])) (?p :a/t ?t) {body})"),
+                    rule if rule.contains(":c/r*") => "(?p :c/r* {:t ?t})".to_string(),
+                    _ => "(?p :out/r* ?t)".to_string(),
                 };
                 let mut said = Vec::new();
                 let mut rows = Vec::new();
@@ -286,7 +288,7 @@ async fn it_writes_a_tied_value_that_is_missing_as_it_does_the_one_it_is_tied_to
             )
             .await?;
         notebook.submitted(rule).await?;
-        Ok(notebook.submitted("(select (?p :out/r* ?r))").await?.0)
+        Ok(notebook.submitted("(?p :out/r* ?r)").await?.0)
     };
     let written = async |head: &str, body: &str| -> Result<Vec<String>> {
         let rule = format!("(deduce {{:when #{{{body}}} :assert #{{(?p :out/r* {head})}}}})");

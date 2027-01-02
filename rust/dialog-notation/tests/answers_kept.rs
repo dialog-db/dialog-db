@@ -104,15 +104,8 @@ async fn it_keeps_an_entity_without_a_member_of_a_sized_type() -> Result<()> {
                 );
                 let parts = [&claims, facts, &concept, readers].map(ToString::to_string);
                 for texts in [parts.to_vec(), vec![parts.join("\n")]] {
-                    let got = answers(
-                        &texts,
-                        &[
-                            "(select (?p :c/o ?r))",
-                            "(select (?p :r/t ?t))",
-                            "(select (?p :pg/x ?h))",
-                        ],
-                    )
-                    .await?;
+                    let got =
+                        answers(&texts, &["(?p :c/o ?r)", "(?p :r/t ?t)", "(?p :pg/x ?h)"]).await?;
                     assert_eq!(got, want, "{kind}, {body}, {facts}");
                 }
             }
@@ -140,7 +133,7 @@ async fn it_answers_a_cycle_of_rules_however_it_is_installed() -> Result<()> {
         ];
         let read = |name: &str| {
             (
-                format!("(select (?p :{name}/v{star} ?y))"),
+                format!("(?p :{name}/v{star} ?y)"),
                 format!("(p:1 :{name}/v{star} \"q\")"),
             )
         };

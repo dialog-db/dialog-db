@@ -63,7 +63,7 @@ async fn reads(listed: usize, shown: usize) -> Result<Vec<usize>> {
         ))
         .await?;
 
-    let asked = format!("{CONCEPTS} (select (?m :o/row* {{:t ?t :n ?n}}))");
+    let asked = format!("{CONCEPTS} (?m :o/row* {{:t ?t :n ?n}})");
     let checked = check(&Analyzer::new()?, &asked);
     assert_eq!(checked.refusals().next(), None);
     let query = checked.steps().iter().find_map(|step| match step {

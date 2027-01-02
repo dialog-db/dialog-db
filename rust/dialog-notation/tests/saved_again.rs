@@ -31,17 +31,17 @@ const DEFINITIONS: [(&str, &str, &str); 3] = [
         "(rule (deduce (?form :syntax-expansion* `(assert (?who :g/low \"m\"))))
            (?form :syntax-form `(app/mark ?who)))",
         "(app/mark item:1)",
-        "(select (item:1 :g/low ?v))",
+        "(item:1 :g/low ?v)",
     ),
     (
         "(rule (deduce (?x :g/seen ?v)) (?x :g/low ?v))",
         "(assert (item:1 :g/low \"m\"))",
-        "(select (item:1 :g/seen ?v))",
+        "(item:1 :g/seen ?v)",
     ),
     (
         "(rule (_ :g/look! {:at ?x}) (assert (?x :g/seen \"m\")))",
         "(:g/look! {:at item:1})",
-        "(select (item:1 :g/seen ?v))",
+        "(item:1 :g/seen ?v)",
     ),
 ];
 

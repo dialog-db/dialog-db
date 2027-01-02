@@ -1099,7 +1099,7 @@ async fn answers(text: &str) -> Result<Vec<String>> {
     notebook.reopen(&[CLAIMS])?;
     let mut said = Vec::new();
     for relation in SAYS {
-        let ask = format!("(select (?e {relation}* ?v))");
+        let ask = format!("(?e {relation}* ?v)");
         said.extend(notebook.submit(&ask).await?.0);
     }
     Ok(said)

@@ -18,8 +18,8 @@ const CLAIMS: &str = "(concept :p/lo :the app.p/lo :as integer)
 
 const CHAIN: &str = "(assert (p:1 :p/lo 3)) (assert (p:2 :p/up p:1)) (assert (p:3 :p/up p:2))";
 
-const VALUES: &str = "(select (?p :k/a ?v))";
-const ERRORS: &str = "(select (?r :rule/error ?why))";
+const VALUES: &str = "(?p :k/a ?v)";
+const ERRORS: &str = "(?r :rule/error ?why)";
 
 const BASE: &str = "(rule (deduce (?p :k/a ?t)) (?p :p/lo ?t))";
 const STEP: &str = "(rule (deduce (?p :k/a ?t)) (?p :p/up ?q) (?q :k/a ?t))";
@@ -221,7 +221,7 @@ async fn it_keeps_a_rule_beside_one_that_decides() -> Result<()> {
         let named = |text: &str| text.replace(":k/a", relation).replace("?t", value);
         let claim =
             format!("(concept {relation} :the app{}", relation.replace(':', ".")) + " :as integer)";
-        let select = format!("(select (?p {relation} ?v))");
+        let select = format!("(?p {relation} ?v)");
         let [base, step, decides] = [BASE, STEP, decides].map(named);
         for rules in [
             [&base, &step, &decides],
@@ -344,7 +344,7 @@ async fn it_keeps_a_rule_that_writes_the_record_it_reads() -> Result<()> {
             for document in &documents {
                 notebook.submit(document).await?;
             }
-            let (rows, _) = notebook.submit("(select (?t :k/n ?v))").await?;
+            let (rows, _) = notebook.submit("(?t :k/n ?v)").await?;
             assert_eq!(rows, ["(t:1 :k/n {:left 4})"], "{documents:?}");
             let (errors, _) = notebook.submit(ERRORS).await?;
             assert!(errors.is_empty(), "{documents:?}: {errors:?}");

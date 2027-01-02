@@ -62,7 +62,7 @@ async fn conforms(
     let repo = dialog_peer::helpers::test_repo(&env, &peer).await;
     let main = repo.branch("main").open().perform(&env).await?;
     let stack = main.stack().perform(&env).await?;
-    let select = format!("(select ({subject} {relation} {{:html ?html}}))");
+    let select = format!("({subject} {relation} {{:html ?html}})");
     let mut kept = Kept::open(stack, notebook, &select, levels, &env)
         .await?
         .drawn()?;
@@ -213,7 +213,7 @@ async fn it_orders_rows_no_entry_introduces_by_their_entity() -> Result<()> {
     let repo = dialog_peer::helpers::test_repo(&env, &peer).await;
     let main = repo.branch("main").open().perform(&env).await?;
     let stack = main.stack().perform(&env).await?;
-    let select = "(select (app:main :app/list {:html ?html}))";
+    let select = "(app:main :app/list {:html ?html})";
     let mut kept = Kept::open(stack, ITEMS, select, ITEM_LEVELS, &env)
         .await?
         .drawn()?;
@@ -363,7 +363,7 @@ async fn it_keeps_several_rows_at_one_position_as_its_rule_means_it() -> Result<
     let repo = dialog_peer::helpers::test_repo(&env, &peer).await;
     let main = repo.branch("main").open().perform(&env).await?;
     let stack = main.stack().perform(&env).await?;
-    let select = "(select (app:main :app/bag {:html ?html}))";
+    let select = "(app:main :app/bag {:html ?html})";
     let mut kept = Kept::open(stack, BAG, select, BAG_LEVELS, &env)
         .await?
         .drawn()?;
@@ -501,7 +501,7 @@ async fn it_moves_one_row_when_a_layer_is_lowered() -> Result<()> {
     let repo = dialog_peer::helpers::test_repo(&env, &peer).await;
     let main = repo.branch("main").open().perform(&env).await?;
     let stack = main.stack().perform(&env).await?;
-    let select = "(select (cfg:sidebar :todo/sidebar {:html ?html}))";
+    let select = "(cfg:sidebar :todo/sidebar {:html ?html})";
     let mut kept = Kept::open(stack, LAYERED, select, SIDEBAR_LEVELS, &env)
         .await?
         .drawn()?;
@@ -547,7 +547,7 @@ async fn it_sets_an_elected_title_in_place_when_it_is_renamed_or_its_layer_hidde
     let repo = dialog_peer::helpers::test_repo(&env, &peer).await;
     let main = repo.branch("main").open().perform(&env).await?;
     let stack = main.stack().perform(&env).await?;
-    let select = "(select (cfg:sidebar :todo/list {:html ?html}))";
+    let select = "(cfg:sidebar :todo/list {:html ?html})";
     let mut kept = Kept::open(stack, LAYERED, select, LIST_LEVELS, &env)
         .await?
         .drawn()?;
@@ -559,7 +559,7 @@ async fn it_sets_an_elected_title_in_place_when_it_is_renamed_or_its_layer_hidde
         .await?;
     let checked = checked(
         &mut kept.analyzer.clone(),
-        "(select (?todo :todo/visible-title {:title ?title}))",
+        "(?todo :todo/visible-title {:title ?title})",
     )?;
     let mut todos = Vec::new();
     for form in dialog_notation::answer(&kept.stack, &checked, kept.env)
@@ -950,7 +950,7 @@ impl Oracle {
     ) -> Result<Option<Syntax>> {
         let mut rows: Vec<Vec<Binding>> = Vec::new();
         for (at, fields) in self.fields.iter().enumerate() {
-            let select = format!("(select ({} :oracle/p{at}* ?r))", self.subject);
+            let select = format!("({} :oracle/p{at}* ?r)", self.subject);
             let checked = checked(&mut analyzer.clone(), &select)?;
             let mut part = Vec::new();
             for form in dialog_notation::answer(stack, &checked, env).await.forms {
@@ -1374,14 +1374,7 @@ async fn it_keeps_a_structure_four_levels_deep_as_its_rule_means_it() -> Result<
     let repo = dialog_peer::helpers::test_repo(&env, &peer).await;
     let main = repo.branch("main").open().perform(&env).await?;
     let stack = main.stack().perform(&env).await?;
-    let mut kept = Kept::open(
-        stack,
-        BOARDS,
-        "(select (b:1 :board/view ?v))",
-        BOARD_LEVELS,
-        &env,
-    )
-    .await?;
+    let mut kept = Kept::open(stack, BOARDS, "(b:1 :board/view ?v)", BOARD_LEVELS, &env).await?;
     kept.poll().await?;
     kept.agree("nothing yet", None).await?;
     for ((step, text, expected), said) in BOARD_STEPS.into_iter().zip(BOARD_EDITS) {
@@ -1465,13 +1458,7 @@ const DEEP_STEPS: [(&str, &str, &str); 4] = [
 
 #[dialog_common::test]
 async fn it_keeps_a_structure_six_levels_deep_as_its_rule_means_it() -> Result<()> {
-    keeps(
-        DEEP,
-        "(select (n:r :root/deep ?v))",
-        DEEP_LEVELS,
-        &DEEP_STEPS,
-    )
-    .await
+    keeps(DEEP, "(n:r :root/deep ?v)", DEEP_LEVELS, &DEEP_STEPS).await
 }
 
 /// A card with items and tags moved to another list in the transaction
@@ -1504,13 +1491,7 @@ const CARRIED_STEPS: [(&str, &str, &str); 2] = [
 
 #[dialog_common::test]
 async fn it_orders_what_a_moved_row_carries_as_its_rule_means_it() -> Result<()> {
-    keeps(
-        BOARDS,
-        "(select (b:1 :board/view ?v))",
-        BOARD_LEVELS,
-        &CARRIED_STEPS,
-    )
-    .await
+    keeps(BOARDS, "(b:1 :board/view ?v)", BOARD_LEVELS, &CARRIED_STEPS).await
 }
 
 /// A page that places the value of another shaped rule, a call: the
@@ -1574,14 +1555,7 @@ async fn it_keeps_a_page_that_calls_another_rule_as_its_rule_means_it() -> Resul
     let repo = dialog_peer::helpers::test_repo(&env, &peer).await;
     let main = repo.branch("main").open().perform(&env).await?;
     let stack = main.stack().perform(&env).await?;
-    let mut kept = Kept::open(
-        stack,
-        CALLED,
-        "(select (b:1 :board/page ?v))",
-        CALLED_LEVELS,
-        &env,
-    )
-    .await?;
+    let mut kept = Kept::open(stack, CALLED, "(b:1 :board/page ?v)", CALLED_LEVELS, &env).await?;
     kept.poll().await?;
     kept.agree("nothing yet", None).await?;
     for (step, text, expected) in CALLED_STEPS {
@@ -1666,7 +1640,7 @@ const RECORDS_STEPS: [(&str, &str, &str); 5] = [
 async fn it_keeps_a_structure_of_records_as_its_rule_means_it() -> Result<()> {
     keeps(
         RECORDS,
-        "(select (b:1 :board/view ?v))",
+        "(b:1 :board/view ?v)",
         RECORD_LEVELS,
         &RECORDS_STEPS,
     )
@@ -1727,14 +1701,7 @@ async fn it_keeps_a_repeat_joined_on_a_variable_the_root_reads() -> Result<()> {
     let repo = dialog_peer::helpers::test_repo(&env, &peer).await;
     let main = repo.branch("main").open().perform(&env).await?;
     let stack = main.stack().perform(&env).await?;
-    let mut kept = Kept::open(
-        stack,
-        OWNED,
-        "(select (b:1 :board/mine ?v))",
-        OWNED_LEVELS,
-        &env,
-    )
-    .await?;
+    let mut kept = Kept::open(stack, OWNED, "(b:1 :board/mine ?v)", OWNED_LEVELS, &env).await?;
     kept.poll().await?;
     kept.agree("nothing yet", None).await?;
     for (step, text, expected) in OWNED_STEPS {
@@ -1858,7 +1825,7 @@ async fn it_keeps_a_row_for_each_entry_of_a_keyed_collection() -> Result<()> {
     let mut kept = Kept::open(
         stack,
         KEYED,
-        "(select (app:main :app/ranked ?v))",
+        "(app:main :app/ranked ?v)",
         KEYED_LEVELS,
         &env,
     )
@@ -1970,7 +1937,7 @@ async fn it_moves_a_row_whose_position_attribute_changes_alone() -> Result<()> {
     let mut kept = Kept::open(
         stack,
         POSITIONED,
-        "(select (app:main :app/ordered ?v))",
+        "(app:main :app/ordered ?v)",
         POSITIONED_LEVELS,
         &env,
     )

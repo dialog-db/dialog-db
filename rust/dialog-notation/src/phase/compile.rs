@@ -219,10 +219,8 @@ fn ordinary(definition: &Definition) -> Result<Vec<Step>, Error> {
 /// them, and the engine folds the two as one.
 fn grouped(definition: &Definition) -> Result<Option<Defined<DeductiveRule>>, Error> {
     // A fold a premise reads is asked of what other premises find.
-    let is_fold = |fact: &Fact| {
-        matches!(&fact.the, The::Attribute(the) if super::fold::is_folded(the)
-            || super::fold::is_head_folded(the))
-    };
+    let is_fold =
+        |fact: &Fact| matches!(&fact.the, The::Attribute(the) if super::fold::is_folded(the));
     if definition.kind != Kind::Deduce || definition.assert.iter().any(is_fold) {
         return Ok(None);
     }

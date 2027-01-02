@@ -1,10 +1,9 @@
 //! `syntax-stored`: the definitions a branch stores, each as the form an
-//! author would write. A document asks it as `(?def :syntax ?form)` in a
-//! `select`.
+//! author would write. A document asks it as `(?def :syntax ?form)`.
 //!
 //! ```clj
 //! (concept :meta/name :the dialog.meta/name :as any)
-//! (select {:def ?def :form ?form}
+//! (query (deduce (?def :my/form* ?form))
 //!   (?def :syntax ?form)
 //!   (?def :meta/name :todo/toggled))
 //! ```
@@ -40,7 +39,7 @@
 //! # Asking for some
 //!
 //! ```clj
-//! (select (?def :syntax `(rule (_ :todo/toggle! _) ... _)))
+//! (?def :syntax `(rule (_ :todo/toggle! _) ... _))
 //! ```
 //!
 //! What follows the backtick is a pattern ([`super::asked`]), read as one of

@@ -51,9 +51,9 @@ async fn it_reads_a_record_by_the_type_written_on_it() -> Result<()> {
         let (_, refused) = notebook.submitted(&written).await?;
         assert!(refused.is_empty(), "{written}: {refused:?}");
         for read in [
-            "(select (?s :s/any ({:rank natural :state (option #[:a :b])} ?v)))",
-            "(select (?s :s/any* ({:state (option #[:b :a]) :rank natural} ?v)))",
-            "(select (?s :s/any ({:rank natural :state (option #[:a :b])} _)))",
+            "(?s :s/any ({:rank natural :state (option #[:a :b])} ?v))",
+            "(?s :s/any* ({:state (option #[:b :a]) :rank natural} ?v))",
+            "(?s :s/any ({:rank natural :state (option #[:a :b])} _))",
         ] {
             let found = rows(&mut notebook, read).await?;
             assert_eq!(found, usize::from(holds), "{value}: {read}");
@@ -87,13 +87,13 @@ async fn it_reads_a_whole_record_by_its_claim() -> Result<()> {
             .with_context(|| written.to_string())?;
         assert!(refused.is_empty(), "{written}: {refused:?}");
         for (read, found) in [
-            ("(select (?s :s/pick ?v))", holds),
-            ("(select (?s :s/pick* ?v))", holds),
-            ("(select (?s :s/pick _))", holds),
-            ("(select (s:1 :s/pick ?v))", holds),
-            ("(select (?s :s/any ?v))", true),
+            ("(?s :s/pick ?v)", holds),
+            ("(?s :s/pick* ?v)", holds),
+            ("(?s :s/pick _)", holds),
+            ("(s:1 :s/pick ?v)", holds),
+            ("(?s :s/any ?v)", true),
             (
-                "(select {:s ?s} (?s :s/any _) (unless (?s :s/pick _)))",
+                "(query (deduce (my:row :my/row* {:s ?s})) (?s :s/any _) (unless (?s :s/pick _)))",
                 !holds,
             ),
         ] {
@@ -129,10 +129,7 @@ async fn it_reads_a_member_of_any_type_whole() -> Result<()> {
                 .await
                 .with_context(|| written.clone())?;
             assert!(refused.is_empty(), "{written}: {refused:?}");
-            for read in [
-                "(select (?s :s/in ?v))",
-                "(select (?s :s/in {:rank ?r :state ?v}))",
-            ] {
+            for read in ["(?s :s/in ?v)", "(?s :s/in {:rank ?r :state ?v})"] {
                 let found = rows(&mut notebook, read).await?;
                 if found != 1 {
                     wrong.push(format!("{value} of {from}: {read}: {found}"));
@@ -175,20 +172,17 @@ async fn it_leaves_out_what_a_rule_concludes_of_another_type() -> Result<()> {
             .with_context(|| written.clone())?;
         assert!(refused.is_empty(), "{written}: {refused:?}");
         for (read, holds) in [
-            ("(select (?s :s/pick ?v))", whole),
-            ("(select (s:1 :s/pick ?v))", whole),
-            ("(select (?s :s/pick* ?v))", whole),
-            ("(select (?s :s/pick {:rank ?r :state ?c}))", by_name),
+            ("(?s :s/pick ?v)", whole),
+            ("(s:1 :s/pick ?v)", whole),
+            ("(?s :s/pick* ?v)", whole),
+            ("(?s :s/pick {:rank ?r :state ?c})", by_name),
             (
-                "(select (?s :s/pick {:state _}))",
+                "(?s :s/pick {:state _})",
                 state != ":z" && head.contains(":state"),
             ),
             // A member the pattern does not name is held to nothing.
-            (
-                "(select (?s :s/pick {:rank ?r}))",
-                head.starts_with("{:rank 1"),
-            ),
-            ("(select (?s :s/any ?v))", true),
+            ("(?s :s/pick {:rank ?r})", head.starts_with("{:rank 1")),
+            ("(?s :s/any ?v)", true),
         ] {
             let found = rows(&mut notebook, read).await?;
             if found != usize::from(holds) {
@@ -214,10 +208,10 @@ async fn it_leaves_out_what_a_rule_concludes_of_another_type() -> Result<()> {
             .await
             .with_context(|| written.clone())?;
         for (read, holds) in [
-            (format!("(select (?s :s/{relation} ?v))"), holds),
-            (format!("(select (s:1 :s/{relation} ?v))"), holds),
-            (format!("(select (?s :s/{relation}* ?v))"), holds),
-            (format!("(select (?s :s/{relation}-every ?v))"), true),
+            (format!("(?s :s/{relation} ?v)"), holds),
+            (format!("(s:1 :s/{relation} ?v)"), holds),
+            (format!("(?s :s/{relation}* ?v)"), holds),
+            (format!("(?s :s/{relation}-every ?v)"), true),
         ] {
             let found = rows(&mut notebook, &read).await?;
             if found != usize::from(holds) {
@@ -295,13 +289,11 @@ async fn it_reads_a_listed_member_by_its_cases() -> Result<()> {
                 .submit(&format!("(assert (s:1 :s/note-any {value}))"))
                 .await?;
         }
-        let (found, _) = notebook
-            .submit("(select (?s :s/noted {:state ?c}))")
-            .await?;
+        let (found, _) = notebook.submit("(?s :s/noted {:state ?c})").await?;
         assert_eq!(found.len(), rows, "{stored:?}: {found:?}");
-        let (found, _) = notebook.submit("(select (?s :s/noted {:rank ?r}))").await?;
+        let (found, _) = notebook.submit("(?s :s/noted {:rank ?r})").await?;
         assert_eq!(found.len(), 1, "{stored:?}: {found:?}");
-        let (found, _) = notebook.submit("(select (?s :s/out ?v))").await?;
+        let (found, _) = notebook.submit("(?s :s/out ?v)").await?;
         let expected: Vec<String> = match may {
             "" => Vec::new(),
             may => vec![format!("(s:1 :s/out {may})")],

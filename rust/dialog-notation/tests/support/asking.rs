@@ -27,15 +27,24 @@ pub fn asking(premises: &str) -> String {
                     None => {}
                 }
             }
-            format!("(select [{}] {premises})", said.join(" "))
+            format!(
+                "(query (deduce (my:row :my/row* [{}])) {premises})",
+                said.join(" ")
+            )
         }
-        _ => format!("(select {premises})"),
+        _ => format!("{premises}"),
     }
 }
 
 /// [`asking`]'s rows as the fact each is of.
 pub fn as_facts(rows: Vec<String>) -> Vec<String> {
-    let fact = |row: String| match row.strip_prefix('[').and_then(|row| row.strip_suffix(']')) {
+    let said = |row: &str| {
+        let whole = row.strip_prefix("(my:row :my/row* ");
+        let list = whole.map_or(Some(row), |row| row.strip_suffix(')'))?;
+        let list = list.strip_prefix('[')?.strip_suffix(']')?;
+        Some(list.to_string())
+    };
+    let fact = |row: String| match said(&row) {
         Some(said) => format!("({said})"),
         None => row,
     };

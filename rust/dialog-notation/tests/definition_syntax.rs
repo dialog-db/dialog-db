@@ -5,6 +5,9 @@
 //! peer wrote is landed by [`arrive`](dialog_repository::helpers::arrive),
 //! the path a peer's data takes, which refuses nothing.
 
+#[path = "support/row.rs"]
+mod row;
+
 use anyhow::{Context, Result, anyhow};
 use dialog_corpus::{Cardinality, Changes, Entity, Relation, Update as _, Value};
 use dialog_notation::apply::Writer;
@@ -77,7 +80,7 @@ impl<E: Writer> Desk<'_, E> {
         let mut rows = Vec::new();
         for form in applied.answers.forms {
             let answered = form.answered.map_err(|error| anyhow!("{text}: {error}"))?;
-            rows.extend(answered.iter().map(ToString::to_string));
+            rows.extend(answered.iter().map(row::value));
         }
         rows.sort();
         Ok(rows)
@@ -97,9 +100,7 @@ impl<E: Writer> Desk<'_, E> {
     /// The definitions `asked`, a form in the place of `?form`, finds: each
     /// one's entity and its form.
     async fn found(&self, asked: &str) -> Result<Vec<(String, String)>> {
-        let rows = self
-            .submit(&format!("(select (?def :syntax {asked}))"))
-            .await?;
+        let rows = self.submit(&format!("(?def :syntax {asked})")).await?;
         rows.iter()
             .map(|row| {
                 let row = row.strip_prefix('(').and_then(|row| row.strip_suffix(')'));
@@ -187,9 +188,7 @@ async fn gives_each_as_its_form<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
             "{form} fits itself"
         );
         // One known by its entity is read alone.
-        let one = desk
-            .submit(&format!("(select ({def} :syntax ?form))"))
-            .await?;
+        let one = desk.submit(&format!("({def} :syntax ?form)")).await?;
         assert_eq!(one, [format!("({def} :syntax '{form})")]);
     }
     let again: Vec<_> = all.iter().map(|(_, form)| form.as_str()).collect();
@@ -313,7 +312,7 @@ async fn finds_by_pattern<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
             "(concept :meta/name :the dialog.meta/name :as any)
              (rule (_ :grocery/toggle! {:item ?item}) @name :grocery/flip
                (?item :item/bought ?is) (?is boolean-not ?not) (assert (?item :item/bought ?not)))
-             (select {:def ?def :name ?name :then ?then}
+             (query (deduce (my:row :my/row* {:def ?def :name ?name :then ?then}))
                (?def :meta/name ?name)
                (?def :syntax `(rule (assert ?then) ... _)))",
         )
@@ -328,7 +327,7 @@ async fn finds_by_pattern<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
     // A form that fits in several ways gives a row for each.
     let ways = desk
         .submit(
-            "(select {:def ?def :relation ?relation}
+            "(query (deduce (my:row :my/row* {:def ?def :relation ?relation}))
                (?def :syntax `(rule (_ :grocery/toggle! {:item _}) (_ ?relation _) ... _)))",
         )
         .await?;
@@ -391,7 +390,7 @@ async fn tells_one_absent_fact_from_two<E: Writer>(desk: Desk<'_, E>) -> Result<
         let pattern =
             format!("`(rule {concluded} (unless (_ :item/price 4) (_ :item/bought true)) ... _)");
         let refused = desk
-            .refused(&format!("(select (?def :syntax {pattern}))"))
+            .refused(&format!("(?def :syntax {pattern})"))
             .await?;
         assert!(
             matches!(refused, Error::SeveralUnless(_, _, Some(_))),
@@ -410,7 +409,7 @@ async fn tells_one_absent_fact_from_two<E: Writer>(desk: Desk<'_, E>) -> Result<
         );
     }
     let absent = desk
-        .submit("(select {:def ?def :fact ?fact} (?def :syntax `(rule (unless ?fact) ... _)))")
+        .submit("(query (deduce (my:row :my/row* {:def ?def :fact ?fact})) (?def :syntax `(rule (unless ?fact) ... _)))")
         .await?;
     assert_eq!(absent.len(), 3, "{absent:?}");
     assert!(
@@ -469,7 +468,7 @@ async fn quotes_what_a_pattern_reads_otherwise<E: Writer>(desk: Desk<'_, E>) -> 
     }
     desk.submit("(item/said _) (item/said x ... _)").await?;
     let rows = desk
-        .submit("(select (e:1 :item/name ?n)) (select (e:1 :item/label ?l))")
+        .submit("(e:1 :item/name ?n) (e:1 :item/label ?l)")
         .await?;
     assert_eq!(
         rows,
@@ -508,7 +507,7 @@ on_both!(
 /// uninstalled by its one entity and written anew. What it no longer says is
 /// deduced, or written, no more. Uninstalled, it takes all of them along.
 async fn edits_a_rule_of_several_facts<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
-    const READS: &str = "(select (?i :item/label ?l)) (select (?i :item/tag* ?t))";
+    const READS: &str = "(?i :item/label ?l) (?i :item/tag* ?t)";
     desk.submit(&format!("{CLAIMS} (assert (item:1 :item/name \"milk\"))"))
         .await?;
     let deduced = "(rule (deduce (?i :item/label ?n)) (deduce (?i :item/tag* :named)) \
@@ -596,14 +595,14 @@ async fn leaves_out_what_is_uninstalled<E: Writer>(desk: Desk<'_, E>) -> Result<
         let [this] = found.as_slice() else {
             panic!("{pattern}: {found:?}");
         };
-        let by_entity = format!("(select ({this} :syntax ?form))");
+        let by_entity = format!("({this} :syntax ?form)");
         assert_eq!(desk.submit(&by_entity).await?.len(), 1, "{pattern}");
         desk.submit(&format!("(uninstall {this})")).await?;
         assert_eq!(desk.entities(pattern).await?, [""; 0], "{pattern}");
         assert_eq!(desk.submit(&by_entity).await?.len(), 0, "{pattern}");
         let body = format!(
             "(concept :rule/source :the dialog.rule/source :as any)
-             (select ({this} :rule/source ?body))"
+             ({this} :rule/source ?body)"
         );
         assert_eq!(desk.submit(&body).await?.len(), 1, "{pattern}");
         desk.submit(text).await?;
@@ -745,7 +744,7 @@ async fn says_what_does_not_read<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
     let garbage: Entity = "rule:4mD8kLp1WcXb6Jn2".parse()?;
     let text: Entity = "deduce:1:7tFq2Rk9".parse()?;
     let rows = "(concept :rule/source :the dialog.rule/source :as any)
-                (select (?rule :rule/source ?body))";
+                (?rule :rule/source ?body)";
     let bodies = desk.submit(rows).await?.len();
     let before = desk.found("?form").await?;
     let stored = AttributeQueryAll::new(
@@ -795,7 +794,7 @@ on_both!(
 /// once it is uninstalled.
 async fn is_kept_current<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
     desk.submit(CLAIMS).await?;
-    let select = "(select (?def :syntax `(rule (_ :grocery/toggle! _) ... _)))";
+    let select = "(?def :syntax `(rule (_ :grocery/toggle! _) ... _))";
     let checked = check_on(&Analyzer::new()?, desk.branch, select, desk.operator).await?;
     let [Step::Query(query)] = checked.steps() else {
         panic!("{:?}", checked.steps());
@@ -827,28 +826,22 @@ async fn refuses_elsewhere<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
     for text in [
         "(rule (deduce (?i :item/label \"a\")) (?i :syntax ?form))",
         "(rule (?i :item/name _) (?def :syntax ?form) (assert (?i :item/label \"a\")))",
-        "(select (?def :syntax `(rule (_ :grocery/toggle! _) @name :grocery/flip ... _)))",
+        "(?def :syntax `(rule (_ :grocery/toggle! _) @name :grocery/flip ... _))",
         // Each of these would fit nothing, or everything.
-        "(select (?def :syntax `(rule _ (app/flip _) ... _)))",
-        "(select (?def :syntax `(rule _ (:grocery/toggle! {:item _}) ... _)))",
-        "(select (?def :syntax `(rule ... (_ :item/name _))))",
-        "(select (?def :syntax `(rule (_ :item/name _))))",
+        "(?def :syntax `(rule _ (app/flip _) ... _))",
+        "(?def :syntax `(rule _ (:grocery/toggle! {:item _}) ... _))",
+        "(?def :syntax `(rule ... (_ :item/name _)))",
+        "(?def :syntax `(rule (_ :item/name _)))",
         // The words a rule was written with before are no definition's. Put
         // together from pieces, so that `scripts/rename-words.py` leaves them.
-        concat!(
-            "(select (?def :syntax `(",
-            "assert (_ :item/label _) ... _)))"
-        ),
-        concat!(
-            "(select (?def :syntax `(",
-            "effect (_ :grocery/toggle! _) ... _)))"
-        ),
-        "(select (?def :syntax `(rule _ ... (assert _) ... _)))",
-        "(select (?def :syntax `(rule (_ :grocery/toggle! {?key _ ... _}) ... _)))",
-        "(select (?def :syntax `(rule (deduce _) (retract _) ... _)))",
-        "(select (?def :syntax `(view/html ?head ... _)))",
-        "(select (?def :syntax `(deduce {:names _ ... _})))",
-        "(select (?def :syntax `(rule (deduce _) (_ :syntax-form `(_ {... ?x} ?x)) ... _)))",
+        concat!("(?def :syntax `(", "assert (_ :item/label _) ... _))"),
+        concat!("(?def :syntax `(", "effect (_ :grocery/toggle! _) ... _))"),
+        "(?def :syntax `(rule _ ... (assert _) ... _))",
+        "(?def :syntax `(rule (_ :grocery/toggle! {?key _ ... _}) ... _))",
+        "(?def :syntax `(rule (deduce _) (retract _) ... _))",
+        "(?def :syntax `(view/html ?head ... _))",
+        "(?def :syntax `(deduce {:names _ ... _}))",
+        "(?def :syntax `(rule (deduce _) (_ :syntax-form `(_ {... ?x} ?x)) ... _))",
     ] {
         let refused = desk.refused(text).await?;
         assert!(
@@ -857,10 +850,10 @@ async fn refuses_elsewhere<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
         );
     }
     for text in [
-        "(select (?def :syntax (rule ?head)))",
-        "(select (?def :syntax \"rule\"))",
-        "(select (?def :syntax ?form :in :session))",
-        "(select (?def :syntax '(rule ?head)))",
+        "(?def :syntax (rule ?head))",
+        "(?def :syntax \"rule\")",
+        "(?def :syntax ?form :in :session)",
+        "(?def :syntax '(rule ?head))",
     ] {
         let refused = desk.refused(text).await?;
         assert!(matches!(refused, Error::Refused(_)), "{text}: {refused:?}");

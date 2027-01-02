@@ -39,13 +39,13 @@ const FACTS: [&str; 5] = ["", " :in _", " :in _", " :in :session", " :in memory:
 const DERIVED: [&str; 5] = ["", "", " :in :memory", " :in _", " :in :session"];
 
 const SELECTS: [&str; 7] = [
-    "(select (?x :r/a* ?y))",
-    "(select (?x :r/a* ?y :in _))",
-    "(select (?x :r/a* ?y :in :session))",
-    "(select (?x :r/b* ?y))",
-    "(select (?x :r/b* ?y :in _))",
-    "(select (?x :r/c ?y))",
-    "(select (?x :r/c ?y :in _))",
+    "(?x :r/a* ?y)",
+    "(?x :r/a* ?y :in _)",
+    "(?x :r/a* ?y :in :session)",
+    "(?x :r/b* ?y)",
+    "(?x :r/b* ?y :in _)",
+    "(?x :r/c ?y)",
+    "(?x :r/c ?y :in _)",
 ];
 
 /// Programs that notice, of the first 800, a table carried on that takes a row
@@ -68,13 +68,13 @@ const HEADS: [&str; 6] = [
 
 /// Selects that bind the layer of a value, or name another than the primary.
 const BINDING: [&str; 7] = [
-    "(select (?x :r/a* ?y :in ?l))",
-    "(select (?x :r/b* ?y :in ?l))",
-    "(select (t:1 :r/a* ?y :in ?l))",
-    "(select (?x :r/a* ?y :in memory:a))",
-    "(select (?x :r/b* ?y :in :session))",
-    "(select (?x :r/a* ?y :in _))",
-    "(select (?x :r/a* ?y))",
+    "(?x :r/a* ?y :in ?l)",
+    "(?x :r/b* ?y :in ?l)",
+    "(t:1 :r/a* ?y :in ?l)",
+    "(?x :r/a* ?y :in memory:a)",
+    "(?x :r/b* ?y :in :session)",
+    "(?x :r/a* ?y :in _)",
+    "(?x :r/a* ?y)",
 ];
 
 /// Numbers that follow from a seed, the same on every platform.
@@ -395,7 +395,7 @@ async fn it_takes_back_what_rested_on_a_fact_where_a_rule_binds_its_layer() -> R
             "t:0 :e/up* t:1 :in :session",
             "t:2 :r/a* t:3 :in :session",
         ],
-        "(select (?x :r/b* ?y))",
+        "(?x :r/b* ?y)",
         vec!["(t:0 :r/b* t:3)", "(t:1 :r/b* t:3)"],
         vec![],
     );
@@ -405,7 +405,7 @@ async fn it_takes_back_what_rested_on_a_fact_where_a_rule_binds_its_layer() -> R
             "(rule (deduce (?x :r/a* ?l)) (?x :r/a* _ :in ?l))",
         ],
         vec!["t:1 :e/up* t:0"],
-        "(select (?x :r/a* ?y :in ?l))",
+        "(?x :r/a* ?y :in ?l)",
         vec![
             "(t:1 :r/a* :memory)",
             "(t:1 :r/a* :session)",
@@ -423,9 +423,14 @@ async fn it_takes_back_what_rested_on_a_fact_where_a_rule_binds_its_layer() -> R
             "t:0 :e/up* t:1 :in :session",
             "t:1 :e/up* t:2",
         ],
-        "(select (?x :r/a* ?y :in _))",
-        vec!["(t:0 :r/a* t:1)", "(t:0 :r/a* t:2)", "(t:1 :r/a* t:2)"],
-        vec!["(t:0 :r/a* t:1)"],
+        "(?x :r/a* ?y :in ?l)",
+        vec![
+            "(t:0 :r/a* t:1)",
+            "(t:0 :r/a* t:1)",
+            "(t:0 :r/a* t:2)",
+            "(t:1 :r/a* t:2)",
+        ],
+        vec!["(t:0 :r/a* t:1)", "(t:0 :r/a* t:1)"],
     );
     for (rules, facts, select, with, without) in [joined, concluded, within_each] {
         let mut space = space().await?;

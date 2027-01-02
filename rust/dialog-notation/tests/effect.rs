@@ -154,10 +154,10 @@ async fn an_effect_fires_as_the_induce_it_expands_to() -> Result<()> {
             .submit("(assert (todo:1 :todo/status false))")
             .await?;
         notebook.submit("(:todo/toggle! {:item todo:1})").await?;
-        let (rows, _) = notebook.submit("(select (todo:1 :todo/status ?s))").await?;
+        let (rows, _) = notebook.submit("(todo:1 :todo/status ?s)").await?;
         assert_eq!(rows, vec!["(todo:1 :todo/status true)"], "{rule}");
         notebook.submit("(:todo/toggle! {:item todo:1})").await?;
-        let (rows, _) = notebook.submit("(select (todo:1 :todo/status ?s))").await?;
+        let (rows, _) = notebook.submit("(todo:1 :todo/status ?s)").await?;
         assert_eq!(rows, vec!["(todo:1 :todo/status false)"], "{rule}");
     }
     Ok(())
@@ -262,14 +262,14 @@ where
         for _ in 0..2 {
             desk.apply("(:todo/toggle! {:item todo:1})").await?;
             on = !on;
-            let rows = desk.rows("(select (todo:1 :todo/status ?s))").await?;
+            let rows = desk.rows("(todo:1 :todo/status ?s)").await?;
             assert_eq!(rows, [format!("(todo:1 :todo/status {on})")], "{text}");
         }
         // A write of what it reads fires nothing.
         desk.apply("(assert (todo:1 :todo/title \"Milk\"))").await?;
         desk.apply(&format!("(assert (todo:1 :todo/status {on}))"))
             .await?;
-        let rows = desk.rows("(select (todo:1 :todo/status ?s))").await?;
+        let rows = desk.rows("(todo:1 :todo/status ?s)").await?;
         assert_eq!(rows, [format!("(todo:1 :todo/status {on})")], "{text}");
     }
     stored.dedup();
@@ -332,7 +332,7 @@ where
     );
     let toggle = "(:todo/toggle! {:item todo:1})";
     let rename = |title: &str| format!("(:todo/rename! {{:item todo:1 :title \"{title}\"}})");
-    let title = "(select (todo:1 :todo/title ?t))";
+    let title = "(todo:1 :todo/title ?t)";
     let rule = desk.install(&text).await?;
     desk.apply("(assert (todo:1 :todo/title \"old\")) (assert (todo:1 :todo/status true))")
         .await?;
@@ -369,7 +369,7 @@ where
             .await?;
         desk.branch.refresh(&desk.operator).await?;
         let dormant = "(concept :rule/dormant :the dialog.rule/dormant :as any)
-            (select (?r :rule/dormant* ?t))";
+            (?r :rule/dormant* ?t)";
         assert_eq!(
             desk.rows(dormant).await?,
             [format!("({rule} :rule/dormant* '{command})")],
@@ -524,10 +524,8 @@ where
             (assert (?t :todo/count ?m)) (retract (?t :todo/asked true)))",
     )
     .await?;
-    let label = async |desk: &mut Desk<S>, todo: &str| {
-        desk.rows(&format!("(select ({todo} :todo/label ?l))"))
-            .await
-    };
+    let label =
+        async |desk: &mut Desk<S>, todo: &str| desk.rows(&format!("({todo} :todo/label ?l)")).await;
     let edited = ["(todo:1 :todo/label \"edited\")"];
     for (todo, first, second) in [
         ("todo:1", "title \"a\"", "status true"),
@@ -558,7 +556,7 @@ where
     );
     assert_eq!(label(&mut desk, "todo:1").await?, edited);
 
-    let counted = "(select (todo:1 :todo/count ?n))";
+    let counted = "(todo:1 :todo/count ?n)";
     desk.apply("(assert (todo:1 :todo/count 0))").await?;
     for (write, count) in [("asked true", 1), ("asked true", 2), ("count 7", 7)] {
         desk.apply(&format!("(assert (todo:1 :todo/{write}))"))
@@ -601,7 +599,7 @@ async fn stops_what_goes_round<S: PeerSpace + 'static>(
 where
     Peer<S, Session>: Writer,
 {
-    const COUNT: &str = "(select (?t :todo/count ?n))";
+    const COUNT: &str = "(?t :todo/count ?n)";
     let mut desk = Desk::new(operator, branch)?;
     desk.apply(CLAIMS).await?;
     desk.apply(COUNTED).await?;
@@ -620,16 +618,8 @@ where
         ),
         "{error:?}"
     );
-    assert!(
-        desk.rows("(select (todo:1 :todo/status ?s))")
-            .await?
-            .is_empty()
-    );
-    assert!(
-        desk.rows("(select (?r :rule/trigger* ?t))")
-            .await?
-            .is_empty()
-    );
+    assert!(desk.rows("(todo:1 :todo/status ?s)").await?.is_empty());
+    assert!(desk.rows("(?r :rule/trigger* ?t)").await?.is_empty());
 
     let (did, _) = desk.apply(round).await?;
     let effects: Vec<String> = did
@@ -646,14 +636,12 @@ where
     .await?;
     desk.apply("(assert (todo:1 :todo/status true))").await?;
     assert_eq!(
-        desk.rows("(select (todo:1 :todo/status ?s))").await?,
+        desk.rows("(todo:1 :todo/status ?s)").await?,
         ["(todo:1 :todo/status true)"]
     );
     assert!(desk.seen("todo:1").await?);
     assert_eq!(desk.rows(COUNT).await?, ["(todo:1 :todo/count 0)"]);
-    let aside = desk
-        .rows("(select (?r :rule/aside* ?why :in :session))")
-        .await?;
+    let aside = desk.rows("(?r :rule/aside* ?why :in :session)").await?;
     let (said, others): (Vec<&String>, Vec<_>) = aside
         .iter()
         .partition(|said| said.contains("did not settle"));
@@ -728,10 +716,8 @@ where
             (assert (?t :todo/label ?n)))",
     )
     .await?;
-    let label = async |desk: &mut Desk<S>, todo: &str| {
-        desk.rows(&format!("(select ({todo} :todo/label ?l))"))
-            .await
-    };
+    let label =
+        async |desk: &mut Desk<S>, todo: &str| desk.rows(&format!("({todo} :todo/label ?l)")).await;
     assert_eq!(
         label(&mut desk, "todo:1").await?,
         ["(todo:1 :todo/label \"a\")"]
@@ -794,9 +780,9 @@ async fn two_replicas_that_write_it_in_two_orders_hold_one_effect() -> Result<()
         .await?;
     ours.branch.refresh(&ours.operator).await?;
     ours.submit("(:todo/toggle! {:item todo:1})").await?;
-    let (rows, _) = ours.submit("(select (todo:1 :todo/status ?s))").await?;
+    let (rows, _) = ours.submit("(todo:1 :todo/status ?s)").await?;
     assert_eq!(rows, ["(todo:1 :todo/status true)"]);
-    let (rules, _) = ours.submit("(select (?r :rule/trigger* ?t))").await?;
+    let (rules, _) = ours.submit("(?r :rule/trigger* ?t)").await?;
     assert_eq!(rules.len(), 1, "{rules:?}");
     Ok(())
 }
@@ -864,7 +850,7 @@ async fn an_effect_its_own_write_fires_comes_to_rest_or_fails_its_commit() -> Re
     notebook.submit(count).await?;
     notebook.submit(to_three).await?;
     notebook.submit("(assert (todo:1 :todo/count 0))").await?;
-    let (rows, _) = notebook.submit("(select (todo:1 :todo/count ?n))").await?;
+    let (rows, _) = notebook.submit("(todo:1 :todo/count ?n)").await?;
     assert_eq!(rows, ["(todo:1 :todo/count 3)"]);
 
     let (operator, branch) = volatile().await?;
@@ -884,14 +870,10 @@ async fn an_effect_its_own_write_fires_comes_to_rest_or_fails_its_commit() -> Re
         "{error:?}"
     );
     assert_eq!(
-        desk.rows("(select (todo:1 :todo/status ?s))").await?,
+        desk.rows("(todo:1 :todo/status ?s)").await?,
         ["(todo:1 :todo/status false)"]
     );
-    assert!(
-        desk.rows("(select (?r :rule/source* ?s))")
-            .await?
-            .is_empty()
-    );
+    assert!(desk.rows("(?r :rule/source* ?s)").await?.is_empty());
     Ok(())
 }
 
@@ -970,7 +952,7 @@ async fn an_effect_on_an_entry_is_refused_and_what_it_says_to_write_fires() -> R
                 .submit(&format!("(assert (todo:1 :todo/tags* {write}))"))
                 .await?;
         }
-        let (mut rows, _) = notebook.submit("(select (todo:1 :todo/home* ?v))").await?;
+        let (mut rows, _) = notebook.submit("(todo:1 :todo/home* ?v)").await?;
         rows.sort();
         let fired: Vec<String> = fired
             .iter()
@@ -1228,14 +1210,13 @@ where
 
     /// Every `dialog.rule/*` value stored under `rule` of `attribute`.
     async fn stored(&mut self, rule: &Entity, attribute: &str) -> Result<Vec<String>> {
-        self.rows(&format!("(select ({rule} :rule/{attribute}* ?v))"))
-            .await
+        self.rows(&format!("({rule} :rule/{attribute}* ?v)")).await
     }
 
     /// Whether to-do `todo` is marked seen.
     async fn seen(&mut self, todo: &str) -> Result<bool> {
         Ok(!self
-            .rows(&format!("(select ({todo} :todo/seen true))"))
+            .rows(&format!("({todo} :todo/seen true)"))
             .await?
             .is_empty())
     }
@@ -1387,7 +1368,7 @@ async fn an_effect_says_what_must_not_hold_with_unless() -> Result<()> {
     notebook
         .submit("(:todo/toggle! {:item todo:1}) (:todo/toggle! {:item todo:2})")
         .await?;
-    let (rows, _) = notebook.submit("(select (?t :todo/status ?s))").await?;
+    let (rows, _) = notebook.submit("(?t :todo/status ?s)").await?;
     assert_eq!(
         rows,
         vec!["(todo:1 :todo/status true)", "(todo:2 :todo/status false)"]
@@ -1472,11 +1453,7 @@ async fn a_premised_top_level_retract_is_refused_at_the_check() -> Result<()> {
     assert_eq!(desk.branch.revision(), before, "nothing is written");
     desk.apply("(:todo/toggle! {:item todo:1})").await?;
     assert!(!desk.seen("todo:1").await?, "no rule was installed");
-    assert!(
-        desk.rows("(select (todo:1 :todo/status ?s))")
-            .await?
-            .is_empty()
-    );
+    assert!(desk.rows("(todo:1 :todo/status ?s)").await?.is_empty());
     Ok(())
 }
 
@@ -1560,7 +1537,7 @@ where
     desk.apply("(assert (todo:1 :todo/status false))").await?;
     desk.apply("(:todo/toggle! {:item todo:1})").await?;
     assert_eq!(
-        desk.rows("(select (todo:1 :todo/status ?s))").await?,
+        desk.rows("(todo:1 :todo/status ?s)").await?,
         vec!["(todo:1 :todo/status true)"],
         "the peer's rule fires"
     );
@@ -1574,7 +1551,7 @@ where
     );
     desk.apply("(:todo/toggle! {:item todo:1})").await?;
     assert_eq!(
-        desk.rows("(select (todo:1 :todo/status ?s))").await?,
+        desk.rows("(todo:1 :todo/status ?s)").await?,
         vec!["(todo:1 :todo/status false)"],
         "the effect fires in its place"
     );
@@ -1613,7 +1590,7 @@ async fn it_keeps_an_effect_beside_a_changed_one_of_its_name() -> Result<()> {
     desk.apply("(assert (todo:1 :todo/status false))").await?;
     desk.apply("(:todo/toggle! {:item todo:1})").await?;
     assert_eq!(
-        desk.rows("(select (todo:1 :todo/status ?s))").await?,
+        desk.rows("(todo:1 :todo/status ?s)").await?,
         vec!["(todo:1 :todo/status true)"]
     );
     assert!(desk.seen("todo:1").await?);

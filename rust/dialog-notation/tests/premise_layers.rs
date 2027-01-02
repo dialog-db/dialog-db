@@ -142,7 +142,7 @@ async fn answers_once(rules: &str, writes: &[&str], relations: &[&str]) -> Resul
     }
     for relation in relations {
         for within in READS {
-            let select = format!("(select (?t :{relation} ?x{within}))");
+            let select = format!("(?t :{relation} ?x{within})");
             assert_eq!(
                 replica.rows(&select).await?,
                 [format!("(n:1 :{relation} 7)")],
@@ -192,14 +192,13 @@ async fn it_answers_a_fact_several_layers_hold_once() -> Result<()> {
     Ok(())
 }
 
-/// Read through a head of one value and through an entry, by a premise that
-/// elects one value across every layer, which the primitive form alone writes:
-/// the value kept is the one elected.
+/// Read through a head of one value and through an entry: the value kept is
+/// the one elected across every layer.
 #[dialog_common::test]
 async fn it_answers_the_value_elected_across_every_layer() -> Result<()> {
     for head in [":h/one ?x", ":h/key {\"m\" ?x}"] {
         let rules = format!(
-            "(rule (deduce (?t {head})) (_ claim-one {{:the :app.n/one :of ?t :is (natural ?x)}}))
+            "(rule (deduce (?t {head})) (?t :n/one ?x :in _))
 (rule (deduce (?t :h/j* ?x)) (?t {head}))"
         );
         let writes = [
@@ -234,7 +233,7 @@ async fn it_folds_a_value_two_layers_hold_once() -> Result<()> {
     }
     for (relation, value) in [("h/n", "2"), ("h/top", "{:x 7}")] {
         for within in READS {
-            let select = format!("(select (?t :{relation} ?x{within}))");
+            let select = format!("(?t :{relation} ?x{within})");
             let rows = replica.rows(&select).await?;
             assert_eq!(rows, [format!("(n:1 :{relation} {value})")], "{select}");
         }
@@ -357,7 +356,7 @@ async fn follows_the_facts<E: Writer>(
     let mut answered = 0;
     let mut kept = Vec::new();
     for relation in ["h/i*", "h/j*", "h/k*"] {
-        let mut standing = replica.keep(&format!("(select (?t :{relation} ?x))"))?;
+        let mut standing = replica.keep(&format!("(?t :{relation} ?x)"))?;
         standing.poll(&replica.operator).await?;
         kept.push((relation, standing, Vec::new()));
     }
@@ -396,7 +395,7 @@ async fn follows_the_facts<E: Writer>(
             answered += expected.len();
             let said = format!("{relation}, after {written:?} over\n{text}");
             for within in READS {
-                let select = format!("(select (?t :{relation} ?x{within}))");
+                let select = format!("(?t :{relation} ?x{within})");
                 assert_eq!(replica.rows(&select).await?, expected, "{select}: {said}");
             }
             if let Some(rows) = standing.poll(&replica.operator).await? {
@@ -464,25 +463,23 @@ async fn it_answers_a_deep_definition_two_layers_hold() -> Result<()> {
             .write(&format!("(assert (n:1 :n/u* 7 :in {layer}))"))
             .await?;
     }
-    let select = format!("(select (?t :d/c{DEPTH}* {{:x ?x}}))");
+    let select = format!("(?t :d/c{DEPTH}* {{:x ?x}})");
     let row = format!("(n:1 :d/c{DEPTH}* {{:x 7 :y 7}})");
     assert_eq!(replica.rows(&select).await?, [row]);
     Ok(())
 }
 
 /// A number another read bound is found by a range of stored numbers, and a
-/// cell found so is elected across every layer by a premise that elects, which
-/// the primitive form writes: it answers once where the number it elects is the
-/// one bound, as a read of the entity does.
+/// cell found so is elected across every layer: it answers once where the
+/// number it elects is the one bound, as a read of the entity does.
 #[dialog_common::test]
 async fn it_reads_a_bound_number_across_every_layer() -> Result<()> {
-    const ELECTED: &str = "(_ claim-one {:the :app.n/one :of ?t :is (natural ?v)})";
     let text = format!(
         "{CLAIMS}
 (concept :n/raw :the app.n/one :as float)
-(rule (deduce (?t :h/i* ?v)) (w:1 :n/w* ?v :in _) {ELECTED})
-(rule (deduce (?t :h/j* ?v)) {ELECTED} (w:1 :n/w* ?v :in _))
-(rule (deduce (?t :h/k* ?v)) {ELECTED})
+(rule (deduce (?t :h/i* ?v)) (w:1 :n/w* ?v :in _) (?t :n/one ?v :in _))
+(rule (deduce (?t :h/j* ?v)) (?t :n/one ?v :in _) (w:1 :n/w* ?v :in _))
+(rule (deduce (?t :h/k* ?v)) (?t :n/one ?v :in _))
 (assert (w:1 :n/w* 1 :in memory:a))
 (assert (w:1 :n/w* 1 :in memory:b))"
     );
@@ -508,17 +505,11 @@ async fn it_reads_a_bound_number_across_every_layer() -> Result<()> {
         }
     }
     for relation in ["h/i*", "h/j*", "h/k*"] {
-        let rows = replica
-            .rows(&format!("(select (?t :{relation} ?x))"))
-            .await?;
+        let rows = replica.rows(&format!("(?t :{relation} ?x)")).await?;
         let mut expected = Vec::new();
         for (entity, _) in cells {
             // The number the cell elects across the layers, as it is stored.
-            let elected = replica
-                .rows(&format!(
-                    "(select (_ claim-one {{:the :app.n/one :of {entity} :is ?v}}))"
-                ))
-                .await?;
+            let elected = replica.rows(&format!("({entity} :n/raw ?v :in _)")).await?;
             assert_eq!(elected.len(), 1, "{entity}: {elected:?}");
             // `2.5` is read as the integer 2, which only `:h/k*` asks for.
             match (elected[0].contains("2.5"), relation) {
@@ -571,7 +562,7 @@ async fn it_answers_a_wide_record_several_layers_hold_once() -> Result<()> {
                  (rule (?t :k/card* {{:f0 ?x}}) @name :app/seen (unless (?t :n/seen* ?x))
                    (assert (?t :n/seen* ?x)))"
             );
-            let select = "(select (?t :k/card* {:f0 ?x}))";
+            let select = "(?t :k/card* {:f0 ?x})";
             let mut replica = Replica::open(&text).await?;
             let mut kept = replica.keep(select)?;
             kept.poll(&replica.operator).await?;
@@ -593,7 +584,7 @@ async fn it_answers_a_wide_record_several_layers_hold_once() -> Result<()> {
             }
             let rows = replica.rows(select).await?;
             assert_eq!(rows, held, "{said}");
-            let seen = replica.rows("(select (?t :n/seen* ?x))").await?;
+            let seen = replica.rows("(?t :n/seen* ?x)").await?;
             assert_eq!(seen.len(), records.len(), "{said}: {seen:?}");
         }
     }
@@ -631,7 +622,7 @@ fn filled(members: usize, record: &str, layer: &str) -> String {
 /// each choice of values would be `2^32` (#1390).
 #[dialog_common::test]
 async fn it_builds_rows_by_member_for_blanks_of_several_values() -> Result<()> {
-    let select = "(select (?t :k/full* ?x))";
+    let select = "(?t :k/full* ?x)";
     for (within, layers) in [
         ("", &[":memory"][..]),
         (" :in _", &[":memory"][..]),
@@ -661,7 +652,7 @@ async fn it_builds_rows_by_member_for_blanks_of_several_values() -> Result<()> {
                 (members..=16 * members).contains(&built),
                 "{built} built: {said}"
             );
-            let count = replica.rows("(select (n:1 :k/full* (count ?x)))").await?;
+            let count = replica.rows("(n:1 :k/full* (count ?x))").await?;
             assert_eq!(count, ["(n:1 :k/full* 1)"], "{said}");
         }
     }
@@ -724,7 +715,7 @@ async fn it_builds_rows_by_member_for_blanks_of_other_kinds() -> Result<()> {
             replica.write(&text).await?;
         }
         let before = rows_built();
-        let rows = replica.rows("(select (?t :k/full* ?x))").await?;
+        let rows = replica.rows("(?t :k/full* ?x)").await?;
         let built = rows_built() - before;
         assert_eq!(
             rows,
@@ -755,7 +746,7 @@ async fn it_builds_rows_by_member_for_blanks_in_a_commit_with_an_effect() -> Res
     let built = rows_built() - before;
     assert!(built <= 64 * members, "{built} built");
     assert_eq!(
-        replica.rows("(select (?t :n/seen* ?x))").await?,
+        replica.rows("(?t :n/seen* ?x)").await?,
         ["(n:1 :n/seen* 7)"]
     );
     Ok(())

@@ -5,6 +5,9 @@
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
+#[path = "support/row.rs"]
+mod row;
+
 use anyhow::Result;
 use dialog_html::{HtmlMount, StringHost};
 use dialog_notation::compiler::check;
@@ -58,21 +61,19 @@ const VIEWS: [&str; 8] = [
 
 /// Selects of the same read: its rows, and folds of them.
 const SELECTS: [&str; 5] = [
-    "(select {:p ?p :m ?m} (?p :z/on ?m) (?p :z/log {?k ?m}))",
-    "(select (?p :z/entries ?n))",
-    "(select (?p :z/top {:n ?n}))",
-    "(select {:p ?p :n ?n} (?p :z/n ?n) (?p :z/log {?k ?m}) (?m :z/n ?n))",
+    "(query (deduce (my:row :my/row* {:p ?p :m ?m})) (?p :z/on ?m) (?p :z/log {?k ?m}))",
+    "(?p :z/entries ?n)",
+    "(?p :z/top {:n ?n})",
+    "(query (deduce (my:row :my/row* {:p ?p :n ?n})) (?p :z/n ?n) (?p :z/log {?k ?m}) (?m :z/n ?n))",
     // Two numbers read as one integer are two equal rows (#1388).
-    "(select (?p :z/measure* (integer ?n)))",
+    "(?p :z/measure* (integer ?n))",
 ];
 
 fn subscription_of(view: &str) -> Result<Subscription> {
     let analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
     let checked = check(
         &analyzer,
-        &format!(
-            "{CLAIMED} (view/html (?p :z/view ?v) {view}) (select (page:1 :z/view {{:html ?h}}))"
-        ),
+        &format!("{CLAIMED} (view/html (?p :z/view ?v) {view}) (page:1 :z/view {{:html ?h}})"),
     );
     let refused: Vec<String> = checked
         .refusals()
@@ -135,7 +136,7 @@ impl Stood {
 
     async fn answers(&mut self, notebook: &Notebook) -> Result<Vec<String>> {
         if let Some(answers) = self.standing.poll(&notebook.operator).await? {
-            self.answers = answers.iter().map(ToString::to_string).collect();
+            self.answers = answers.iter().map(row::value).collect();
             self.answers.sort();
         }
         Ok(self.answers.clone())

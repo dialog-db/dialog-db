@@ -46,7 +46,7 @@ fn tree(depth: usize) -> String {
         text.push_str(&format!("\n  (?n{level} :node/parent ?n{above})"));
     }
     text.push_str(&format!("\n  (?v = {markup}))"));
-    text.push_str("\n(select (?n :tree/view {:html ?v}))");
+    text.push_str("\n(?n :tree/view {:html ?v})");
     text
 }
 
@@ -73,9 +73,7 @@ fn shaped(text: &str) -> Result<Shaped> {
 /// its rows, each grouped by the keys above it and its own.
 #[dialog_common::test]
 fn it_lowers_the_paged_list_to_one_line_of_two_levels() -> Result<()> {
-    let shaped = shaped(&format!(
-        "{PAGED}\n{LISTS}\n(select (?w :list/page {{:html ?p}}))"
-    ))?;
+    let shaped = shaped(&format!("{PAGED}\n{LISTS}\n(?w :list/page {{:html ?p}})"))?;
     let [line] = shaped
         .lines()
         .try_into()
@@ -107,9 +105,7 @@ fn it_lowers_the_paged_list_to_one_line_of_two_levels() -> Result<()> {
 /// repeat. The shared `li` is folded once per line.
 #[dialog_common::test]
 fn it_lowers_two_sibling_repeats_to_two_lines_sharing_the_root() -> Result<()> {
-    let shaped = shaped(&format!(
-        "{APART}\n(select (?t :todo/apart {{:html ?line}}))"
-    ))?;
+    let shaped = shaped(&format!("{APART}\n(?t :todo/apart {{:html ?line}})"))?;
     let [first, second] = &shaped.lines()[..] else {
         anyhow::bail!("not two lines");
     };
@@ -125,9 +121,7 @@ fn it_lowers_two_sibling_repeats_to_two_lines_sharing_the_root() -> Result<()> {
 /// too, so the level above and below it agree on the key they share.
 #[dialog_common::test]
 fn it_binds_each_column_of_a_level_under_its_name() -> Result<()> {
-    let shaped = shaped(&format!(
-        "{APART}\n(select (?t :todo/apart {{:html ?line}}))"
-    ))?;
+    let shaped = shaped(&format!("{APART}\n(?t :todo/apart {{:html ?line}})"))?;
     let [first, _] = &shaped.lines()[..] else {
         anyhow::bail!("not two lines");
     };

@@ -16,7 +16,7 @@ use super::view::{Bound, types_written};
 use super::{Refusal, concluded, is_data, is_fact, wrapped};
 use crate::Error;
 use crate::primitive::listed;
-use crate::syntax::{Parameters, Syntax};
+use crate::syntax::{ASK, Parameters, Syntax};
 use crate::written::{Path, Segment};
 
 /// Whether `tree` takes the least or the greatest of a variable anywhere it is
@@ -41,7 +41,7 @@ pub(crate) fn unranked(
     relations: &Relations,
 ) -> Option<Refusal> {
     let mut read: Option<BTreeMap<String, Bound>> = None;
-    let selects = tree.applies() == Some("select");
+    let selects = tree.applies() == Some(ASK);
     elections(tree).into_iter().find_map(|election| {
         let name = &election.name;
         let all = read.get_or_insert_with(|| types_written(premises, relations));

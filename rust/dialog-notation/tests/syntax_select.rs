@@ -1,9 +1,12 @@
-//! What a `(select …)` reads is expanded by the rules about syntax, its
-//! pattern and its premises, as the premises of a rule are. A premise that
-//! two rules expand differently means either: the select gives one answer,
+//! What a query reads is expanded by the rules about syntax, as the premises
+//! of a rule are, and so is a fact asked by itself. A premise that two rules
+//! expand differently means either: the query gives one answer,
 //! each row of it once.
 //!
 //! The rules are evaluated the way `SYNTAX_EVAL` chooses.
+
+#[path = "support/row.rs"]
+mod row;
 
 use anyhow::{Result, bail};
 use dialog_notation::live::Live;
@@ -75,7 +78,7 @@ async fn asked(ask: &str) -> Result<(Vec<Vec<String>>, usize)> {
     let applied = apply(&mut analyzer, &branch, &checked, &operator).await?;
     let mut answers = Vec::new();
     for form in applied.answers.forms {
-        let mut rows: Vec<String> = form.answered?.iter().map(ToString::to_string).collect();
+        let mut rows: Vec<String> = form.answered?.iter().map(row::value).collect();
         rows.sort();
         answers.push(rows);
     }
@@ -115,10 +118,10 @@ const ROWS: [&str; 4] = [
 async fn a_premise_and_a_pattern_are_expanded() -> Result<()> {
     for (ask, rows) in [
         (
-            "(select {:t ?t :x ?x} (?t :todo/title ?x) (app/titled ?t))",
+            "(query (deduce (my:row :my/row* {:t ?t :x ?x})) (?t :todo/title ?x) (app/titled ?t))",
             ROWS,
         ),
-        ("(select (app/titled ?t))", TITLES),
+        ("(app/titled ?t)", TITLES),
     ] {
         let (answers, warned) = asked(ask).await?;
         assert_eq!(answers, [rows], "{ask}");
@@ -133,28 +136,28 @@ async fn a_premise_and_a_pattern_are_expanded() -> Result<()> {
 async fn a_premise_with_two_expansions_means_either() -> Result<()> {
     for (ask, rows) in [
         (
-            "(select {:t ?t :x ?x} (?t :todo/title ?x) (app/over ?t))",
+            "(query (deduce (my:row :my/row* {:t ?t :x ?x})) (?t :todo/title ?x) (app/over ?t))",
             &ROWS[..3],
         ),
         (
-            "(select {:t ?t :x ?x} (?t :todo/title _) (?t :todo/title ?x) (app/over ?t))",
+            "(query (deduce (my:row :my/row* {:t ?t :x ?x})) (?t :todo/title _) (?t :todo/title ?x) (app/over ?t))",
             &ROWS[..3],
         ),
         (
-            "(select {:t ?t :x ?x} (?t :todo/title ?x) (unless (app/over ?t)))",
+            "(query (deduce (my:row :my/row* {:t ?t :x ?x})) (?t :todo/title ?x) (unless (app/over ?t)))",
             &ROWS[3..],
         ),
         (
-            "(select {:t t:3 :x ?x} (t:3 :todo/title ?x) (app/over t:3))",
+            "(query (deduce (my:row :my/row* {:t t:3 :x ?x})) (t:3 :todo/title ?x) (app/over t:3))",
             &ROWS[2..3],
         ),
         (
-            r#"(select {:t ?t :x "two"} (?t :todo/title "two") (app/over ?t))"#,
+            r#"(query (deduce (my:row :my/row* {:t ?t :x "two"})) (?t :todo/title "two") (app/over ?t))"#,
             &ROWS[1..2],
         ),
         // Dialog's own count, over its relation alone.
         (
-            "(select {:t ?t :x ?x} (?t :todo/title ?x) (?t :todo/tag* ?each) (?n = (count ?each)) (?n > 1) (app/over ?t))",
+            "(query (deduce (my:row :my/row* {:t ?t :x ?x})) (?t :todo/title ?x) (?t :todo/tag* ?each) (?n = (count ?each)) (?n > 1) (app/over ?t))",
             &ROWS[..1],
         ),
     ] {
@@ -163,7 +166,7 @@ async fn a_premise_with_two_expansions_means_either() -> Result<()> {
         assert_eq!(warned, 1, "{ask}");
     }
     let (answers, warned) =
-        asked("(select {:t ?t :x ?x} (?t :todo/title ?x) (app/over ?t) (?t :todo/size ?n) (app/large ?n))")
+        asked("(query (deduce (my:row :my/row* {:t ?t :x ?x})) (?t :todo/title ?x) (app/over ?t) (?t :todo/size ?n) (app/large ?n))")
             .await?;
     assert_eq!(answers, [&ROWS[1..2]]);
     assert_eq!(warned, 2);
@@ -178,11 +181,11 @@ async fn a_premise_with_two_expansions_means_either() -> Result<()> {
 async fn each_expansion_reads_through_its_own_type() -> Result<()> {
     for (ask, rows) in [
         (
-            "(select {:t ?t :n ?n} (?t :todo/exact ?n) (app/sized ?t ?n))",
+            "(query (deduce (my:row :my/row* {:t ?t :n ?n})) (?t :todo/exact ?n) (app/sized ?t ?n))",
             ["{:t t:1 :n 4.3}", "{:t t:2 :n 5}"],
         ),
         (
-            "(select {:t ?t :n ?n} (?t :todo/size ?n) (app/sized ?t ?n))",
+            "(query (deduce (my:row :my/row* {:t ?t :n ?n})) (?t :todo/size ?n) (app/sized ?t ?n))",
             ["{:t t:1 :n 4}", "{:t t:2 :n 5}"],
         ),
     ] {
@@ -196,11 +199,11 @@ async fn each_expansion_reads_through_its_own_type() -> Result<()> {
 async fn the_rows_of_a_wider_pattern_are_given_once() -> Result<()> {
     for (ask, rows) in [
         (
-            "(select {:t ?t :x ?x :n ?n} (?t :todo/title ?x :todo/size ?n) (app/over ?t))",
+            "(query (deduce (my:row :my/row* {:t ?t :x ?x :n ?n})) (?t :todo/title ?x :todo/size ?n) (app/over ?t))",
             [r#"{:t t:1 :x "one" :n 4}"#, r#"{:t t:2 :x "two" :n 5}"#].as_slice(),
         ),
         (
-            "(select {:t ?t :g ?g} (?t :todo/tag* ?g) (app/over ?t))",
+            "(query (deduce (my:row :my/row* {:t ?t :g ?g})) (?t :todo/tag* ?g) (app/over ?t))",
             &[
                 r#"{:t t:1 :g "a"}"#,
                 r#"{:t t:1 :g "b"}"#,
@@ -208,7 +211,7 @@ async fn the_rows_of_a_wider_pattern_are_given_once() -> Result<()> {
             ],
         ),
         (
-            "(select {:t ?t :n ?n} (?t :todo/title _) (?t :todo/tag* ?g) (?n = (count ?g)) (?n < 9) (app/over ?t))",
+            "(query (deduce (my:row :my/row* {:t ?t :n ?n})) (?t :todo/title _) (?t :todo/tag* ?g) (?n = (count ?g)) (?n < 9) (app/over ?t))",
             &["{:t t:1 :n 2}", "{:t t:2 :n 1}", "{:t t:3 :n 0}"],
         ),
     ] {
@@ -221,8 +224,10 @@ async fn the_rows_of_a_wider_pattern_are_given_once() -> Result<()> {
 /// or after it, and the whole may be written again. Each answers its own.
 #[dialog_common::test]
 async fn a_select_beside_one_of_its_expansions_answers_its_own() -> Result<()> {
-    let either = "(select {:t ?t :x ?x} (?t :todo/title ?x) (app/over ?t))";
-    let done = "(select {:t ?t :x ?x} (?t :todo/title ?x) (?t :todo/done true))";
+    let either =
+        "(query (deduce (my:row :my/row* {:t ?t :x ?x})) (?t :todo/title ?x) (app/over ?t))";
+    let done =
+        "(query (deduce (my:row :my/row* {:t ?t :x ?x})) (?t :todo/title ?x) (?t :todo/done true))";
     let over = ROWS[..3].to_vec();
     let only = vec![ROWS[0], ROWS[2]];
     let distinct = |answers: Vec<Vec<String>>| {
@@ -252,19 +257,19 @@ async fn a_select_beside_one_of_its_expansions_answers_its_own() -> Result<()> {
 #[dialog_common::test]
 async fn a_pattern_takes_one_form() -> Result<()> {
     let many: String = (0..7).map(|at| format!(" (app/over ?t{at})")).collect();
-    let many = format!("(select [?t0 ?x] (?t0 :todo/title ?x){many})");
+    let many = format!("(query (deduce (my:row :my/row* [?t0 ?x])) (?t0 :todo/title ?x){many})");
     for (ask, why) in [
-        ("(select (app/over ?t))", "it is what the select answers"),
+        ("(app/over ?t)", "it is what the select answers"),
         (
-            "(select (?t :todo/title (app/over ?t)))",
+            "(?t :todo/title (app/over ?t))",
             "it is what the select answers",
         ),
         (
-            "(select {:t ?t :most (max ?n)} (?t :todo/size ?n) (app/over ?t))",
+            "(query (deduce (my:row :my/row* {:t ?t :most (max ?n)})) (?t :todo/size ?n) (app/over ?t))",
             "gathers its rows in its head",
         ),
         (
-            "(select {:t ?t :x ?x} (?t :todo/title ?x) (?t :todo/size (app/over ?t)))",
+            "(query (deduce (my:row :my/row* {:t ?t :x ?x})) (?t :todo/title ?x) (?t :todo/size (app/over ?t)))",
             "no premise of a select",
         ),
         (many.as_str(), "past the limit of 64 rules"),
@@ -283,7 +288,7 @@ async fn a_pattern_takes_one_form() -> Result<()> {
 /// its rows by, so its premise means one form: refused where it is written.
 #[dialog_common::test]
 async fn a_select_that_no_rule_answers_takes_one_expansion() -> Result<()> {
-    let ask = "(select [?t ?s] (?t :todo/title ?s) ({:text ?s} syntax-read {:at ?n :tree ?tree})";
+    let ask = "(query (deduce (my:row :my/row* [?t ?s])) (?t :todo/title ?s) ({:text ?s} syntax-read {:at ?n :tree ?tree})";
     let error = refusal(&format!("{ask} (app/over ?t))")).await?;
     assert!(
         matches!(&error, Error::Unsupported(why) if why.contains("syntax-read")),
@@ -324,14 +329,14 @@ async fn a_select_by_stored_rules_is_kept_current() -> Result<()> {
     let live = Live::new(branch.clone());
     let mut kept = Vec::new();
     for ask in [
-        "(select {:t ?t :x ?x} (?t :todo/title ?x) (app/over ?t))",
-        "(select {:t ?t :x ?x} (?t :todo/title ?x) (?t :todo/done true))",
+        "(query (deduce (my:row :my/row* {:t ?t :x ?x})) (?t :todo/title ?x) (app/over ?t))",
+        "(query (deduce (my:row :my/row* {:t ?t :x ?x})) (?t :todo/title ?x) (?t :todo/done true))",
     ] {
         let checked = syntax_rules::check(&analyzer, &branch, ask, &operator).await?;
         kept.push(live.standing(query(&checked)?)?);
     }
     let sorted = |rows: Vec<_>| {
-        let mut rows: Vec<String> = rows.iter().map(ToString::to_string).collect();
+        let mut rows: Vec<String> = rows.iter().map(row::value).collect();
         rows.sort();
         rows
     };
@@ -364,7 +369,7 @@ async fn a_refusal_of_one_form_leaves_the_others() -> Result<()> {
     let (operator, profile) = test_session_with_peer().await;
     let repo = test_repo(&operator, &profile).await;
     let branch = repo.branch("main").open().perform(&operator).await?;
-    let over = "(select {:t ?t :x ?x} (?t :todo/title ?x) (app/over ?t))";
+    let over = "(query (deduce (my:row :my/row* {:t ?t :x ?x})) (?t :todo/title ?x) (app/over ?t))";
     let mut analyzer = Analyzer::new()?;
     let facts = format!("{CLAIMS}{FACTS}");
     let facts = syntax_rules::check(&analyzer, &branch, &facts, &operator).await?;
@@ -373,8 +378,8 @@ async fn a_refusal_of_one_form_leaves_the_others() -> Result<()> {
     // its claim still declares.
     let card = "(concept :todo/card :the demo.todo/card :as {:n any})";
     let two = "(rule (deduce (?t :todo/card {:n ?n})) (?t :todo/title _) (app/sized ?t ?n))";
-    let uses = "(select (?t :todo/card ?c))";
-    let read = "(select {:t ?t :s ?s} (?t :todo/title ?s) ({:text ?s} syntax-read {:at ?n :tree ?tree}) \
+    let uses = "(?t :todo/card ?c)";
+    let read = "(query (deduce (my:row :my/row* {:t ?t :s ?s})) (?t :todo/title ?s) ({:text ?s} syntax-read {:at ?n :tree ?tree}) \
                 (app/over ?t))";
     let text = format!("{RULES}{card}{over}{two}{uses}{read}{over}");
     let checked = syntax_rules::check_forms(&analyzer, &branch, &text, &operator).await?;
@@ -399,7 +404,7 @@ async fn a_refusal_of_one_form_leaves_the_others() -> Result<()> {
     };
     let mut kept = Live::new(branch.clone()).standing(query)?;
     let answered = kept.poll(&operator).await?.unwrap_or_default();
-    let mut rows: Vec<String> = answered.iter().map(ToString::to_string).collect();
+    let mut rows: Vec<String> = answered.iter().map(row::value).collect();
     rows.sort();
     let mut titles = ROWS[..3].to_vec();
     titles.sort();
@@ -422,17 +427,14 @@ async fn one_fact_of_several_relations_is_read_whole() -> Result<()> {
                    (?f :syntax-form `(app/either ?t)))";
     for (form, fact) in [
         (
-            "(select {:t ?t :x ?x} (?t :todo/title ?x) (app/both ?t))",
-            "(select {:t ?t :x ?x} (?t :todo/title ?x) (?t :todo/done true :todo/dropped true))",
+            "(query (deduce (my:row :my/row* {:t ?t :x ?x})) (?t :todo/title ?x) (app/both ?t))",
+            "(query (deduce (my:row :my/row* {:t ?t :x ?x})) (?t :todo/title ?x) (?t :todo/done true :todo/dropped true))",
         ),
         (
-            "(select {:t ?t :x ?x} (?t :todo/title ?x) (unless (app/both ?t)))",
-            "(select {:t ?t :x ?x} (?t :todo/title ?x) (unless (?t :todo/done true :todo/dropped true)))",
+            "(query (deduce (my:row :my/row* {:t ?t :x ?x})) (?t :todo/title ?x) (unless (app/both ?t)))",
+            "(query (deduce (my:row :my/row* {:t ?t :x ?x})) (?t :todo/title ?x) (unless (?t :todo/done true :todo/dropped true)))",
         ),
-        (
-            "(select (app/listed ?t ?x))",
-            "(select (?t :todo/title ?x :todo/done true))",
-        ),
+        ("(app/listed ?t ?x)", "(?t :todo/title ?x :todo/done true)"),
     ] {
         let (formed, warned) = asked(&format!("{rules}{form}")).await?;
         let (written, _) = asked(fact).await?;
@@ -441,7 +443,7 @@ async fn one_fact_of_several_relations_is_read_whole() -> Result<()> {
         assert_eq!(formed, written, "{form}");
     }
     let (answers, warned) = asked(&format!(
-        "{rules}(select {{:t ?t :x ?x}} (?t :todo/title ?x) (app/either ?t))"
+        "{rules}(query (deduce (my:row :my/row* {{:t ?t :x ?x}})) (?t :todo/title ?x) (app/either ?t))"
     ))
     .await?;
     // t:3 is done and dropped, and t:2 has the size.
@@ -480,7 +482,7 @@ async fn a_form_is_judged_again_beside_the_macros_of_an_earlier_document() -> Re
         ),
         (
             "(app/mk :k/other)",
-            "(select {:x ?x :v ?v} (?x :c/two ?v) (?x :k/made ?v))",
+            "(query (deduce (my:row :my/row* {:x ?x :v ?v})) (?x :c/two ?v) (?x :k/made ?v))",
         ),
         (
             "(concept :k/told :the xyz.k/told :as natural)",

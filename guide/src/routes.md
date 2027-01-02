@@ -125,7 +125,7 @@ The list is still written once. A tap in it comes round the same way at either a
 So the addresses of an app can be asked for as its groceries can. With the first three pages of this chapter defined:
 
 ```clj
-(select (?page :page/path ?path))
+(?page :page/path ?path)
 ```
 
 ```clj
@@ -147,7 +147,7 @@ What turns an address into a page is the **router**, a part of the app beside th
 It is the page's path with the address's own values in it. The concepts `:page/path`, `:route/at` and `:route/path` and one rule come with `view/route`, in the router's own document: the rule deduces `:route/path` from this fact. So the condition of the shop's page is now met, with the bakery as `?shop`. The view layer then asks for that page of that tab, and draws the answer:
 
 ```clj
-(select (tab:1 :shop/page {:html ?page}))
+(tab:1 :shop/page {:html ?page})
 ```
 
 `:in :session` keeps the fact on this device, in the layer that [Layers](./layers.md) is about: where Bob is looking is not part of the list. A second tab is a second entity with a path of its own, so each tab shows its own page.

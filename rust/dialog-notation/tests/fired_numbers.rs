@@ -71,13 +71,10 @@ async fn written(
     let mut concluded = std::collections::BTreeSet::new();
     for commit in commits {
         notebook.submit(commit).await?;
-        concluded.extend(said(
-            notebook.submit("(select (?x :o/rule* ?v))").await?.0,
-            "rule",
-        ));
+        concluded.extend(said(notebook.submit("(?x :o/rule* ?v)").await?.0, "rule"));
     }
-    let effect = notebook.submit("(select (?x :o/effect* ?v))").await?.0;
-    let induce = notebook.submit("(select (?x :o/induce* ?v))").await?.0;
+    let effect = notebook.submit("(?x :o/effect* ?v)").await?.0;
+    let induce = notebook.submit("(?x :o/induce* ?v)").await?.0;
     Ok([
         concluded.into_iter().collect(),
         said(effect, "effect"),

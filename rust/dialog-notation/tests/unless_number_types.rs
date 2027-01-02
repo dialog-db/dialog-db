@@ -98,9 +98,13 @@ async fn it_hides_the_same_rows_over_few_as_over_many() -> Result<()> {
                             .collect();
                         let mut notebook = notebook(&claims, &facts).await?;
                         for read in [
-                            "(select (?p :a/v ?v))".to_string(),
-                            format!("(select [?p ?v] (?p :a/v ?v) (?p {over} ?v))"),
-                            format!("(select [?p ?v] (?p :a/v ?v) (unless (?p {over} ?v)))"),
+                            "(?p :a/v ?v)".to_string(),
+                            format!(
+                                "(query (deduce (my:row :my/row* [?p ?v])) (?p :a/v ?v) (?p {over} ?v))"
+                            ),
+                            format!(
+                                "(query (deduce (my:row :my/row* [?p ?v])) (?p :a/v ?v) (unless (?p {over} ?v)))"
+                            ),
                         ] {
                             let (found, _) = notebook.submit(&read).await?;
                             said.push(subjects(&found).len());
@@ -169,7 +173,7 @@ async fn it_joins_two_number_types_alike_in_every_form() -> Result<()> {
             format!("(induce {{:when #{{{body}}} :assert #{{(?p :d/v ?x)}}}})"),
         ] {
             let mut held = notebook(&format!("{claims} {rule}"), &facts).await?;
-            let (rows, said) = held.submit("(select (?p :d/v ?x))").await?;
+            let (rows, said) = held.submit("(?p :d/v ?x)").await?;
             if subjects(&rows) != expected {
                 wrong.push(format!("{rule}: {rows:?} {said:?}"));
             }

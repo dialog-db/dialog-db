@@ -53,7 +53,7 @@ async fn rows(select: &str) -> Result<Vec<String>> {
 #[dialog_common::test]
 async fn a_rule_says_each_member_of_a_list_a_fact_holds() -> Result<()> {
     assert_eq!(
-        rows("(select (?p :post/tag* ?tag))").await?,
+        rows("(?p :post/tag* ?tag)").await?,
         [
             r#"(post:1 :post/tag* "datalog")"#,
             r#"(post:1 :post/tag* "rust")"#,
@@ -67,7 +67,7 @@ async fn a_rule_says_each_member_of_a_list_a_fact_holds() -> Result<()> {
 #[dialog_common::test]
 async fn a_rule_tests_whether_a_list_holds_a_value() -> Result<()> {
     assert_eq!(
-        rows("(select (?p :post/pinned ?pinned))").await?,
+        rows("(?p :post/pinned ?pinned)").await?,
         ["(post:1 :post/pinned true)"]
     );
     Ok(())

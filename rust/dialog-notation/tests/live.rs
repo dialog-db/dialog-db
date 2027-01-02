@@ -5,6 +5,9 @@
 
 #![allow(deprecated)]
 
+#[path = "support/row.rs"]
+mod row;
+
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -139,11 +142,11 @@ const TAGGED: &str = r#"
 
 /// A select of a concept: what the concept's stored rule derives, read
 /// with no rule of its own.
-const PAIRED: &str = "(select (?t :task/pair* ?pair))";
+const PAIRED: &str = "(?t :task/pair* ?pair)";
 
 /// A select joining two reads, which has a rule of its own deriving its
 /// report: what a standing select lays on the overlay and holds.
-const PAIRS: &str = "(select {:t ?t :title ?title} (?t :task/title ?title) (?t :task/tag* ?g))";
+const PAIRS: &str = "(query (deduce (my:row :my/row* {:t ?t :title ?title})) (?t :task/title ?title) (?t :task/tag* ?g))";
 
 /// A row of each task, its title and a chip of each of its tags: the
 /// tasks' fields claimed as `TAGGED` claims them, which a view reads.
@@ -157,7 +160,7 @@ const ROW: &str = r#"
       (?t :task/title ?title)
       (?t :task/tag* ?g)
       (?row = [:li ?title ... (distinct [:span {:class "tag"} ?g])]))
-    (select (?t :task/row {:html ?row}))"#;
+    (?t :task/row {:html ?row})"#;
 
 /// The select of the task row, as the subscription a watch keeps.
 fn row() -> Result<Subscription> {
@@ -322,7 +325,7 @@ async fn it_meets_no_evaluation_error_from_data_a_views_premises_cannot_use() ->
         }
         let checked = check(
             &Analyzer::new()?.with_policies(dialog_html::policies()),
-            &format!("{page}\n{definitions}\n(select (?i :item/page {{:html ?p}}))"),
+            &format!("{page}\n{definitions}\n(?i :item/page {{:html ?p}})"),
         );
         let subscription = checked
             .steps()
@@ -357,7 +360,7 @@ async fn it_keeps_a_select_standing_through_a_retract_of_every_claim() -> Result
     const NAMED: &str = "(concept :p/n :the xyz.p/n :as text)
          (concept :p/name :the xyz.p/name :as text)
          (rule (deduce (?t :p/name ?n)) (?t :p/n ?n))";
-    let select = "(select (?t :p/name ?n))";
+    let select = "(?t :p/name ?n)";
     let mut notebook = Notebook::open().await?;
     notebook.submit(NAMED).await?;
     let live = Live::new(notebook.branch.clone());
@@ -391,7 +394,7 @@ async fn it_keeps_a_select_standing_through_a_retract_of_every_claim() -> Result
 /// the election is refused (`unranked_listing.rs`).
 #[dialog_common::test]
 async fn it_keeps_a_select_of_a_premise_election_standing() -> Result<()> {
-    let select = "(select (?a :account/standing {:status ?s}))";
+    let select = "(?a :account/standing {:status ?s})";
     let mut notebook = Notebook::open().await?;
     let (_, diagnostics) = notebook
         .submit(
@@ -569,7 +572,7 @@ async fn it_takes_off_the_overlay_what_it_laid_when_the_last_holder_goes() -> Re
 
 /// Answers as text, sorted.
 fn sorted(answers: Vec<dialog_notation::Syntax>) -> Vec<String> {
-    let mut said: Vec<String> = answers.iter().map(ToString::to_string).collect();
+    let mut said: Vec<String> = answers.iter().map(row::value).collect();
     said.sort();
     said
 }
@@ -693,7 +696,7 @@ async fn it_refuses_a_report_two_sites_would_derive_alike() -> Result<()> {
     dialog_notation::name_sites_with(0);
     let pairs = notebook.select(PAIRS);
     let other = notebook.select(
-        "(select {:t ?t :title ?title} (?t :task/title ?title) (?t :task/tag* \"errand\"))",
+        "(query (deduce (my:row :my/row* {:t ?t :title ?title})) (?t :task/title ?title) (?t :task/tag* \"errand\"))",
     );
     dialog_notation::name_sites_with(12);
     let (pairs, other) = (pairs?, other?);

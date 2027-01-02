@@ -50,9 +50,9 @@ fn rule(claims: &str, text: &str) -> Result<DeductiveRule> {
         .ok_or_else(|| anyhow!("{text}: no rule"))
 }
 
-/// What `(select (?p :d/a ?x))` answers, no rule set aside.
+/// What `(?p :d/a ?x)` answers, no rule set aside.
 async fn answers(notebook: &mut Notebook) -> Result<Vec<String>> {
-    let (rows, diagnostics) = notebook.submit("(select (?p :d/a ?x))").await?;
+    let (rows, diagnostics) = notebook.submit("(?p :d/a ?x)").await?;
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
     Ok(rows)
 }
@@ -219,9 +219,8 @@ async fn it_answers_a_number_beside_a_text_on_a_circle() -> Result<()> {
                 notebook.submit(rule).await?;
             }
             for relation in ["a", "b"] {
-                let (mut rows, diagnostics) = notebook
-                    .submit(&format!("(select (?p :d/{relation}* ?x))"))
-                    .await?;
+                let (mut rows, diagnostics) =
+                    notebook.submit(&format!("(?p :d/{relation}* ?x)")).await?;
                 assert!(diagnostics.is_empty(), "{rules:?}: {diagnostics:?}");
                 rows.sort();
                 let expected = [

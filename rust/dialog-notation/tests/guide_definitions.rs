@@ -49,7 +49,7 @@ async fn refusal(notebook: &mut Notebook, text: &str) -> Result<Error> {
 #[dialog_common::test]
 async fn it_selects_the_items_the_section_says() -> Result<()> {
     let mut notebook = grocery().await?;
-    let both = "(select (?item :grocery/name _ :grocery/quantity (option ?n)))";
+    let both = "(?item :grocery/name _ :grocery/quantity (option ?n))";
     assert_eq!(
         notebook.submit(both).await?.0,
         [
@@ -59,19 +59,19 @@ async fn it_selects_the_items_the_section_says() -> Result<()> {
     );
     for (text, item) in [
         (
-            "(select {:item ?item :n ?n} (?item :grocery/name _ :grocery/quantity (option ?n)) (natural ?n))",
+            "(query (deduce (?item :my/quantity ?n)) (?item :grocery/name _ :grocery/quantity (option ?n)) (natural ?n))",
             "item:1",
         ),
         (
-            "(select {:item ?item} (?item :grocery/name _) (?item :grocery/quantity _))",
+            "(query (deduce (?item :my/counted true)) (?item :grocery/name _) (?item :grocery/quantity _))",
             "item:1",
         ),
         (
-            "(select {:item ?item} (?item :grocery/name _) (unless (?item :grocery/quantity _)))",
+            "(query (deduce (?item :my/uncounted true)) (?item :grocery/name _) (unless (?item :grocery/quantity _)))",
             "item:2",
         ),
         (
-            "(select {:item ?item} (?item :grocery/name _) (?item :grocery/quantity 2))",
+            "(query (deduce (?item :my/two true)) (?item :grocery/name _) (?item :grocery/quantity 2))",
             "item:1",
         ),
     ] {
@@ -91,13 +91,13 @@ async fn it_selects_the_items_the_section_says() -> Result<()> {
 async fn it_refuses_what_the_section_says_is_refused() -> Result<()> {
     let mut notebook = grocery().await?;
     for text in [
-        "(select {:item ?item} (?item :grocery/name _) (?item :grocery/quantity ?n))",
-        "(select (?o :grocery/order {:item ?item :note ?note}))",
+        "(query (deduce (?item :my/counted true)) (?item :grocery/name _) (?item :grocery/quantity ?n))",
+        "(?o :grocery/order {:item ?item :note ?note})",
     ] {
         let error = refusal(&mut notebook, text).await?;
         assert!(matches!(error, Error::ReadUnmarked(_)), "{text}: {error:?}");
     }
-    let alone = "(select (?item :grocery/quantity (option ?n)))";
+    let alone = "(?item :grocery/quantity (option ?n))";
     let error = refusal(&mut notebook, alone).await?;
     assert!(matches!(error, Error::OnlyOptional(..)), "{error:?}");
     let written = "(rule (_ :grocery/order! {:item ?item :note (option ?note)}) @name :demo/note \
@@ -130,10 +130,7 @@ async fn it_sends_a_command_that_says_what_may_be_missing() -> Result<()> {
     notebook.submit(rule).await?;
     notebook.submit("(:grocery/order! {:item item:2})").await?;
     assert_eq!(
-        notebook
-            .submit("(select (?item :grocery/printed ?name))")
-            .await?
-            .0,
+        notebook.submit("(?item :grocery/printed ?name)").await?.0,
         [r#"(item:2 :grocery/printed "Eggs")"#]
     );
     Ok(())
@@ -158,10 +155,7 @@ async fn it_ends_a_list_before_what_may_be_missing() -> Result<()> {
     );
     notebook.submit(rule).await?;
     assert_eq!(
-        notebook
-            .submit("(select (?item :grocery/line ?line))")
-            .await?
-            .0,
+        notebook.submit("(?item :grocery/line ?line)").await?.0,
         [
             r#"(item:1 :grocery/line ["Oat milk" 2])"#,
             r#"(item:2 :grocery/line ["Eggs"])"#
@@ -255,10 +249,7 @@ async fn it_writes_with_a_star_what_it_reads_with_one() -> Result<()> {
     notebook
         .submit("(:grocery/copy! {:from item:8 :to item:9})")
         .await?;
-    let copied = notebook
-        .submit("(select (item:9 :grocery/tag* ?t))")
-        .await?
-        .0;
+    let copied = notebook.submit("(item:9 :grocery/tag* ?t)").await?.0;
     assert_eq!(copied.len(), 2, "{copied:?}");
     Ok(())
 }

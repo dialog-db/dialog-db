@@ -97,19 +97,19 @@ async fn it_stores_a_toggle_that_retracts_what_it_flips_as_one_rule() -> Result<
     notebook
         .submit("(concept :rule/source :the dialog.rule/source :as any)")
         .await?;
-    let sources = rows(&mut notebook, "(select (?r :rule/source ?v))").await?;
+    let sources = rows(&mut notebook, "(?r :rule/source ?v)").await?;
     assert_eq!(sources.len(), 1, "{sources:?}");
     notebook
         .submit(r#"(assert (item:1 :grocery/name "milk")) (assert (item:1 :grocery/done* false))"#)
         .await?;
     notebook.submit("(:grocery/toggle! {:item item:1})").await?;
     assert_eq!(
-        rows(&mut notebook, "(select (?i :grocery/done* ?d))").await?,
+        rows(&mut notebook, "(?i :grocery/done* ?d)").await?,
         ["(item:1 :grocery/done* true)"]
     );
     notebook.submit("(:grocery/toggle! {:item item:1})").await?;
     assert_eq!(
-        rows(&mut notebook, "(select (?i :grocery/done* ?d))").await?,
+        rows(&mut notebook, "(?i :grocery/done* ?d)").await?,
         ["(item:1 :grocery/done* false)"]
     );
     Ok(())
@@ -131,11 +131,11 @@ async fn it_stores_a_rule_writing_two_entities_from_one_match_as_one_rule() -> R
     assert!(said.is_empty(), "{said:?}");
     notebook.submit("(assert (a:1 :pair/with* b:1))").await?;
     assert_eq!(
-        rows(&mut notebook, "(select (?x :pair/right* ?v))").await?,
+        rows(&mut notebook, "(?x :pair/right* ?v)").await?,
         [r#"(a:1 :pair/right* "seen")"#]
     );
     assert_eq!(
-        rows(&mut notebook, "(select (?x :pair/left* ?v))").await?,
+        rows(&mut notebook, "(?x :pair/left* ?v)").await?,
         [r#"(b:1 :pair/left* "seen")"#]
     );
     Ok(())
@@ -164,8 +164,8 @@ async fn it_reads_a_deduced_attribute_alike_through_a_concept_and_a_fact() -> Re
     notebook
         .submit(r#"(assert (item:1 :grocery/name "milk")) (assert (item:2 :grocery/name "eggs"))"#)
         .await?;
-    let labels = rows(&mut notebook, "(select (?i :demo-grocery/label ?n))").await?;
-    let seen = rows(&mut notebook, "(select (?i :grocery/seen* ?n))").await?;
+    let labels = rows(&mut notebook, "(?i :demo-grocery/label ?n)").await?;
+    let seen = rows(&mut notebook, "(?i :grocery/seen* ?n)").await?;
     assert_eq!(labels.len(), 2, "{labels:?}");
     assert_eq!(
         labels
@@ -219,14 +219,14 @@ async fn it_reads_written_and_deduced_facts_as_a_read_asks() -> Result<()> {
         .submit(r#"(assert (item:1 :grocery/name "milk")) (assert (item:2 :grocery/label* "jam"))"#)
         .await?;
     assert_eq!(
-        rows(&mut notebook, "(select (?i :grocery/deduced* ?n))").await?,
+        rows(&mut notebook, "(?i :grocery/deduced* ?n)").await?,
         [r#"(item:1 :grocery/deduced* "milk")"#]
     );
     assert_eq!(
-        rows(&mut notebook, "(select (?i :grocery/written* ?n))").await?,
+        rows(&mut notebook, "(?i :grocery/written* ?n)").await?,
         [r#"(item:2 :grocery/written* "jam")"#]
     );
-    let mut any = rows(&mut notebook, "(select (?i :grocery/any* ?n))").await?;
+    let mut any = rows(&mut notebook, "(?i :grocery/any* ?n)").await?;
     any.sort();
     assert_eq!(
         any,
@@ -235,7 +235,7 @@ async fn it_reads_written_and_deduced_facts_as_a_read_asks() -> Result<()> {
             r#"(item:2 :grocery/any* "jam")"#
         ]
     );
-    let mut how = rows(&mut notebook, "(select (?i :grocery/how* ?d))").await?;
+    let mut how = rows(&mut notebook, "(?i :grocery/how* ?d)").await?;
     how.sort();
     assert_eq!(
         how,
@@ -264,9 +264,7 @@ async fn it_selects_written_and_deduced_facts_as_a_select_asks() -> Result<()> {
         .submit(r#"(assert (item:1 :grocery/name "milk")) (assert (item:2 :grocery/label* "jam"))"#)
         .await?;
     let select = |deduced: &str| {
-        format!(
-            "(select (_ claim-many {{:the :demo.grocery/label :of ?i :is ?n :deduced {deduced}}}))"
-        )
+        format!("(_ claim-many {{:the :demo.grocery/label :of ?i :is ?n :deduced {deduced}}})")
     };
     let mut deduced = rows(&mut notebook, &select("true")).await?;
     deduced.sort();
@@ -311,10 +309,10 @@ async fn it_retracts_whatever_a_cell_holds() -> Result<()> {
     notebook.submit("(:grocery/clear! {:item item:1})").await?;
     notebook.submit("(:grocery/clear! {:item item:3})").await?;
     assert_eq!(
-        rows(&mut notebook, "(select (?i :grocery/tag* ?t))").await?,
+        rows(&mut notebook, "(?i :grocery/tag* ?t)").await?,
         [r#"(item:2 :grocery/tag* "green")"#]
     );
-    let mut names = rows(&mut notebook, "(select (?i :grocery/name ?n))").await?;
+    let mut names = rows(&mut notebook, "(?i :grocery/name ?n)").await?;
     names.sort();
     assert_eq!(
         names,
@@ -361,7 +359,7 @@ async fn it_reads_a_records_typed_members_by_their_type() -> Result<()> {
         found
     };
     assert_eq!(
-        sorted(rows(&mut notebook, "(select (?i :grocery/seen* ?t))").await?),
+        sorted(rows(&mut notebook, "(?i :grocery/seen* ?t)").await?),
         [
             r#"(item:1 :grocery/seen* "milk")"#,
             r#"(item:3 :grocery/seen* "tea")"#
@@ -369,7 +367,7 @@ async fn it_reads_a_records_typed_members_by_their_type() -> Result<()> {
         "typed: not eggs, whose done is no boolean"
     );
     assert_eq!(
-        sorted(rows(&mut notebook, "(select (?i :grocery/open* ?t))").await?),
+        sorted(rows(&mut notebook, "(?i :grocery/open* ?t)").await?),
         [
             r#"(item:1 :grocery/open* "milk")"#,
             r#"(item:2 :grocery/open* "eggs")"#,
@@ -377,7 +375,7 @@ async fn it_reads_a_records_typed_members_by_their_type() -> Result<()> {
         ]
     );
     assert_eq!(
-        sorted(rows(&mut notebook, "(select (?i :grocery/flagged* ?t))").await?),
+        sorted(rows(&mut notebook, "(?i :grocery/flagged* ?t)").await?),
         [
             r#"(item:1 :grocery/flagged* "milk")"#,
             r#"(item:3 :grocery/flagged* "tea")"#
@@ -417,7 +415,7 @@ async fn it_reads_a_fact_record_open_and_compares_an_equal_record_closed() -> Re
         found
     };
     assert_eq!(
-        sorted(rows(&mut notebook, "(select (?i :grocery/seen* ?t))").await?),
+        sorted(rows(&mut notebook, "(?i :grocery/seen* ?t)").await?),
         [
             r#"(item:1 :grocery/seen* "milk")"#,
             r#"(item:2 :grocery/seen* "tea")"#
@@ -425,7 +423,7 @@ async fn it_reads_a_fact_record_open_and_compares_an_equal_record_closed() -> Re
         "open: tea, whose record also holds :note"
     );
     assert_eq!(
-        sorted(rows(&mut notebook, "(select (?i :grocery/exact* ?t))").await?),
+        sorted(rows(&mut notebook, "(?i :grocery/exact* ?t)").await?),
         [r#"(item:1 :grocery/exact* "milk")"#],
         "closed: not tea, whose record also holds :note"
     );
@@ -447,7 +445,7 @@ async fn it_reads_a_collections_entries_by_key_in_a_rule() -> Result<()> {
     notebook
         .submit(r#"(assert (list:1 :list/item {"a" todo:1})) (assert (list:1 :list/item {"b" todo:2}))"#)
         .await?;
-    let mut listed = rows(&mut notebook, "(select (?t :todo/listed* ?p))").await?;
+    let mut listed = rows(&mut notebook, "(?t :todo/listed* ?p)").await?;
     listed.sort();
     assert_eq!(
         listed,

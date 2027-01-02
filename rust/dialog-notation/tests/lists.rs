@@ -39,7 +39,7 @@ const TODO: &str = include_str!("fixtures/haiku-todo.clj");
 const LISTED: &str = include_str!("fixtures/haiku-list.clj");
 
 /// What asks for the view of list:home.
-const SHOWN: &str = "(select (list:home :list/view {:html ?h}))";
+const SHOWN: &str = "(list:home :list/view {:html ?h})";
 
 /// `text` read as one form.
 fn one(text: &str) -> Syntax {
@@ -693,7 +693,7 @@ async fn it_keeps_a_variable_written_apart_from_one_a_call_makes() -> Result<()>
         &mut analyzer,
         &branch,
         &operator,
-        "(select (list:home :list/screen {:html ?h}))",
+        "(list:home :list/screen {:html ?h})",
     )
     .await?;
     page.frame(&branch, &operator).await?;
@@ -777,7 +777,7 @@ async fn it_refuses_a_view_it_cannot_shape_and_writes_nothing() -> Result<()> {
                 &mut analyzer,
                 &branch,
                 &operator,
-                "(concept :rule/source :the dialog.rule/source :as any) (select (?r :rule/source ?v))"
+                "(concept :rule/source :the dialog.rule/source :as any) (?r :rule/source ?v)"
             )
             .await?
             .0,
@@ -867,7 +867,7 @@ async fn it_refuses_a_spread_in_markup_whose_row_is_no_element() -> Result<()> {
                 &mut analyzer,
                 &branch,
                 &operator,
-                "(concept :rule/source :the dialog.rule/source :as any) (select (?r :rule/source ?v))"
+                "(concept :rule/source :the dialog.rule/source :as any) (?r :rule/source ?v)"
             )
             .await?
             .0,
@@ -991,7 +991,7 @@ async fn it_refuses_a_shaped_read_it_cannot_keep_and_writes_nothing() -> Result<
                 &mut analyzer,
                 &branch,
                 &operator,
-                "(concept :rule/source :the dialog.rule/source :as any) (select (?r :rule/source ?v))"
+                "(concept :rule/source :the dialog.rule/source :as any) (?r :rule/source ?v)"
             )
             .await?
             .0,

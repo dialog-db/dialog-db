@@ -79,15 +79,15 @@ async fn forge(
 async fn a_peers_report_facts_change_no_constrained_or_unless_select() -> Result<()> {
     let selects = [
         (
-            r#"(select (x:1 :t/name ?a :t/num ?n))"#,
+            r#"(x:1 :t/name ?a :t/num ?n)"#,
             vec![r#"(x:1 :t/name "A" :t/num 7)"#],
         ),
         (
-            r#"(select {:x ?x :a ?a} (?x :t/name ?a) (unless (?x :t/num 7)))"#,
+            r#"(query (deduce (my:row :my/row* {:x ?x :a ?a})) (?x :t/name ?a) (unless (?x :t/num 7)))"#,
             vec![r#"{:x x:2 :a "C"}"#],
         ),
         (
-            r#"(select (?x :t/name "A" :t/num ?n))"#,
+            r#"(?x :t/name "A" :t/num ?n)"#,
             vec![r#"(x:1 :t/name "A" :t/num 7)"#],
         ),
     ];
@@ -133,7 +133,7 @@ async fn a_peers_facts_under_a_views_relations_change_no_page() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     let (_, said) = notebook.submit(BLOCKS).await?;
     assert!(said.is_empty(), "{said:?}");
-    let select = "(select (app:main :app/blocks {:html ?h}))";
+    let select = "(app:main :app/blocks {:html ?h})";
     let expected = vec![r#"(app:main :app/blocks {:html [:ul [:li "one"] [:li "two"]]})"#];
     let (answer, _) = notebook.submit(select).await?;
     assert_eq!(answer, expected);
@@ -171,15 +171,11 @@ async fn a_peers_facts_under_a_views_relations_change_no_page() -> Result<()> {
 async fn no_select_with_an_unbound_relation_answers_a_peers_report_fact() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     notebook.submit(CLAIMS).await?;
-    let report = "(select (?x :t/name ?a :t/num ?n))";
+    let report = "(?x :t/name ?a :t/num ?n)";
     let relations = reported(&format!("{CLAIMS} {report}"))?;
     forge(&notebook, &["x:9"], &relations).await?;
     let mut leaked = Vec::new();
-    for select in [
-        "(select (x:9 ?a ?v))",
-        "(select (?x ?a \"Z\"))",
-        "(select (x:9 ?a _))",
-    ] {
+    for select in ["(x:9 ?a ?v)", "(?x ?a \"Z\")", "(x:9 ?a _)"] {
         if let Ok((rows, _)) = notebook.submitted(select).await
             && rows.iter().any(|row| row.contains("dialog.n"))
         {

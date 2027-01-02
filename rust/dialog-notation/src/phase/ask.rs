@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 use crate::Error;
 use crate::primitive::QUASIQUOTE;
 use crate::supplied;
-use crate::syntax::{Parameters, Syntax};
+use crate::syntax::{ASK, Parameters, Syntax};
 use crate::written::{Path, Segment};
 
 use super::claim::Relations;
@@ -25,6 +25,28 @@ use super::{Refusal, Refusals, apply, formula_parts, is_fact};
 /// Whether `item` is a primitive resolver fact, `(_ claim-one {:the … :of … :is …})`.
 fn is_resolver(item: &Syntax) -> bool {
     matches!(super::primitive::Fact::read(item), Ok(Some(_)))
+}
+
+/// Whether `form`, which stands by itself in a text, asks for the facts it
+/// fits: it is a fact with a subject. One of a command says a variable or `_`
+/// too: with neither, it was written to send the command.
+pub(crate) fn stands_alone(form: &Syntax) -> bool {
+    let sends = || {
+        let (_, relation, _) = super::fact_parts(form)?;
+        Some(relation.as_label()?.ends_with('!') && !super::core::open(form))
+    };
+    is_fact(form) && !super::subjectless(form) && sends() != Some(true) || is_resolver(form)
+}
+
+/// The fact that `form`, as [`crate::rule::take`] leaves it, asks for by itself,
+/// where that says neither a variable nor `_`: all it asks is whether it holds.
+#[cfg(feature = "repository")]
+pub(crate) fn whether(form: &Syntax) -> Option<&Syntax> {
+    let asked = form.operand().filter(|_| form.applies() == Some(ASK))?;
+    match asked.items.as_slice() {
+        [fact] if is_fact(fact) && !super::core::open(fact) => Some(fact),
+        _ => None,
+    }
 }
 
 /// Whether any premise in `items` asks a supplied formula (`syntax-read`,
@@ -150,7 +172,7 @@ fn supplied_formula(
 /// is not a `select`. One with several problems is refused with each of
 /// them ([`Refusals`]).
 pub(crate) fn lower(tree: &Syntax, relations: &Relations) -> Result<Option<Syntax>, Refusals> {
-    if tree.applies() != Some("select") {
+    if tree.applies() != Some(ASK) {
         return Ok(None);
     }
     let items = tree.operand().map_or(&[][..], |operand| &operand.items);
@@ -260,7 +282,7 @@ fn lowered(
         return Err((
             Path::new(),
             Error::Refused(format!(
-                "{tree} is applied to a struct: a select takes a fact and its premises"
+                "{tree} is applied to a struct: a question is a fact, `(?t :rel ?v)`"
             )),
         )
             .into());
@@ -268,9 +290,7 @@ fn lowered(
     let Some(first) = operand.items.first().cloned() else {
         return Err((
             Path::new(),
-            Error::Refused(format!(
-                "{tree} asks nothing: write `(select [?t ?v] (?t :rel ?v) …)`"
-            )),
+            Error::Refused(format!("{tree} asks nothing: write a fact, `(?t :rel ?v)`")),
         )
             .into());
     };
@@ -283,17 +303,12 @@ fn lowered(
             || super::typed(&first).is_some()
             || first.applies() == Some("unless");
         let error = match premise {
-            true => {
-                let shown = |item: &&Syntax| is_fact(item) || is_resolver(item);
-                let fact = operand.items.iter().find(shown);
-                let select = fact.map(|fact| super::answer::said(fact, &operand.items));
-                Error::Unshown(first.to_string(), select)
-            }
+            true => Error::Unshown(first.to_string()),
             false => Error::Unknown(first.to_string()),
         };
         return Err((vec![Segment::Item(0)], error).into());
     }
-    // `(select (?def :syntax ?form) …)` reports what it asks, so the head is
+    // `(?def :syntax ?form)` reports what it asks, so the head is
     // a premise too.
     let asks_itself = usize::from(asks_stored(&first));
     if asks_itself > 0 {
@@ -304,7 +319,7 @@ fn lowered(
     // finds stored forms by a pattern, `(?def :syntax `(app/x ?y))`: it is read
     // by a supplied formula, which no stored rule may hold.
     let mut projected = if answered {
-        super::answer::row(tree, asks_supplied(&operand.items[1..]))
+        super::answer::row(tree)
     } else if asks_supplied(&operand.items[1..])
         && let Some((Some(subject), relation, mut value)) = super::fact_parts(first)
         && let Some(name) = relation.as_label()
@@ -342,8 +357,8 @@ fn lowered(
         }
     }
     // A select reports its first part, and a report holds a value in each
-    // field: a `_` in the value of a fact reported, `(select (?p :a/f
-    // _))`, is a variable of its own, which the report keeps and the
+    // field: a `_` in the value of a fact reported, `(?p :a/f
+    // _)`, is a variable of its own, which the report keeps and the
     // author asked nothing of. A `_` subject is left as it is: a read of
     // no one subject, which an election in it elects across.
     if projected.is_none()
@@ -498,9 +513,7 @@ fn lowered(
     let Some((head, premises)) = read.split_first() else {
         return Err((
             Path::new(),
-            Error::Refused(format!(
-                "{tree} asks nothing: write `(select [?t ?v] (?t :rel ?v) …)`"
-            )),
+            Error::Refused(format!("{tree} asks nothing: write a fact, `(?t :rel ?v)`")),
         )
             .into());
     };

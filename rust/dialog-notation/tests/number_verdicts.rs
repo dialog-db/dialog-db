@@ -73,7 +73,7 @@ fn forms(premises: &[&str]) -> Vec<(String, Option<&'static str>)> {
         forms.push((asking(&body), None));
     }
     for body in orders(premises, true) {
-        let relation = Some("(select (?p :o/v ?v))");
+        let relation = Some("(?p :o/v ?v)");
         forms.push((format!("(rule (deduce (?p :o/v ?x)) {body})"), relation));
         forms.push((
             format!("(deduce {{:when #{{{body}}} :assert #{{(?p :o/v ?x)}}}})"),
@@ -81,7 +81,7 @@ fn forms(premises: &[&str]) -> Vec<(String, Option<&'static str>)> {
         ));
         forms.push((
             format!("(rule (deduce (?p :o/k {{:x ?x}})) {body})"),
-            Some("(select (?p :o/k ?v))"),
+            Some("(?p :o/k ?v)"),
         ));
     }
     forms
@@ -410,7 +410,7 @@ async fn makes(facts: &str, formula: &str, made: &str, of: &[&str]) -> Result<()
             .map(str::to_string)
             .collect();
         let body = format!("(?p :s/v ?x) {body}");
-        let relation = Some("(select (?p :o/v ?v))");
+        let relation = Some("(?p :o/v ?v)");
         for (form, ask) in [
             (asking(&body), None),
             (format!("(rule (deduce (?p :o/v ?x)) {body})"), relation),
@@ -420,7 +420,7 @@ async fn makes(facts: &str, formula: &str, made: &str, of: &[&str]) -> Result<()
             ),
             (
                 format!("(rule (deduce (?p :o/k {{:x ?x}})) {body})"),
-                Some("(select (?p :o/k ?v))"),
+                Some("(?p :o/k ?v)"),
             ),
         ] {
             let found = answered_of(facts, &form, ask).await;
@@ -514,22 +514,22 @@ async fn it_gives_one_verdict_when_constant_ties_made_value_also_read_by_another
             }
             out.push((
                 format!("(rule (deduce (?p :o/a ?r)) {body})"),
-                Some("(select (?p :o/a ?v))"),
+                Some("(?p :o/a ?v)"),
                 false,
             ));
             out.push((
                 format!("(deduce {{:when #{{{body}}} :assert #{{(?p :o/a ?r)}}}})"),
-                Some("(select (?p :o/a ?v))"),
+                Some("(?p :o/a ?v)"),
                 false,
             ));
             out.push((
                 format!("(induce {{:when #{{{body}}} :assert #{{(?p :o/i ?r)}}}})"),
-                Some("(select (?p :o/i ?v))"),
+                Some("(?p :o/i ?v)"),
                 false,
             ));
             out.push((
                 format!("(rule (deduce (?p :o/c {{:x ?r}})) {body})"),
-                Some("(select (?p :o/c ?v))"),
+                Some("(?p :o/c ?v)"),
                 false,
             ));
         }
@@ -671,19 +671,19 @@ async fn it_gives_one_verdict_when_constant_ties_made_value_also_read_by_another
             (asking(body), None),
             (
                 format!("(rule (deduce (?p :o/a ?r)) {body})"),
-                Some("(select (?p :o/a ?v))"),
+                Some("(?p :o/a ?v)"),
             ),
             (
                 format!("(deduce {{:when #{{{body}}} :assert #{{(?p :o/a ?r)}}}})"),
-                Some("(select (?p :o/a ?v))"),
+                Some("(?p :o/a ?v)"),
             ),
             (
                 format!("(induce {{:when #{{{body}}} :assert #{{(?p :o/i ?r)}}}})"),
-                Some("(select (?p :o/i ?v))"),
+                Some("(?p :o/i ?v)"),
             ),
             (
                 format!("(rule (deduce (?p :o/c {{:x ?r}})) {body})"),
-                Some("(select (?p :o/c ?v))"),
+                Some("(?p :o/c ?v)"),
             ),
         ] {
             let mut notebook = Notebook::open().await?;
@@ -767,19 +767,19 @@ async fn it_gives_one_verdict_when_constant_ties_made_value_also_read_by_another
                 (asking(body), None),
                 (
                     format!("(rule (deduce (?p :o/a ?r)) {body})"),
-                    Some("(select (?p :o/a ?v))"),
+                    Some("(?p :o/a ?v)"),
                 ),
                 (
                     format!("(deduce {{:when #{{{body}}} :assert #{{(?p :o/a ?r)}}}})"),
-                    Some("(select (?p :o/a ?v))"),
+                    Some("(?p :o/a ?v)"),
                 ),
                 (
                     format!("(induce {{:when #{{{body}}} :assert #{{(?p :o/i ?r)}}}})"),
-                    Some("(select (?p :o/i ?v))"),
+                    Some("(?p :o/i ?v)"),
                 ),
                 (
                     format!("(rule (deduce (?p :o/c {{:x ?r}})) {body})"),
-                    Some("(select (?p :o/c ?v))"),
+                    Some("(?p :o/c ?v)"),
                 ),
             ]
         };
@@ -915,19 +915,19 @@ async fn it_gives_one_verdict_when_constant_ties_made_value_also_read_by_another
             (asking(&body), None),
             (
                 format!("(rule (deduce (?p :o/a ?r)) {body})"),
-                Some("(select (?p :o/a ?v))"),
+                Some("(?p :o/a ?v)"),
             ),
             (
                 format!("(deduce {{:when #{{{body}}} :assert #{{(?p :o/a ?r)}}}})"),
-                Some("(select (?p :o/a ?v))"),
+                Some("(?p :o/a ?v)"),
             ),
             (
                 format!("(induce {{:when #{{{body}}} :assert #{{(?p :o/i ?r)}}}})"),
-                Some("(select (?p :o/i ?v))"),
+                Some("(?p :o/i ?v)"),
             ),
             (
                 format!("(rule (deduce (?p :o/c {{:x ?r}})) {body})"),
-                Some("(select (?p :o/c ?v))"),
+                Some("(?p :o/c ?v)"),
             ),
         ] {
             let mut notebook = Notebook::open().await?;

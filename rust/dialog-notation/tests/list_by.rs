@@ -6,6 +6,9 @@
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
+#[path = "support/row.rs"]
+mod row;
+
 use anyhow::{Context, Result};
 use dialog_notation::view::shape::ShapeError;
 use dialog_notation::{Analyzer, Error};
@@ -45,7 +48,7 @@ async fn open() -> Result<Notebook> {
 
 async fn answers(notebook: &mut Notebook, text: &str) -> Result<Vec<String>> {
     let (rows, _) = notebook.submit(text).await.context(text.to_string())?;
-    Ok(rows)
+    Ok(rows.iter().map(row::value).collect())
 }
 
 /// What the shape refuses `text` for.
@@ -93,7 +96,7 @@ async fn it_stores_a_list_under_the_name_it_had() -> Result<()> {
     answers(&mut notebook, "(concept :o/c :the demo.o/c :as any)").await?;
     for (rule, name, shown) in rules {
         answers(&mut notebook, rule).await?;
-        let stored = answers(&mut notebook, &format!("(select ({name} :syntax ?form))")).await?;
+        let stored = answers(&mut notebook, &format!("({name} :syntax ?form)")).await?;
         let [stored] = stored.as_slice() else {
             anyhow::bail!("{rule} is not stored as {name}: {stored:?}");
         };
@@ -104,7 +107,7 @@ async fn it_stores_a_list_under_the_name_it_had() -> Result<()> {
             .map(|(_, form)| &form[..form.len() - 1])
             .context("no form")?;
         answers(&mut notebook, form).await?;
-        let rules = answers(&mut notebook, "(select (?rule :syntax `(rule ... _)))").await?;
+        let rules = answers(&mut notebook, "(?rule :syntax `(rule ... _))").await?;
         let same = rules.iter().filter(|rule| rule.contains(shown)).count();
         assert_eq!(same, 1, "{form} is another rule: {rules:?}");
     }
@@ -125,8 +128,8 @@ async fn it_refuses_several_values_wherever_a_collection_is_taken() -> Result<()
         "(rule (deduce (?s :o/a [... ?t])) (?s :s/any* ?t))".into(),
         "(rule (deduce (?s :o/a #{0 ... ?t})) (?s :s/any* ?t))".into(),
         "(rule (deduce (?s :o/a* [... ?t])) (?s :s/tag* ?t))".into(),
-        "(select [... ?t] (s:1 :s/tag* ?t))".into(),
-        "(select {:tags [... ?t]} (s:1 :s/tag* ?t))".into(),
+        "(query (deduce (my:row :my/row* [... ?t])) (s:1 :s/tag* ?t))".into(),
+        "(query (deduce (my:row :my/row* {:tags [... ?t]})) (s:1 :s/tag* ?t))".into(),
     ];
     for text in scattered {
         let refused = refusal(&mut notebook, &text).await?;
@@ -153,7 +156,7 @@ async fn it_refuses_several_values_wherever_a_collection_is_taken() -> Result<()
     let record = refusal(&mut notebook, &tagged("{:x 1 ... ?t}")).await?;
     assert!(matches!(record, ShapeError::Undetermined(_)), "{record}");
     assert_eq!(
-        answers(&mut notebook, "(select (s:1 :o/a ?v))").await?,
+        answers(&mut notebook, "(s:1 :o/a ?v)").await?,
         Vec::<String>::new()
     );
     Ok(())
@@ -182,7 +185,7 @@ async fn it_takes_one_collection_at_every_place() -> Result<()> {
         let mut notebook = open().await?;
         answers(&mut notebook, &rule).await?;
         assert_eq!(
-            answers(&mut notebook, "(select (?s :o/a ?v))").await?,
+            answers(&mut notebook, "(?s :o/a ?v)").await?,
             [format!("(s:1 :o/a {value})")],
             "{rule}"
         );
@@ -195,7 +198,7 @@ async fn it_takes_one_collection_at_every_place() -> Result<()> {
         ("{:tags #{... (distinct ?t)}}", r#"{:tags #{"a" "b"}}"#),
     ];
     for (head, value) in selects {
-        let text = format!("(select {head} (s:1 :s/tag* ?t))");
+        let text = format!("(query (deduce (my:row :my/row* {head})) (s:1 :s/tag* ?t))");
         assert_eq!(answers(&mut notebook, &text).await?, [value], "{text}");
     }
     Ok(())
@@ -212,7 +215,7 @@ async fn it_refuses_what_is_no_collection_of_that_place() -> Result<()> {
         let said = refused.to_string();
         assert!(said.contains("write `... (list ?t :by ?t)`"), "{said}");
     }
-    let select = "(select [... {?t ?t}] (s:1 :s/tag* ?t))";
+    let select = "(query (deduce (my:row :my/row* [... {?t ?t}])) (s:1 :s/tag* ?t))";
     let refused = refusal(&mut notebook, select).await?;
     assert!(matches!(refused, ShapeError::Keyed { .. }), "{refused}");
     let view = "(view/html (?s :s/view [:ul ... {?t [:li ?t]}]) (?s :s/has* _) (?s :s/tag* ?t))";
@@ -261,17 +264,17 @@ async fn it_says_how_a_condition_takes_a_list_apart() -> Result<()> {
     let mut notebook = open().await?;
     let conditions = [
         "(rule (deduce (?s :o/a ?a)) (?s :s/any [?a ... {?k ?v}]))",
-        "(select [?a ?v] (?s :s/any [?a ... {?k ?v}]))",
+        "(query (deduce (my:row :my/row* [?a ?v])) (?s :s/any [?a ... {?k ?v}]))",
         "(view/html (?s :s/view [:p ?a]) (?s :s/any [?a ... {?k ?v}]))",
     ];
     for text in conditions {
         let refused = refusal(&mut notebook, text).await?;
         assert!(matches!(refused, ShapeError::KeyedRead(_)), "{refused}");
     }
-    let read = "(select [?a ?item] (s:1 :s/any [?a ... ?rest]) (?rest collection-member ?item))";
+    let read = "(query (deduce (my:row :my/row* [?a ?item])) (s:1 :s/any [?a ... ?rest]) (?rest collection-member ?item))";
     assert_eq!(answers(&mut notebook, read).await?, ["[1 2]"]);
     // What is concluded beside such a condition is told of the list.
-    let head = "(select [... {?v [?v]}] (?s :s/any [?v ... ?rest]))";
+    let head = "(query (deduce (my:row :my/row* [... {?v [?v]}])) (?s :s/any [?v ... ?rest]))";
     let refused = refusal(&mut notebook, head).await?;
     assert!(matches!(refused, ShapeError::Keyed { .. }), "{refused}");
     Ok(())
@@ -288,7 +291,7 @@ async fn it_adds_to_a_set_another_rule_gathers() -> Result<()> {
     )
     .await?;
     assert_eq!(
-        answers(&mut notebook, "(select (?s :o/b ?v))").await?,
+        answers(&mut notebook, "(?s :o/b ?v)").await?,
         [r#"(s:1 :o/b #{"a" "b" 9})"#]
     );
     Ok(())
@@ -299,12 +302,12 @@ async fn it_adds_to_a_set_another_rule_gathers() -> Result<()> {
 async fn it_reads_a_record_of_one_entry_as_before() -> Result<()> {
     let mut notebook = open().await?;
     assert_eq!(
-        answers(&mut notebook, "(select (s:1 :s/item {\"a\" ?i}))").await?,
+        answers(&mut notebook, "(s:1 :s/item {\"a\" ?i})").await?,
         ["(s:1 :s/item {\"a\" i:2})"]
     );
     let mut entries = answers(
         &mut notebook,
-        "(select [?k ?n] (s:1 :s/item* {?k ?i}) (?i :i/name ?n))",
+        "(query (deduce (my:row :my/row* [?k ?n])) (s:1 :s/item* {?k ?i}) (?i :i/name ?n))",
     )
     .await?;
     entries.sort();
@@ -327,7 +330,7 @@ async fn it_keeps_what_stands_at_one_place_or_at_none() -> Result<()> {
         );
         answers(&mut notebook, &rule).await?;
         assert_eq!(
-            answers(&mut notebook, "(select (?s :o/a ?v))").await?,
+            answers(&mut notebook, "(?s :o/a ?v)").await?,
             [r#"(s:1 :o/a ["Milk" "Eggs"])"#],
             "{premise}"
         );
@@ -355,7 +358,7 @@ async fn it_lists_in_what_a_macro_makes() -> Result<()> {
     let refused = refusal(&mut notebook, old).await?;
     assert!(matches!(refused, ShapeError::Keyed { .. }), "{refused}");
     answers(&mut notebook, "(shop/shown ?s ?t [0 ... (list ?t :by ?t)])").await?;
-    let mut shown = answers(&mut notebook, "(select (?s :o/a ?v)) (select (?s :o/b ?v))").await?;
+    let mut shown = answers(&mut notebook, "(?s :o/a ?v) (?s :o/b ?v)").await?;
     shown.sort();
     assert_eq!(
         shown,
@@ -380,7 +383,7 @@ async fn it_draws_a_stored_list_with_its_buttons() -> Result<()> {
            (?s :s/any _) (?s :s/has* ?i) (?i :i/name ?n) (?s :s/tag* ?t))",
     )
     .await?;
-    let select = "(select (?s :s/view ?v))";
+    let select = "(?s :s/view ?v)";
     let drawn = answers(&mut notebook, select).await?;
     let item = |name: &str, item: &str| {
         let row = |tag: &str| {

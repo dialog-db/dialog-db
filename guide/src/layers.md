@@ -33,13 +33,13 @@ A fact names its layer with `:in`, at the end:
 This is a fact like the others, about the entity the [page](./view.md#a-list-is-rows-spread) is about. It is written and it can be asked for. What `:in :session` changes is where. A question that names no layer does not find it:
 
 ```clj
-(select (app:grocery :grocery/here ?shop))
+(app:grocery :grocery/here ?shop)
 ```
 
 answers nothing, and a question that names the session does:
 
 ```clj
-(select (app:grocery :grocery/here ?shop :in :session))
+(app:grocery :grocery/here ?shop :in :session)
 ```
 
 ```clj
@@ -48,7 +48,7 @@ answers nothing, and a question that names the session does:
 
 A fact or a pattern that names no layer means `:memory`. That is why nothing before this chapter had to say `:in`, and why an app that never mentions a layer works with the shared list alone. Nothing from a session turns up in its answers by accident.
 
-The same holds in the other direction. `(select (item:3 :grocery/name ?name :in :session))` answers nothing, because the bread's name is in `:memory`.
+The same holds in the other direction. `(item:3 :grocery/name ?name :in :session)` answers nothing, because the bread's name is in `:memory`.
 
 ## A rule names the layer it writes
 
@@ -84,7 +84,7 @@ What Bob wants in front of him is what is still to get in the shop he is in. Tha
 Each condition says where it reads. The first names the session. The second names nothing, so it reads `:memory`, where it finds the items' shops and what the rule of the data model derives as left.
 
 ```clj
-(select (?item :grocery/nearby true))
+(?item :grocery/nearby true)
 ```
 
 ```clj
@@ -159,7 +159,7 @@ Bob entered the bakery and ticked the flour. Alice's laptop pulls.
 </svg>
 </figure>
 
-On her laptop the flour is done. Where Bob is, her laptop has never heard: `(select (app:grocery :grocery/here ?shop :in _))`, which reads every layer, answers nothing there. So nothing is nearby, and her page has no aisle.
+On her laptop the flour is done. Where Bob is, her laptop has never heard: `(app:grocery :grocery/here ?shop :in _)`, which reads every layer, answers nothing there. So nothing is nearby, and her page has no aisle.
 
 The two rules did travel, as rules do. So when Alice stops at the market on her way home and her phone, which pulled that morning, invokes `(:grocery/enter! {:shop shop:market})`, the rule Bob wrote for entering writes into *her* session, and his other rule answers her with the butter. Bob's phone still says the bakery.
 
@@ -167,34 +167,20 @@ One definition, shared, gives each device an answer of its own. The definition i
 
 ## Reading more than one layer
 
-A pattern that leaves `:in` out reads `:memory` and nothing else. To read in any layer, put a `_` where the layer's name would be:
+Two spellings read across layers, and both say so:
 
 ```clj
-(select (app:grocery :grocery/here ?shop :in _))
+(app:grocery :grocery/here ?shop :in ?layer)   ; a value for each layer that holds one
+(app:grocery :grocery/here ?shop :in _)        ; one value, out of all layers
 ```
 
-`_` is any layer, as it is any entity in the place of the entity. The answer has a row for each layer that holds a value. On Bob's phone that is one row, since only his session holds a shop. If `:memory` held one too, there would be two. A starred read gives each value once, whichever layers hold it.
+With a variable, the answer has a row for each layer that holds a value; the rows show the fact and not the layer. With `_`, a plain read gives one value, picked between the layers as a read picks between two stored facts, and a starred read gives every layer's.
 
-Use a variable to know which layer a value is in:
+The value `_` picks is not always the one written last. Layers share no clock. Each counts its own commits, and the pick goes to the value whose layer had counted higher when it was written. Say `:memory` holds a shop too, written long ago, and Bob then enters the bakery in a session that has seen few commits. The answer is the old shop until the session has counted further, and what it counts may be about anything. A program that cares which layer wins names it, `:in :session`, or reads each with `:in ?layer` and chooses.
 
-```clj
-(select {:shop ?shop :layer ?layer}
-  (app:grocery :grocery/here ?shop :in ?layer))
-```
+For a relation that takes `any` type of value, one layer may hold a text and another a number. A value written in a question that says `:in _`, such as `"Eggs"`, is looked for among the texts alone, and is found. The same value in a variable that another premise gives is looked for among all of them, and is not found where the number is the one picked.
 
-```clj
-{:shop shop:bakery :layer :session}
-```
-
-A variable that nothing else names reads just as `_` does.
-
-Each layer has its own value, so a relation that holds one value in a layer can hold several across them. A rule that concludes one value from `:in _` is therefore refused, and the error says so. Name the layer that should answer, `:in :session`, or conclude with a star, or pick one of the values with `max` or `min`.
-
-Under `unless`, `:in _` asks whether any layer holds a value at all: `(unless (?app :grocery/here _ :in _))` holds where none does. To ask there for one value, such as `shop:bakery`, name the layer.
-
-`:in _` includes the channel. A pattern that leaves `:in` out never sees a command.
-
-A retraction takes `:in _` as well, and takes the fact back from every layer that holds it: `(retract (app:grocery :grocery/here _ :in _))`. In a rule, a retraction names its layer, and so does everything that is asserted.
+Both include the channel. A question with neither never sees a command.
 
 ## Which layer
 

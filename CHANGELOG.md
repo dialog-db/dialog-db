@@ -29,14 +29,15 @@ stores and syncs them as data. The examples build on one another; the
 
 - **Facts and questions** ([concepts](https://dialog.foundation/guide/model.html),
   [queries](https://dialog.foundation/guide/queries.html)). A concept names a
-  relation and says what it holds. A question says what an answer is, and then
-  its conditions.
+  relation and says what it holds. A fact with blanks is a question, and a
+  query asks for what several conditions come to.
 
   ```clj
   (concept :grocery/name :the demo.grocery/name :as text)
   (concept :grocery/done :the demo.grocery/done :as boolean)
   (assert (item:1 :grocery/name "Milk" :grocery/done false))
-  (select [?item ?name]
+  (?item :grocery/name ?name)
+  (query (deduce (?item :my/missing ?name))
     (?item :grocery/name ?name :grocery/done false))
   ```
 
@@ -88,7 +89,7 @@ stores and syncs them as data. The examples build on one another; the
   ```clj
   (concept :grocery/here :the demo.grocery/here :as entity)
   (assert (app:grocery :grocery/here shop:bakery :in :session))
-  (select (app:grocery :grocery/here ?shop :in :session))
+  (app:grocery :grocery/here ?shop :in :session)
   ```
 
 - **A stored rule is shown as its author wrote it,** with the author's names and
@@ -97,7 +98,7 @@ stores and syncs them as data. The examples build on one another; the
   variables.
 
   ```clj
-  (select (?def :syntax ?form))
+  (?def :syntax ?form)
   ```
 
 #### Moving a store over
@@ -238,6 +239,62 @@ Nothing stored changes. A rule stored with such a comparison runs as it did.
 
 Why: it is a mistake every time, and the concepts say so before anything runs.
 `=` between two such values was refused already.
+### Breaking: a question is a fact, or a rule that is not kept
+
+[#2746](https://github.com/dialog-db/dialog-db/pull/2746) and [#2895](https://github.com/dialog-db/dialog-db/pull/2895).
+
+`(select …)` is gone. A fact by itself asks for the facts that fit it, and
+`(query (deduce FACT) condition…)` answers what the rule written so would
+conclude, and keeps nothing:
+
+```clj
+(?item :grocery/name ?name)
+
+(query (deduce (?shop :my/items (count ?item)))
+  (?shop :shop/name _)
+  (?item :grocery/shop ?shop))
+; (shop:bakery :my/items 2)
+```
+
+What this changes for you:
+
+- `(select …)` is refused, `Error::Retired`, and the message shows what to write.
+  So is a macro that writes one, where it is defined.
+  `scripts/select-to-query.py PATH…` rewrites texts, and the strings of a
+  program that hold them.
+- A query means what the rule does: what it counts is for the entity in front,
+  0 where there is none, a name without a star has one value, and several
+  values are refused showing the star. With `rule` in place of `query` and a
+  concept for what it concludes, it is saved.
+- The name it concludes, `:my/items`, is its own. It needs no concept, nothing
+  is stored under it, and where a relation has that name already the answer
+  holds what the query concludes alone. Every answer is a fact, so code that
+  read the records of a select reads the value of a fact.
+- A query may conclude several facts, `(query (deduce F) (deduce G) …)`, read
+  its own relation, and hold a macro. One that tests under `unless` for what it
+  concludes is refused, `Error::TestsItself`.
+- A fact without variables asks whether it holds. It used to be refused,
+  `Error::Bare`. Where it doesn't hold, a warning says that nothing was stored
+  and shows the `assert`, for whoever forgot it. A
+  command written with an entity, `(app:1 :todo/add! {…})`, is still refused.
+- A condition that is no fact, `(?x > 3)`, is refused by itself,
+  `Error::Unshown`.
+- `(assert …)` and `(retract …)` in a query are refused for now.
+- Under `unless` a query takes what a rule takes. A select took a value apart
+  there, `(unless (?p :x/r {:a 1}))`; a query is refused showing the line,
+  `(?r = {:a 1}) (unless (?p :x/r ?r))`.
+- `_` as the entity of a fact asks for any, and each answer shows the one it is
+  of: `(_ :g/tag* "a")` answers the facts `(retract (_ :g/tag* "a"))` takes.
+- In Rust, `dialog_notation::is_question` says whether a form asks.
+
+Why: a select was nearly a rule and differed from one in what it gathered for
+and in what `max` picked. There is one meaning now, and no second one to learn.
+
+#### Compatibility and migration
+
+- Nothing stored changes, and a rule or a view is read as before. A macro that
+  a candidate of 0.6 stored and that writes a `select` is refused where it is
+  used, until it is defined again. 0.5 stored none.
 
 ### A view shows a `max` or a `min` of what several conditions find
 
@@ -414,55 +471,6 @@ What this changes for you:
   changes.
 
 Why: a page is opened far more often than its views change.
-
-### Breaking: a select says what an answer is, and its conditions follow
-
-[#2746](https://github.com/dialog-db/dialog-db/pull/2746).
-
-`(select HEAD premise…)` takes a record or a list, filled in for each answer.
-It is a rule asked once and not kept:
-
-```clj
-(select {:query :shops :shop ?shop :items (count ?item)}
-  (?shop :shop/name _)
-  (?item :grocery/shop ?shop))
-; {:query :shops :shop shop:bakery :items 2}
-```
-
-What this changes for you:
-
-- `(select FACT)` alone is as it was, answers included.
-- `(select FACT premise…)` is refused, `Error::Conditioned`, and the message
-  shows the select to write. A fact that was read stays as the first condition:
-  `(select (?i :g/name ?n) (?i :g/tag* ?t))` becomes
-  `(select {:i ?i :n ?n} (?i :g/name ?n) (?i :g/tag* ?t))`, and
-  `(select (?i :out/most (max ?v)) (?i :g/v* ?v))` becomes
-  `(select {:i ?i :most (max ?v)} (?i :g/v* ?v))`. Its answers are records, no
-  longer facts, so code that reads them has to change too.
-- A head may hold constants (`{:query :shops …}`), be a list
-  (`[?shop ?item]`), nest records, lists and sets, and gather with `count`,
-  `distinct`, `max`, `min` and `(list ?row :by ?at)`. It gathers for each
-  combination of the other variables in it, and equal answers are one. It
-  needs no concept, and nothing is stored.
-- It gathers as a rule does. Nothing to gather is `0`, `#{}` or `[]`, `max` and
-  `min` of nothing give no answer, and a condition of its own has to say what
-  is counted for, or the select is refused with the line to add.
-  `(?c = (count ?x))` as a condition is the same count, and another condition
-  can compare it.
-- A gather of a variable the head says beside it, `[?q (count ?q)]`, is refused
-  as in a rule: there is one of each.
-- A variable read by `(option ?x)` is written `(option ?x)` in the head, and
-  its member is left out where it has no value.
-- `(select (_ :g/tag* "a"))` is taken, and each answer shows the entity it is
-  of: the facts `(retract (_ :g/tag* "a"))` takes. `_` as the subject of what a
-  rule writes is refused as before.
-- A macro that writes a select of a fact with conditions is refused where it is
-  defined. One already stored is refused where it is used, and the message shows
-  the select to write and says to define the macro again.
-
-Why: the first fact of a select was read and reported, so a question whose
-answer was no stored relation needed a concept declared for it, and one word
-in it, `max`, turned the read into a conclusion.
 
 ### What a rule derives is looked up for many things at once
 
@@ -1379,6 +1387,44 @@ What this changes for you:
 
 Why: whether a set was read or gathered is nothing a reader of the rule can see at
 the `...`, so the two can't differ there.
+### What is gathered of another gathered value is gathered of that alone
+
+[#2882](https://github.com/dialog-db/dialog-db/pull/2882), for [#2873](https://github.com/dialog-db/dialog-db/issues/2873).
+
+A rule can take the greatest age and then gather of those who are that old:
+
+```clj
+(rule (deduce (?team :team/oldest {:age ?top :name ?name}))
+  (?team :team/name _)
+  (?p :person/team ?team)
+  (?p :person/age ?age)
+  (?top = (max ?age))
+  (?who :person/team ?team)
+  (?who :person/age ?top)
+  (?who :person/name ?n)
+  (?name = (min ?n)))
+```
+
+`(?who :person/age ?top)` was left out of what the `min` gathers, so it gave the
+first name of the whole team. It now gives the first name of the oldest.
+
+What this changes for you:
+
+- `min` and `max` after `=` gather of the same people as `count` and `distinct`
+  do. So does a `count` or `distinct` whose result another condition reads,
+  `(?n > 0)`, which had the same fault.
+- Two that are each gathered only of what goes with the other are refused, and
+  the refusal says to conclude one of them by a rule of its own.
+
+Why: a condition that is written was not applied, and nothing said so.
+
+#### Compatibility and migration
+
+- What is stored for such a rule changes, and its name with it. A rule that an
+  earlier candidate of 0.6 stored keeps giving the wrong answer until its text is
+  saved again: one where what is gathered after `=` is read by a condition that
+  another `=` gathers of. No other rule is stored differently. 0.5 can't hold
+  such a rule, so none comes of a move from it.
 
 ### Breaking: `...` takes one collection, and a list says its order
 

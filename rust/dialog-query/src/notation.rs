@@ -48,11 +48,10 @@ pub fn is_gathered(relation: &str) -> bool {
         .is_some_and(|rest| rest.starts_with('.') && rest.contains('/'))
 }
 
-/// The prefix of the domain of a select's head fold,
-/// `dialog.n.h.<hash>/max`: the rows the select's premises bind, which
-/// it elects among by its head's `max` or `min`. Laid over its query, so
-/// it answers what the laid rule derives and no stored fact.
-pub const HEAD_FOLDED: &str = "dialog.n.h";
+/// The prefix of the domain of what a query concludes, `(query (deduce FACT)
+/// premise…)`: a rule tried once, `dialog.n.q.<hash>/is-0`. Laid over its
+/// query, so it answers what the query's own rule derives and no stored fact.
+pub const QUERIED: &str = "dialog.n.q";
 
 /// The namespace of the relations a select's report derives, each named
 /// by a hash of its site, `dialog.n.report.q<site>`: laid over its query.
@@ -103,20 +102,12 @@ pub const ALL: &str = "dialog.n.all";
 pub const STORED: &[&str] = &[DERIVED, FOLDED];
 
 /// The families of the notation's relations no stored rule concludes: a
-/// select's report, row and head fold, what a write that runs once reads, a view
-/// layer's rows, what `Live` writes on the session overlay, and the words
+/// select's report and row, what a query concludes, what a write that runs once
+/// reads, a view layer's rows, what `Live` writes on the session overlay, and the words
 /// of its expansions. A family not in [`STORED`] is laid whether listed
 /// here or not.
 pub const LAID: &[&str] = &[
-    REPORTED,
-    ROW,
-    HEAD_FOLDED,
-    ONCE_WRITE,
-    VIEW_LAYER,
-    LIVE,
-    UNRULED,
-    SEVERAL,
-    ALL,
+    REPORTED, ROW, QUERIED, ONCE_WRITE, VIEW_LAYER, LIVE, UNRULED, SEVERAL, ALL,
 ];
 
 /// Whether `attribute`, a relation as `domain/name`, is one of the

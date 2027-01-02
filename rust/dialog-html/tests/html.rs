@@ -213,7 +213,7 @@ async fn authored(authors: &[&str]) -> Result<Notebook> {
 #[dialog_common::test]
 async fn it_draws_a_view_and_keeps_it() -> Result<()> {
     let mut notebook = authored(&["Bo", "Ann"]).await?;
-    let mut drawing = drawing(&mut notebook, "(select (?t :todo/byline {:html ?line}))").await?;
+    let mut drawing = drawing(&mut notebook, "(?t :todo/byline {:html ?line})").await?;
     notebook.frame(&mut drawing).await?;
     assert_eq!(
         drawing.html.host().render(),
@@ -251,7 +251,7 @@ async fn it_draws_a_view_and_keeps_it() -> Result<()> {
 #[dialog_common::test]
 async fn it_puts_each_repeat_in_its_slot() -> Result<()> {
     let mut notebook = authored(&["Bo"]).await?;
-    let mut drawing = drawing(&mut notebook, "(select (?t :todo/apart {:html ?line}))").await?;
+    let mut drawing = drawing(&mut notebook, "(?t :todo/apart {:html ?line})").await?;
     notebook.frame(&mut drawing).await?;
     assert_eq!(
         drawing.html.host().render(),
@@ -293,7 +293,7 @@ async fn it_moves_a_card_keeping_its_node() -> Result<()> {
         (assert (card:2 :card/notebook notebook:2 :card/title "Ship it"))"#,
     )
     .await?;
-    let mut drawing = drawing(&mut notebook, "(select (?n :notebook/cards {:html ?view}))").await?;
+    let mut drawing = drawing(&mut notebook, "(?n :notebook/cards {:html ?view})").await?;
     notebook.frame(&mut drawing).await?;
     assert_eq!(
         drawing.html.host().render(),
@@ -351,7 +351,7 @@ async fn it_keeps_a_value_inside_the_url_component_it_is_written_into() -> Resul
         r#"(assert (link:1 :link/path "/evil.example/x"))"#,
     )
     .await?;
-    let mut drawing = drawing(&mut notebook, "(select (?l :link/item {:html ?item}))").await?;
+    let mut drawing = drawing(&mut notebook, "(?l :link/item {:html ?item})").await?;
     notebook.frame(&mut drawing).await?;
     assert_eq!(
         drawing.html.host().render(),
@@ -382,7 +382,7 @@ async fn it_draws_a_view_once_as_a_page_draws_it() -> Result<()> {
     .await?;
     let overlay = notebook.branch.overlay().revision().sequence;
     assert_eq!(
-        once(&notebook, &links, "(select (?l :link/item {:html ?item}))").await?,
+        once(&notebook, &links, "(?l :link/item {:html ?item})").await?,
         concat!(
             r#"<a href="/%2Fevil.example%2F%3Cb%3E%22x%22" "#,
             r#"title="/evil.example/&lt;b&gt;&quot;x&quot;">"#,
@@ -424,7 +424,7 @@ async fn it_draws_a_constant_as_the_same_value_of_a_row() -> Result<()> {
              <i>1 {size}</i></p>"
         )
     };
-    let select = "(select (?t :thing/item {:html ?item}))";
+    let select = "(?t :thing/item {:html ?item})";
     let mut notebook = Notebook::open().await?;
     write(&mut notebook, KINDS).await?;
     write(
@@ -467,7 +467,7 @@ async fn it_draws_a_boolean_as_a_rows_in_the_same_attribute() -> Result<()> {
           (?item = [:p [:b {:aria-pressed true :data-lit true :hidden true}]
                        [:b {:aria-pressed false :data-lit false :hidden false}]
                        [:b {:aria-pressed ?on :data-lit ?on :hidden ?on}]]))"#;
-    let select = "(select (?t :thing/item {:html ?item}))";
+    let select = "(?t :thing/item {:html ?item})";
     let on = r#"<b aria-pressed="true" data-lit="true" hidden=""></b>"#;
     let off = r#"<b aria-pressed="false" data-lit="false"></b>"#;
     let mut notebook = Notebook::open().await?;
@@ -503,7 +503,7 @@ async fn it_writes_a_void_element_with_no_end_tag() -> Result<()> {
     write(&mut notebook, VOID).await?;
     write(&mut notebook, r#"(assert (note:1 :note/text "hi"))"#).await?;
     assert_eq!(
-        once(&notebook, VOID, "(select (?n :note/item {:html ?item}))").await?,
+        once(&notebook, VOID, "(?n :note/item {:html ?item})").await?,
         r#"<p>hi<br><img src="/a.png" alt="hi"><input value="hi">end</p>"#
     );
     Ok(())
@@ -531,7 +531,7 @@ async fn it_leaves_out_an_attribute_whose_value_is_false() -> Result<()> {
     )
     .await?;
     assert_eq!(
-        once(&notebook, DONE, "(select (?t :todo/item {:html ?item}))").await?,
+        once(&notebook, DONE, "(?t :todo/item {:html ?item})").await?,
         concat!(
             r#"<input type="checkbox" title="Buy milk">"#,
             r#"<input type="checkbox" checked="" title="Call mum">"#
@@ -562,12 +562,7 @@ async fn it_writes_a_boolean_into_an_aria_or_data_attribute_as_text() -> Result<
     )
     .await?;
     assert_eq!(
-        once(
-            &notebook,
-            PRESSED,
-            "(select (?t :toggle/item {:html ?item}))"
-        )
-        .await?,
+        once(&notebook, PRESSED, "(?t :toggle/item {:html ?item})").await?,
         concat!(
             r#"<button aria-pressed="false" data-active="false">Bold</button>"#,
             r#"<button aria-pressed="true" data-active="true" hidden="">Italic</button>"#
@@ -604,12 +599,7 @@ async fn it_draws_an_absent_optional_field_as_nothing() -> Result<()> {
     )
     .await?;
     assert_eq!(
-        once(
-            &notebook,
-            ACCOUNTS,
-            "(select (?a :account/row {:html ?row}))"
-        )
-        .await?,
+        once(&notebook, ACCOUNTS, "(?a :account/row {:html ?row})").await?,
         r#"<li>ann<span title="2026">2026</span></li><li>bob</li>"#
     );
     Ok(())
@@ -639,12 +629,7 @@ async fn it_draws_what_is_marked_only_where_it_has_a_value() -> Result<()> {
     )
     .await?;
     assert_eq!(
-        once(
-            &notebook,
-            marked,
-            "(select (?a :account/line {:html ?line}))"
-        )
-        .await?,
+        once(&notebook, marked, "(?a :account/line {:html ?line})").await?,
         concat!(
             r#"<li title="late" data-note="n:late">ann<b>late</b><i>late</i></li>"#,
             r#"<li>bob<i></i></li>"#,
@@ -668,12 +653,7 @@ async fn it_draws_an_empty_optional_field_as_there() -> Result<()> {
     )
     .await?;
     assert_eq!(
-        once(
-            &notebook,
-            ACCOUNTS,
-            "(select (?a :account/row {:html ?row}))"
-        )
-        .await?,
+        once(&notebook, ACCOUNTS, "(?a :account/row {:html ?row})").await?,
         r#"<li>ann<span title=""></span></li><li>bob</li>"#
     );
     Ok(())
@@ -722,7 +702,7 @@ async fn it_draws_drawings_and_leaves_them_as_they_are() -> Result<()> {
            (assert (b:1 :bar/of f:1 :bar/high 3 :bar/paint "teal"))"#,
     )
     .await?;
-    let select = "(select (?f :fold/item {:html ?item}))";
+    let select = "(?f :fold/item {:html ?item})";
     let page = |title: &str, high: u32| {
         format!(
             "<div><svg viewBox=\"0 0 202 54\" fill=\"currentColor\" role=\"img\" \
@@ -775,7 +755,7 @@ async fn it_draws_drawings_and_leaves_them_as_they_are() -> Result<()> {
 async fn it_leaves_out_a_rows_paint_that_would_load() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     write(&mut notebook, DRAWN).await?;
-    let select = "(select (?b :bar/item {:html ?item}))";
+    let select = "(?b :bar/item {:html ?item})";
     let long = format!("url(https://example.org/{})", "é".repeat(1000));
     let mut kept: Option<Drawing> = None;
     for (paint, drawn) in [
@@ -848,7 +828,7 @@ async fn it_says_which_rows_are_drawn_without_their_clip() -> Result<()> {
             (assert (b:2 :bar/of c:1 :bar/clip "url(#a)"))"##,
     )
     .await?;
-    let select = "(select (?c :chart/view {:html ?view}))";
+    let select = "(?c :chart/view {:html ?view})";
     let mut page = drawing(&mut notebook, select).await?;
     for (text, expected) in [
         ("", vec!["url(#a) red"]),
@@ -914,7 +894,7 @@ fn it_refuses_a_row_where_a_page_would_not_show_it() {
              (view/html (?a :all/view [{holder} ... (distinct ?row)])
                (?a :all/name _) (?r :row/of ?a) (?r :row/item {{:html ?row}}))"
         );
-        let refused = subscription(&text, "(select (?a :all/view {:html ?v}))").map(|_| ());
+        let refused = subscription(&text, "(?a :all/view {:html ?v})").map(|_| ());
         assert!(
             matches!(&refused, Err(error) if error.to_string().contains(why)),
             "{row}: {refused:?}"
@@ -948,7 +928,7 @@ async fn it_writes_a_style_from_facts() -> Result<()> {
         r#"(assert (c:1 :column/title "Inbox" :column/wide 240))"#,
     )
     .await?;
-    let select = "(select (?c :column/item {:html ?item}))";
+    let select = "(?c :column/item {:html ?item})";
     let shown = |wide: u32, tone: &str| {
         format!(
             "<section style=\"--col-w: {wide}px;{tone} order: 2; width: var(--col-w)\">Inbox</section>"
@@ -1033,7 +1013,7 @@ async fn it_writes_a_background_from_facts_as_it_is() -> Result<()> {
             &format!("(assert (p:1 :panel/tone \"{tone}\"))"),
         )
         .await?;
-        let select = "(select (?p :panel/item {:html ?item}))";
+        let select = "(?p :panel/item {:html ?item})";
         let mut page = drawing(&mut notebook, select).await?;
         notebook.frame(&mut page).await?;
         let expected = format!("<section style=\"background: {drawn}\">Inbox</section>");
@@ -1062,7 +1042,7 @@ async fn arrived(notebook: &Notebook, select: &str) -> Result<dialog_notation::C
 #[dialog_common::test]
 async fn it_draws_a_style_of_facts_that_a_peer_wrote() -> Result<()> {
     let row = r#"(assert (c:1 :column/title "Inbox" :column/wide 240 :column/tone "teal"))"#;
-    let select = "(select (?c :column/item {:html ?item}))";
+    let select = "(?c :column/item {:html ?item})";
 
     let mut notebook = Notebook::open().await?;
     write(&mut notebook, COLUMNS).await?;

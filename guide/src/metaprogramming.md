@@ -58,7 +58,7 @@ Normally Dialog carries a form out. A backtick before it says to leave it alone 
 A fact that holds a form is read like any other fact. In a pattern, a form after a backtick may have blanks, and a blank takes whatever part stands there:
 
 ```clj
-(select (?note :note/form `(app/toggle ?command ?flag)))
+(?note :note/form `(app/toggle ?command ?flag))
 ```
 
 ```clj
@@ -75,7 +75,7 @@ Since a rule's premises are patterns, a rule can take a form apart. And since a 
 (rule (deduce (?note :note/meaning `(flip ?flag on ?command)))
   (?note :note/form `(app/toggle ?command ?flag)))
 
-(select (?note :note/meaning ?meaning))
+(?note :note/meaning ?meaning)
 ```
 
 ```clj

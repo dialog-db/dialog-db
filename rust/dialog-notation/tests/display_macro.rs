@@ -143,14 +143,10 @@ async fn a_second_display_macro_expands_to_a_concept_beside_view_html() -> Resul
         diagnostics.iter().all(|said| said.refusal.is_none()),
         "{diagnostics:?}"
     );
-    let (lines, _) = notebook
-        .submit("(select (app:main :app/line ?line))")
-        .await?;
+    let (lines, _) = notebook.submit("(app:main :app/line ?line)").await?;
     assert_eq!(lines.len(), 1, "{lines:?}");
     assert!(lines[0].contains(r#"{:lines "Home"}"#), "{lines:?}");
-    let (page, _) = notebook
-        .submit("(select (app:main :app/page ?page))")
-        .await?;
+    let (page, _) = notebook.submit("(app:main :app/page ?page)").await?;
     assert_eq!(page.len(), 1, "{page:?}");
     assert!(page[0].contains(r#"[:h1 "Home"]"#), "{page:?}");
     Ok(())
@@ -271,9 +267,7 @@ async fn a_concept_holds_markup_in_its_head_as_a_view_does() -> Result<()> {
                (rule (deduce (?p :app/page {:html [:h1 ?t]})) (?p :app/title ?t))"#,
         )
         .await?;
-    let (page, _) = notebook
-        .submit("(select (app:main :app/page ?page))")
-        .await?;
+    let (page, _) = notebook.submit("(app:main :app/page ?page)").await?;
     assert_eq!(page.len(), 1, "{page:?}");
     assert!(page[0].contains(r#"[:h1 "Home"]"#), "{page:?}");
     Ok(())
@@ -427,9 +421,7 @@ async fn it_ends_the_check_where_a_rule_writes_a_view_of_a_hosts_own() -> Result
         diagnostics.iter().all(|said| said.refusal.is_none()),
         "{diagnostics:?}"
     );
-    let (lines, _) = notebook
-        .submit("(select (app:main :app/line ?line))")
-        .await?;
+    let (lines, _) = notebook.submit("(app:main :app/line ?line)").await?;
     assert_eq!(lines.len(), 1, "{lines:?}");
     Ok(())
 }
@@ -564,13 +556,11 @@ async fn a_handler_a_rule_about_syntax_writes_into_a_view_draws_and_fires() -> R
         ))
         .await?;
     assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
-    let (rows, _) = notebook
-        .submit("(select (app:main :app/page ?page))")
-        .await?;
+    let (rows, _) = notebook.submit("(app:main :app/page ?page)").await?;
     assert_eq!(rows.len(), 1, "{rows:?}");
     let mut page = notebook
         .page(
-            "(select (app:main :app/page {:html ?h}))",
+            "(app:main :app/page {:html ?h})",
             dialog_html::StringHost::default(),
         )
         .await?;
@@ -616,7 +606,7 @@ async fn a_view_posts_a_command_the_same_expansion_declares() -> Result<()> {
     assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
     let mut page = notebook
         .page(
-            "(select (app:main :app/page {:html ?h}))",
+            "(app:main :app/page {:html ?h})",
             dialog_html::StringHost::default(),
         )
         .await?;
@@ -665,9 +655,7 @@ async fn a_concept_binding_its_markup_by_a_premise_draws_as_the_view_does() -> R
             ))
             .await?;
         assert!(said.is_empty(), "{definition}: {said:?}");
-        let (rows, _) = notebook
-            .submit("(select (app:main :app/page ?page))")
-            .await?;
+        let (rows, _) = notebook.submit("(app:main :app/page ?page)").await?;
         assert_eq!(rows.len(), 1, "{definition}: {rows:?}");
         assert!(
             rows[0].contains(r#"[:h1 "Home"]"#),
@@ -675,7 +663,7 @@ async fn a_concept_binding_its_markup_by_a_premise_draws_as_the_view_does() -> R
         );
         let mut page = notebook
             .page(
-                "(select (app:main :app/page {:html ?h}))",
+                "(app:main :app/page {:html ?h})",
                 dialog_html::StringHost::default(),
             )
             .await?;
@@ -856,7 +844,7 @@ async fn a_claim_a_document_rule_writes_as_a_command_is_a_command() -> Result<()
     assert!(said.is_empty(), "{said:?}");
     let mut page = notebook
         .page(
-            "(select (app:main :app/page {:html ?h}))",
+            "(app:main :app/page {:html ?h})",
             dialog_html::StringHost::default(),
         )
         .await?;
@@ -1191,9 +1179,7 @@ async fn it_keeps_nothing_of_a_view_sending_what_its_field_holds_none_of() -> Re
             ),
             "{binds}: {refused:?}"
         );
-        let (rows, _) = notebook
-            .submit("(select (?p :app/page {:html ?h}))")
-            .await?;
+        let (rows, _) = notebook.submit("(?p :app/page {:html ?h})").await?;
         assert!(rows.is_empty(), "{binds}: {rows:?}");
     }
     Ok(())

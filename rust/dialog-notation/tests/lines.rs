@@ -31,7 +31,7 @@ async fn it_writes_a_domain_through_a_line_in_every_write() -> Result<()> {
         )
         .await?;
     notebook.submit("(assert (x:1 :n/v 4))").await?;
-    let read = "(select (?x :n/v ?v))";
+    let read = "(?x :n/v ?v)";
     assert_eq!(report(&mut notebook, read).await?, vec!["(x:1 :n/v 4)"]);
     notebook
         .submit(
@@ -41,7 +41,7 @@ async fn it_writes_a_domain_through_a_line_in_every_write() -> Result<()> {
         )
         .await?;
     assert_eq!(
-        report(&mut notebook, "(select (?x :n/w ?v))").await?,
+        report(&mut notebook, "(?x :n/w ?v)").await?,
         vec!["(x:1 :n/w 6)"]
     );
     Ok(())
@@ -61,7 +61,7 @@ async fn it_derives_a_domain_through_a_line() -> Result<()> {
         )
         .await?;
     assert_eq!(
-        report(&mut notebook, "(select (?t :out/v ?v))").await?,
+        report(&mut notebook, "(?t :out/v ?v)").await?,
         vec!["(x:1 :out/v 3)"]
     );
     Ok(())
@@ -85,11 +85,11 @@ async fn it_elects_a_derived_attributes_value_as_a_line_does() -> Result<()> {
         )
         .await?;
     assert_eq!(
-        report(&mut notebook, "(select (?l :list/size* (max ?n)))").await?,
+        report(&mut notebook, "(?l :list/size* (max ?n))").await?,
         vec!["(list:home :list/size* 7)"]
     );
     assert_eq!(
-        report(&mut notebook, "(select (?l :list/size* (min ?n)))").await?,
+        report(&mut notebook, "(?l :list/size* (min ?n))").await?,
         vec!["(list:home :list/size* 3)"]
     );
     Ok(())
@@ -112,7 +112,7 @@ async fn it_lists_a_derived_attributes_cases_as_a_line_does() -> Result<()> {
              (assert (item:b :item/list list:home :item/state :done))",
         )
         .await?;
-    let mut every = report(&mut notebook, "(select (?l :list/state* ?s))").await?;
+    let mut every = report(&mut notebook, "(?l :list/state* ?s)").await?;
     every.sort();
     assert_eq!(
         every,
@@ -143,7 +143,7 @@ async fn it_elects_a_derived_attributes_cases_by_their_listing() -> Result<()> {
         )
         .await?;
     assert_eq!(
-        report(&mut notebook, "(select (?l :list/state* (max ?s)))").await?,
+        report(&mut notebook, "(?l :list/state* (max ?s))").await?,
         vec!["(list:home :list/state* :done)"]
     );
     Ok(())

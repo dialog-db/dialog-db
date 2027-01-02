@@ -41,17 +41,17 @@ const PAIR: [&str; 2] = [
 /// Every read of the collection a live query is made of here: of one entry, of
 /// one thing or of all, and of the collection whole.
 const SELECTS: [&str; 11] = [
-    r#"(select (p:3 :k/a@ {"a" ?v}))"#,
-    r#"(select (?p :k/a@ {"a" ?v}))"#,
-    r#"(select (?p :k/a@ {"b" ?v}))"#,
-    r#"(select (?p :k/a@ {"c" ?v}))"#,
-    r#"(select (?p :k/a@ {"d" ?v}))"#,
-    r#"(select (?p :k/a@ {"e" ?v}))"#,
-    r#"(select (?p :r/tag@ ?v))"#,
-    r#"(select (p:3 :k/a@ {?k ?v}))"#,
-    r#"(select (?p :k/a@ {?k ?v}))"#,
-    r#"(select {:p ?p :v ?v} (?p :k/a@ {"a" ?v}) (?v :k/a@ {"b" ?w}))"#,
-    r#"(select {:p ?p :u ?u} (?p :r/side@ ?u) (?u :k/a@ {"b" ?v}))"#,
+    r#"(p:3 :k/a@ {"a" ?v})"#,
+    r#"(?p :k/a@ {"a" ?v})"#,
+    r#"(?p :k/a@ {"b" ?v})"#,
+    r#"(?p :k/a@ {"c" ?v})"#,
+    r#"(?p :k/a@ {"d" ?v})"#,
+    r#"(?p :k/a@ {"e" ?v})"#,
+    r#"(?p :r/tag@ ?v)"#,
+    r#"(p:3 :k/a@ {?k ?v})"#,
+    r#"(?p :k/a@ {?k ?v})"#,
+    r#"(query (deduce (my:row :my/row* {:p ?p :v ?v})) (?p :k/a@ {"a" ?v}) (?v :k/a@ {"b" ?w}))"#,
+    r#"(query (deduce (my:row :my/row* {:p ?p :u ?u})) (?p :r/side@ ?u) (?u :k/a@ {"b" ?v}))"#,
 ];
 
 /// Numbers that follow from a seed, the same on every platform.

@@ -2,6 +2,9 @@
 //! nothing else, as a rule's condition does (#2348): once the turn is over
 //! it finds nothing, whatever the other layers hold.
 
+#[path = "support/row.rs"]
+mod row;
+
 use anyhow::Result;
 use dialog_notation::Analyzer;
 use dialog_notation::compiler::check;
@@ -34,38 +37,35 @@ const HELD: &[&str] = &[
 
 /// The selects that ask for the channel, which holds nothing.
 const EMPTY: &[&str] = &[
-    "(select (?i :g/name ?n :in :channel))",
-    "(select (?i :g/name! ?n))",
-    "(select (?i :g/name* ?n :in :channel))",
-    "(select (item:3 :g/name ?n :in :channel))",
-    r#"(select (?i :g/name "Bread" :in :channel))"#,
-    "(select (?i :g/name ?n :in channel:))",
-    "(select (?i :g/name ?n :in channel:outbox))",
-    "(select (?i :g/record {:n ?n} :in :channel))",
-    "(select (?i :g/record ?r :in :channel))",
-    "(select (?i :g/up ?n :in :channel))",
-    "(select (?i :g/never ?n :in :channel))",
-    "(select {:i ?i} (?i :g/name _ :in LAYER) (?i :g/name ?n :in :channel))",
-    "(select {:i ?i :n ?n} (?i :g/name ?n :in :channel) (?i :g/name ?m :in :channel))",
-    "(select (?i :g/seen ?n))",
+    "(?i :g/name ?n :in :channel)",
+    "(?i :g/name! ?n)",
+    "(?i :g/name* ?n :in :channel)",
+    "(item:3 :g/name ?n :in :channel)",
+    r#"(?i :g/name "Bread" :in :channel)"#,
+    "(?i :g/name ?n :in channel:)",
+    "(?i :g/name ?n :in channel:outbox)",
+    "(?i :g/record {:n ?n} :in :channel)",
+    "(?i :g/record ?r :in :channel)",
+    "(?i :g/up ?n :in :channel)",
+    "(?i :g/never ?n :in :channel)",
+    "(query (deduce (my:row :my/row* {:i ?i})) (?i :g/name _ :in LAYER) (?i :g/name ?n :in :channel))",
+    "(query (deduce (my:row :my/row* {:i ?i :n ?n})) (?i :g/name ?n :in :channel) (?i :g/name ?m :in :channel))",
+    "(?i :g/seen ?n)",
 ];
 
 /// The selects that find what is stored, with their answers.
 const FOUND: &[(&str, &str)] = &[
+    ("(?i :g/name ?n :in LAYER)", r#"(item:3 :g/name "Bread")"#),
+    ("(?i :g/up ?n)", r#"(item:3 :g/up "Bread")"#),
     (
-        "(select (?i :g/name ?n :in LAYER))",
-        r#"(item:3 :g/name "Bread")"#,
-    ),
-    ("(select (?i :g/up ?n))", r#"(item:3 :g/up "Bread")"#),
-    (
-        "(select {:i ?i :n ?n} (?i :g/name ?n :in LAYER) (unless (?i :g/name _ :in :channel)))",
+        "(query (deduce (my:row :my/row* {:i ?i :n ?n})) (?i :g/name ?n :in LAYER) (unless (?i :g/name _ :in :channel)))",
         r#"{:i item:3 :n "Bread"}"#,
     ),
     (
-        "(select {:i ?i :n ?n} (?i :g/name ?n :in LAYER) (unless (?i :g/name! _)))",
+        "(query (deduce (my:row :my/row* {:i ?i :n ?n})) (?i :g/name ?n :in LAYER) (unless (?i :g/name! _)))",
         r#"{:i item:3 :n "Bread"}"#,
     ),
-    ("(select (?i :g/quiet ?n))", r#"(item:3 :g/quiet "Bread")"#),
+    ("(?i :g/quiet ?n)", r#"(item:3 :g/quiet "Bread")"#),
 ];
 
 const LAYERS: &[&str] = &[":memory", ":session"];
@@ -117,7 +117,7 @@ async fn it_selects_from_the_channel_alone_on_a_stack() -> Result<()> {
             let document = check(&analyzer, &select.replace("LAYER", layer));
             let mut rows = Vec::new();
             for form in dialog_notation::answer(&stack, &document, env).await.forms {
-                rows.extend(form.answered?.iter().map(|row| row.to_string()));
+                rows.extend(form.answered?.iter().map(row::value));
             }
             let expected: Vec<&str> = row.into_iter().collect();
             assert_eq!(rows, expected, "{layer} {select}");
@@ -135,9 +135,9 @@ async fn it_keeps_a_select_of_the_channel_standing() -> Result<()> {
         let live = Live::new(notebook.branch.clone());
         let mut standing = Vec::new();
         for (text, heard) in [
-            ("(select (?i :g/name ?n :in :channel))", false),
-            ("(select (?i :g/name! ?n))", false),
-            ("(select (?i :g/name ?n :in LAYER))", true),
+            ("(?i :g/name ?n :in :channel)", false),
+            ("(?i :g/name! ?n)", false),
+            ("(?i :g/name ?n :in LAYER)", true),
         ] {
             let query = notebook.select(&text.replace("LAYER", layer))?;
             standing.push((text, heard, live.standing(&query)?));

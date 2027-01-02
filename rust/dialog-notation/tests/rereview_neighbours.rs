@@ -89,37 +89,34 @@ async fn notebook(steps: &[&str]) -> Result<Notebook> {
 /// written in, of its nearest `float`, or of any number of which it is
 /// the nearest `float`, and a comparison either way round.
 const READS: [(&str, &str); 9] = [
+    ("(?p :dst/f2 9007199254740992)", ":dst/f2 9007199254740992)"),
     (
-        "(select (?p :dst/f2 9007199254740992))",
-        ":dst/f2 9007199254740992)",
-    ),
-    (
-        "(select (?p :dst/f2 9007199254740993))",
+        "(?p :dst/f2 9007199254740993)",
         ":dst/f2 9007199254740992.0)",
     ),
     (
-        "(select (?p :dst/f2 9007199254740992.0))",
+        "(?p :dst/f2 9007199254740992.0)",
         ":dst/f2 9007199254740992.0)",
     ),
-    ("(select (?p :dst/f2 0.1))", ":dst/f2 0.1)"),
+    ("(?p :dst/f2 0.1)", ":dst/f2 0.1)"),
     (
-        "(select {:p ?p :v ?v} (?p :dst/f2 ?v) (?v <= 0.1))",
+        "(query (deduce (my:row :my/row* {:p ?p :v ?v})) (?p :dst/f2 ?v) (?v <= 0.1))",
         ":v 0.1}",
     ),
     (
-        "(select {:p ?p :v ?v} (?p :dst/f2 ?v) (0.1 >= ?v))",
+        "(query (deduce (my:row :my/row* {:p ?p :v ?v})) (?p :dst/f2 ?v) (0.1 >= ?v))",
         ":v 0.1}",
     ),
     (
-        "(select {:p ?p :v ?v} (?p :dst/f2 ?v) (?v = 0.1))",
+        "(query (deduce (my:row :my/row* {:p ?p :v ?v})) (?p :dst/f2 ?v) (?v = 0.1))",
         ":v 0.1}",
     ),
     (
-        "(select {:p ?p :v ?v} (?p :dst/f2 ?v) (?v > 0.1))",
+        "(query (deduce (my:row :my/row* {:p ?p :v ?v})) (?p :dst/f2 ?v) (?v > 0.1))",
         ":v 9007199254740992}",
     ),
     (
-        "(select {:p ?p :v ?v} (?p :dst/f2 ?v) (?v >= 9007199254740993))",
+        "(query (deduce (my:row :my/row* {:p ?p :v ?v})) (?p :dst/f2 ?v) (?v >= 9007199254740993))",
         ":v 9007199254740992}",
     ),
 ];
@@ -158,7 +155,7 @@ async fn it_keeps_a_number_written_into_a_float_field_as_its_nearest_float_howev
         ],
     ] {
         let mut notebook = notebook(&steps).await?;
-        let (rows, _) = notebook.submit("(select (?p :dst/f2 ?v))").await?;
+        let (rows, _) = notebook.submit("(?p :dst/f2 ?v)").await?;
         let mut values: Vec<&str> = rows
             .iter()
             .filter_map(|row| row.rsplit_once(":dst/f2 ").map(|(_, value)| value))
@@ -189,12 +186,12 @@ async fn it_posts_a_handlers_float_literal_as_its_nearest_float() -> Result<()> 
         (
             "9007199254740993",
             ":dst/f2 9007199254740992.0)",
-            "(select (?p :dst/f2 9007199254740992))",
+            "(?p :dst/f2 9007199254740992)",
         ),
         (
             "0.1",
             ":dst/f2 0.1)",
-            "(select {:p ?p :v ?v} (?p :dst/f2 ?v) (?v <= 0.1))",
+            "(query (deduce (my:row :my/row* {:p ?p :v ?v})) (?p :dst/f2 ?v) (?v <= 0.1))",
         ),
     ] {
         let mut notebook = notebook(&[
@@ -209,7 +206,7 @@ async fn it_posts_a_handlers_float_literal_as_its_nearest_float() -> Result<()> 
         .await?;
         let mut page = notebook
             .page(
-                "(select (x:1 :app/page {:html ?h}))",
+                "(x:1 :app/page {:html ?h})",
                 dialog_html::StringHost::default(),
             )
             .await?;
@@ -224,12 +221,12 @@ async fn it_posts_a_handlers_float_literal_as_its_nearest_float() -> Result<()> 
             .text()?;
         let (_, said) = notebook.submit(&sent).await?;
         assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
-        let (rows, _) = notebook.submit("(select (?p :dst/f2 ?v))").await?;
+        let (rows, _) = notebook.submit("(?p :dst/f2 ?v)").await?;
         assert!(
             matches!(rows.as_slice(), [row] if row.ends_with(kept)),
             "{sent}: {rows:?}"
         );
-        for read in [format!("(select (?p :dst/f2 {literal}))"), nearest.into()] {
+        for read in [format!("(?p :dst/f2 {literal})"), nearest.into()] {
             let (rows, _) = notebook.submit(&read).await?;
             assert_eq!(rows.len(), 1, "{sent} {read}: {rows:?}");
         }
@@ -246,10 +243,10 @@ async fn it_keeps_a_float_member_or_entry_as_its_nearest_float() -> Result<()> {
         notebook(&["(assert (x:1 :x/rec {:a 0.1 :b \"t\"})) (assert (x:1 :x/keyed {\"k\" 0.1}))"])
             .await?;
     for read in [
-        "(select (?p :x/rec {:a 0.1 :b ?b}))",
-        "(select (?p :x/rec {:a ?a :b ?b}))",
-        "(select (?p :x/keyed {\"k\" 0.1}))",
-        "(select (?p :x/keyed {\"k\" ?v}))",
+        "(?p :x/rec {:a 0.1 :b ?b})",
+        "(?p :x/rec {:a ?a :b ?b})",
+        "(?p :x/keyed {\"k\" 0.1})",
+        "(?p :x/keyed {\"k\" ?v})",
     ] {
         let (rows, _) = notebook.submit(read).await?;
         assert!(
@@ -273,7 +270,7 @@ async fn it_compares_a_float_read_with_a_numbers_nearest_float_in_a_rule() -> Re
         "(rule (deduce (?p :dst/n ?x)) (?p :src/n ?x) (?p :src/f2 ?v) (unless (?v > 0.1)))",
     ] {
         let mut notebook = notebook(&[rule, data]).await?;
-        let (rows, _) = notebook.submit("(select (?p :dst/n ?v))").await?;
+        let (rows, _) = notebook.submit("(?p :dst/n ?v)").await?;
         assert_eq!(rows, ["(e:1 :dst/n 1)"], "{rule}");
     }
     let mut notebook = notebook(&[
@@ -284,7 +281,7 @@ async fn it_compares_a_float_read_with_a_numbers_nearest_float_in_a_rule() -> Re
         data,
     ])
     .await?;
-    let (rows, _) = notebook.submit("(select (?p :dst/n ?v))").await?;
+    let (rows, _) = notebook.submit("(?p :dst/n ?v)").await?;
     assert_eq!(rows, ["(e:1 :dst/n 1)"]);
     Ok(())
 }
@@ -337,14 +334,14 @@ fn it_identifies_a_rule_by_the_float_its_numbers_are() {
 #[dialog_common::test]
 fn it_refuses_an_inexact_literal_reaching_arithmetic_through_any_variable() {
     let natural = [
-        "(?k = 1.5) (?j = ?k) ([?x ?j] math-sum ?r)",
-        "(?k = 1.5) (?j = ?k) (?m = ?j) ([?x ?m] math-sum ?r)",
-        "(1.5 = ?k) ([?x ?k] math-sum ?r)",
-        "([?x ?k] math-sum ?r) (?k = 1.5)",
-        "([1 0.5] math-sum ?k) ([?x ?k] math-sum ?r)",
-        "([0.5 0.5] math-sum ?k) ([?x ?k] math-sum ?r)",
-        "(?j = 0.5) ([2 ?j] math-sum ?k) (?m = ?k) ([?x ?m] math-sum ?r)",
-        "(?k = 1.5) ([?k ?x] math-product ?r)",
+        "(?k = 1.5) (?j = ?k) ({:of ?x :with ?j} math-sum ?r)",
+        "(?k = 1.5) (?j = ?k) (?m = ?j) ({:of ?x :with ?m} math-sum ?r)",
+        "(1.5 = ?k) ({:of ?x :with ?k} math-sum ?r)",
+        "({:of ?x :with ?k} math-sum ?r) (?k = 1.5)",
+        "({:of 1 :with 0.5} math-sum ?k) ({:of ?x :with ?k} math-sum ?r)",
+        "({:of 0.5 :with 0.5} math-sum ?k) ({:of ?x :with ?k} math-sum ?r)",
+        "(?j = 0.5) ({:of 2 :with ?j} math-sum ?k) (?m = ?k) ({:of ?x :with ?m} math-sum ?r)",
+        "(?k = 1.5) ({:of ?k :times ?x} math-product ?r)",
     ];
     for premises in natural {
         for document in [
@@ -355,7 +352,7 @@ fn it_refuses_an_inexact_literal_reaching_arithmetic_through_any_variable() {
                               :assert #{{(?p :dst/any ?r)}}}})"
             ),
             format!("(rule (deduce (?p :dst/any ?r)) (?p :src/n ?x) {premises})"),
-            format!("(select [?p ?x] (?p :src/n ?x) {premises})"),
+            format!("(query (deduce (my:row :my/row* [?p ?x])) (?p :src/n ?x) {premises})"),
             format!("(view/html (?p :app/page [:h1 ?r]) (?p :src/n ?x) {premises})"),
         ] {
             let refused = refusals(&document);
@@ -371,14 +368,14 @@ fn it_refuses_an_inexact_literal_reaching_arithmetic_through_any_variable() {
     // float, which `any` holds. It was `Error::Mistyped` while a quotient
     // of naturals divided naturals.
     for document in [
-        "(deduce {:when #{(?p :src/n ?x) (?k = 2.5) ([?x ?k] math-quotient ?r)} :assert #{(?p :dst/any ?r)}})",
-        "(select {:p ?p :x ?x} (?p :src/n ?x) (?k = 2.5) ([?x ?k] math-quotient ?r))",
+        "(deduce {:when #{(?p :src/n ?x) (?k = 2.5) ({:of ?x :by ?k} math-quotient ?r)} :assert #{(?p :dst/any ?r)}})",
+        "(query (deduce (my:row :my/row* {:p ?p :x ?x})) (?p :src/n ?x) (?k = 2.5) ({:of ?x :by ?k} math-quotient ?r))",
     ] {
         let refused = refusals(document);
         assert!(refused.is_empty(), "{document}: {refused:?}");
     }
     let document = "(deduce {:when #{(?p :src/i ?x) (?k = 0.5) \
-                    ([?x ?k] math-product ?r)}
+                    ({:of ?x :times ?k} math-product ?r)}
                              :assert #{(?p :dst/any ?r)}})";
     let refused = refusals(document);
     assert!(
@@ -388,7 +385,7 @@ fn it_refuses_an_inexact_literal_reaching_arithmetic_through_any_variable() {
     );
     // `-1` beside a natural makes a sum of integers (#1079), which a natural
     // field does not take.
-    let premises = "(?p :src/n ?x) (?k = -1) ([?x ?k] math-sum ?r)";
+    let premises = "(?p :src/n ?x) (?k = -1) ({:of ?x :with ?k} math-sum ?r)";
     let refused = refusals(&format!("(rule (deduce (?p :dst/any ?r)) {premises})"));
     assert!(refused.is_empty(), "{refused:?}");
     let refused = refusals(&format!("(rule (deduce (?p :dst/n ?r)) {premises})"));
@@ -407,15 +404,21 @@ fn it_refuses_an_inexact_literal_reaching_arithmetic_through_any_variable() {
 #[dialog_common::test]
 async fn it_adds_an_exact_literal_reaching_arithmetic_through_a_variable() -> Result<()> {
     for (premises, sum) in [
-        ("(?k = 1.0) ([?x ?k] math-sum ?r)", 4),
-        ("(?k = 1) (?j = ?k) ([?x ?j] math-sum ?r)", 4),
-        ("([2 1.0] math-sum ?k) ([?x ?k] math-sum ?r)", 6),
-        ("(?j = 1.0) ([2 ?j] math-sum ?k) ([?x ?k] math-sum ?r)", 6),
+        ("(?k = 1.0) ({:of ?x :with ?k} math-sum ?r)", 4),
+        ("(?k = 1) (?j = ?k) ({:of ?x :with ?j} math-sum ?r)", 4),
+        (
+            "({:of 2 :with 1.0} math-sum ?k) ({:of ?x :with ?k} math-sum ?r)",
+            6,
+        ),
+        (
+            "(?j = 1.0) ({:of 2 :with ?j} math-sum ?k) ({:of ?x :with ?k} math-sum ?r)",
+            6,
+        ),
     ] {
         let rule = format!("(rule (deduce (?p :dst/n ?r)) (?p :src/n ?x) {premises})");
         assert!(refusals(&rule).is_empty(), "{rule}: {:?}", refusals(&rule));
         let mut notebook = notebook(&[&rule, "(assert (e:1 :src/n 3))"]).await?;
-        let (rows, _) = notebook.submit("(select (?p :dst/n ?v))").await?;
+        let (rows, _) = notebook.submit("(?p :dst/n ?v)").await?;
         assert_eq!(rows, [format!("(e:1 :dst/n {sum})")], "{rule}");
     }
     Ok(())
@@ -427,7 +430,7 @@ async fn it_adds_an_exact_literal_reaching_arithmetic_through_a_variable() -> Re
 async fn it_concludes_nothing_of_an_inexact_literal_reaching_arithmetic() -> Result<()> {
     let mut notebook = notebook(&[]).await?;
     let rule = "(deduce {:when #{(?p :src/n ?x) (?k = 1.5) (?j = ?k) \
-                ([?x ?j] math-sum ?r)}
+                ({:of ?x :with ?j} math-sum ?r)}
                          :assert #{(?p :dst/n ?r)}})";
     let refused = notebook.submit(rule).await;
     let error = refused.expect_err("refused");
@@ -436,7 +439,7 @@ async fn it_concludes_nothing_of_an_inexact_literal_reaching_arithmetic() -> Res
         "{error:#}"
     );
     notebook.submit("(assert (e:1 :src/n 3))").await?;
-    let (rows, _) = notebook.submit("(select (?p :dst/n ?v))").await?;
+    let (rows, _) = notebook.submit("(?p :dst/n ?v)").await?;
     assert!(rows.is_empty(), "{rows:?}");
     Ok(())
 }
@@ -447,7 +450,7 @@ const PAIR: &str =
     "(rule (deduce (?p :x/pair {:a ?a :b ?b})) (?p :app/title ?t) (?a = [:w ?b]) (?b = ?t))";
 
 /// The read [`PAIR`]'s clause answers nothing for.
-const CIRCLE: &str = "(select (?p :x/pair {:a ?h :b ?h}))";
+const CIRCLE: &str = "(?p :x/pair {:a ?h :b ?h})";
 
 /// A concept's rule retracted by a document submitted to a notebook
 /// leaves its relation a plain claim's: a fact written into it is
@@ -499,7 +502,7 @@ async fn it_takes_a_write_of_a_concept_defined_and_retracted_in_one_document() -
 async fn it_ties_a_variable_to_one_number_however_written() -> Result<()> {
     let mut notebook = notebook(&["(assert (e:1 :app/title \"t\"))"]).await?;
     let (once, _) = notebook
-        .submit("(select [?p ?t] (?p :app/title ?t) (?h = 1))")
+        .submit("(query (deduce (my:row :my/row* [?p ?t])) (?p :app/title ?t) (?h = 1))")
         .await?;
     assert_eq!(once.len(), 1, "{once:?}");
     for ties in [
@@ -510,14 +513,14 @@ async fn it_ties_a_variable_to_one_number_however_written() -> Result<()> {
         "(?h = -2) (?h = -2.0)",
         "(?h = 0) (?h = -0.0)",
     ] {
-        let read = format!("(select [?p ?t] (?p :app/title ?t) {ties})");
+        let read = format!("(query (deduce (my:row :my/row* [?p ?t])) (?p :app/title ?t) {ties})");
         let refused = refusals(&read);
         assert!(refused.is_empty(), "{read}: {refused:?}");
         let (rows, _) = notebook.submit(&read).await?;
         assert_eq!(rows, once, "{read}");
     }
     for ties in ["(?h = 1) (?h = 1.5)", "(?h = 1) (?g = ?h) (?g = 2.0)"] {
-        let read = format!("(select [?p ?t] (?p :app/title ?t) {ties})");
+        let read = format!("(query (deduce (my:row :my/row* [?p ?t])) (?p :app/title ?t) {ties})");
         let refused = refusals(&read);
         assert!(
             matches!(refused.as_slice(), [Error::Refused(why)] if why.contains("tied to both")),
@@ -549,7 +552,7 @@ async fn it_identifies_a_definition_tying_one_number_two_ways_as_one() -> Result
             "(assert (e:1 :app/title \"t\"))",
         ])
         .await?;
-        let (rows, _) = notebook.submit("(select (?p :dst/any ?v))").await?;
+        let (rows, _) = notebook.submit("(?p :dst/any ?v)").await?;
         assert_eq!(rows, ["(e:1 :dst/any 1)"]);
     }
     let mut notebook = notebook(&[
@@ -557,14 +560,14 @@ async fn it_identifies_a_definition_tying_one_number_two_ways_as_one() -> Result
         "(assert (e:1 :app/title \"t\"))",
     ])
     .await?;
-    let (rows, _) = notebook.submit("(select (?p :dst/any ?v))").await?;
+    let (rows, _) = notebook.submit("(?p :dst/any ?v)").await?;
     assert_eq!(rows, ["(e:1 :dst/any 1)"]);
     let mut notebook = self::notebook(&[
         &concept("(?h = 1.0) (?h = 1)"),
         "(assert (e:1 :app/title \"t\"))",
     ])
     .await?;
-    let (rows, _) = notebook.submit("(select (?p :dst/any ?v))").await?;
+    let (rows, _) = notebook.submit("(?p :dst/any ?v)").await?;
     assert_eq!(rows, ["(e:1 :dst/any 1)"]);
     Ok(())
 }

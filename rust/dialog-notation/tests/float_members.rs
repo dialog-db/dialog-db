@@ -129,11 +129,8 @@ async fn it_keeps_a_variable_written_into_a_float_member() -> Result<()> {
         ),
     ] {
         for (head, read) in [
-            ("(?p :x/rec {:a ?v :b \"t\"})", "(select (?p :wide/rec ?r))"),
-            (
-                "(?p :x/keyed {\"k\" ?v})",
-                "(select (?p :wide/keyed {\"k\" ?r}))",
-            ),
+            ("(?p :x/rec {:a ?v :b \"t\"})", "(?p :wide/rec ?r)"),
+            ("(?p :x/keyed {\"k\" ?v})", "(?p :wide/keyed {\"k\" ?r})"),
         ] {
             for rule in [
                 format!("(rule (deduce {head}) {premises})"),
@@ -188,9 +185,9 @@ async fn it_refuses_a_natural_read_written_into_a_sized_member() -> Result<()> {
             "{document}: {submitted:?}"
         );
         for read in [
-            "(select (?p :x/small ?r))",
-            "(select (?p :x/smalls {\"k\" ?r}))",
-            "(select (?p :app/page ?h))",
+            "(?p :x/small ?r)",
+            "(?p :x/smalls {\"k\" ?r})",
+            "(?p :app/page ?h)",
         ] {
             let (rows, _) = notebook.submit(read).await?;
             assert!(rows.is_empty(), "{document} then {read}: {rows:?}");
@@ -224,7 +221,7 @@ async fn it_keeps_a_variable_a_handler_sends_into_a_float_command() -> Result<()
         .await?;
         let mut page = notebook
             .page(
-                "(select (x:1 :app/page {:html ?h}))",
+                "(x:1 :app/page {:html ?h})",
                 dialog_html::StringHost::default(),
             )
             .await?;
@@ -237,7 +234,7 @@ async fn it_keeps_a_variable_a_handler_sends_into_a_float_command() -> Result<()
         let sent = command.text()?;
         let (_, said) = notebook.submit(&sent).await?;
         assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
-        let (rows, _) = notebook.submit("(select (?i :seen/c ?c))").await?;
+        let (rows, _) = notebook.submit("(?i :seen/c ?c)").await?;
         assert!(
             matches!(rows.as_slice(), [row] if row.contains(&format!(":r {kept} "))),
             "{premises}: sent {sent}, kept {rows:?}"
@@ -276,10 +273,12 @@ async fn it_reads_a_peers_member_by_the_number_it_holds() -> Result<()> {
         let mut wrong = Vec::new();
         for (read, answer) in [
             (asking(pattern), &held),
-            ("(select (?p :hit/a ?n))".to_string(), &held),
-            ("(select (?p :app/page ?h))".to_string(), &held),
+            ("(?p :hit/a ?n)".to_string(), &held),
+            ("(?p :app/page ?h)".to_string(), &held),
             (
-                format!("(select [?p ?t] (?p :app/title ?t) (unless {pattern}))"),
+                format!(
+                    "(query (deduce (my:row :my/row* [?p ?t])) (?p :app/title ?t) (unless {pattern}))"
+                ),
                 &other,
             ),
         ] {
@@ -306,7 +305,7 @@ async fn it_reads_a_peers_member_by_the_number_it_holds() -> Result<()> {
             )
             .await?;
         }
-        let (rows, _) = unless.submit("(select (?p :app/page ?h))").await?;
+        let (rows, _) = unless.submit("(?p :app/page ?h)").await?;
         if subjects(&rows) != other {
             wrong.push(format!(
                 "view unless {pattern}: {rows:?}, expected {other:?}"

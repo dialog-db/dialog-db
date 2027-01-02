@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::Error;
 use crate::primitive::{QUASIQUOTE, QUOTE};
-use crate::syntax::Syntax;
+use crate::syntax::{ASK, Syntax};
 use crate::written::{Path, Segment};
 
 use super::primitive::Premise;
@@ -52,7 +52,7 @@ fn written(form: &Syntax) -> Vec<(Path, &Syntax, bool)> {
         return Vec::new();
     };
     let mut written = Vec::new();
-    let head = !matches!(form.applies(), Some("select" | super::document::EFFECT));
+    let head = !matches!(form.applies(), Some(ASK | super::document::EFFECT));
     for (at, item) in operand.items.iter().enumerate().skip(usize::from(head)) {
         if !matches!(item.applies(), Some("deduce" | "assert" | "retract")) {
             gather(item, vec![Segment::Item(at)], false, &mut written);

@@ -285,7 +285,7 @@ fn it_stores_each_shape_as_it_did() -> Result<()> {
 
 #[dialog_common::test]
 async fn it_answers_a_stored_shape_as_its_author_does_asked_and_live() -> Result<()> {
-    const SELECT: &str = "(select (?l :list/shape ?v))";
+    const SELECT: &str = "(?l :list/shape ?v)";
     let (env, peer) = test_session_with_peer().await;
     let repo = test_repo(&env, &peer).await;
     for (at, shape) in shapes().iter().enumerate() {
@@ -343,7 +343,7 @@ async fn it_reads_back_the_deepest_shape_a_text_may_hold() -> Result<()> {
     assert!((58..70).contains(&deepest), "{deepest}");
     author.write(&nested(deepest)).await?;
     author.write(FACTS).await?;
-    let select = "(select (?l :list/shape ?v))";
+    let select = "(?l :list/shape ?v)";
     let reader = Program::open(&branch, &env).await?;
     assert_eq!(reader.ask(select).await?, author.ask(select).await?);
     Ok(())
@@ -379,7 +379,7 @@ async fn it_reads_a_stored_shape_in_a_rule_of_its_own() -> Result<()> {
         author.write(FACTS).await?;
         let mut reader = Program::open(&branch, &env).await?;
         reader.write(rule).await?;
-        let mut live = reader.keep("(select (?l :list/read* ?n))").await?;
+        let mut live = reader.keep("(?l :list/read* ?n)").await?;
         let names = |rows: &[Syntax]| {
             let mut said: Vec<String> = rows.iter().map(ToString::to_string).collect();
             said.sort_by_key(|row| row.split('"').nth(1).map(str::to_string));
@@ -408,7 +408,7 @@ async fn it_reads_a_stored_shape_in_a_rule_of_its_own() -> Result<()> {
 #[dialog_common::test]
 async fn it_says_beside_rows_of_a_missing_value_what_it_says_alone() -> Result<()> {
     let noted = format!("{ITEMS} (?i :item/note (option ?o))");
-    let every = "(select (l:1 :list/shape {:x ?x}))";
+    let every = "(l:1 :list/shape {:x ?x})";
     let (env, peer) = test_session_with_peer().await;
     let repo = test_repo(&env, &peer).await;
     for (at, (field, expected)) in [
@@ -445,7 +445,7 @@ async fn it_says_beside_rows_of_a_missing_value_what_it_says_alone() -> Result<(
                 said.extend(form.answered?.iter().map(ToString::to_string));
             }
             // The rows too are what the program that wrote the rule answers.
-            let whole = "(select (l:1 :list/shape ?value))";
+            let whole = "(l:1 :list/shape ?value)";
             let written = author.ask(whole).await?;
             assert_eq!(written, reader.ask(whole).await?, "{field} beside {rows}");
             assert!(
@@ -550,8 +550,8 @@ async fn it_says_beside_rows_what_it_says_alone() -> Result<()> {
     ];
     let (env, peer) = test_session_with_peer().await;
     let repo = test_repo(&env, &peer).await;
-    let beside = "(select (?l :list/shape {:x ?x}))";
-    let alone = "(select (?l :list/read {:x ?x}))";
+    let beside = "(?l :list/shape {:x ?x})";
+    let alone = "(?l :list/read {:x ?x})";
     for (at, (field, rows, premises)) in cases.into_iter().enumerate() {
         let branch = repo.branch(format!("beside{at}")).open().perform(&env);
         let branch = branch.await?;
@@ -606,7 +606,7 @@ fn each(rows: &[Syntax]) -> Vec<String> {
 /// may go and the row stays, and it goes with the last.
 #[dialog_common::test]
 async fn it_lists_each_equal_row_once() -> Result<()> {
-    const SELECT: &str = "(select (l:1 :list/shape {:x ?x}))";
+    const SELECT: &str = "(l:1 :list/shape {:x ?x})";
     const ITEM: &str =
         "(?l :list/name _) (?i :item/list ?l) (?i :item/title ?t) (?i :item/price ?p)";
     let facts = r#"
@@ -824,7 +824,7 @@ async fn it_lists_a_member_of_a_record_alike_whatever_stands_beside_it() -> Resu
         let mut reader = Program::open(&branch, &env).await?;
         reader.write(&claims).await?;
         for program in [&author, &reader] {
-            let rows = program.rows("(select (p:1 :s/shown ?v))").await?;
+            let rows = program.rows("(p:1 :s/shown ?v)").await?;
             let rows: Vec<String> = rows.iter().map(ToString::to_string).collect();
             assert_eq!(rows, [format!("(p:1 :s/shown {said})")], "{rule}");
         }
@@ -879,7 +879,7 @@ async fn it_keeps_a_row_for_each_thing_that_is_a_member_of_its_record() -> Resul
             .await?;
         let rule = format!("(rule (deduce (?p :s/shown {shown})) (?p :s/title _) {premise})");
         author.write(&rule).await?;
-        let rows = author.rows("(select (p:1 :s/shown ?v))").await?;
+        let rows = author.rows("(p:1 :s/shown ?v)").await?;
         let rows: Vec<String> = rows.iter().map(ToString::to_string).collect();
         assert_eq!(rows, [format!("(p:1 :s/shown {said})")], "{rule}");
     }
@@ -958,7 +958,7 @@ async fn it_lists_each_value_of_another_rule_whole_and_once() -> Result<()> {
             author.write(&rule).await?;
         }
         let reader = Program::open(&branch, &env).await?;
-        let select = "(select (all:shops :list/shape ?v))";
+        let select = "(all:shops :list/shape ?v)";
         let mut kept = [
             (author.keep(select).await?, vec![]),
             (reader.keep(select).await?, vec![]),
@@ -987,7 +987,7 @@ async fn it_lists_each_value_of_another_rule_whole_and_once() -> Result<()> {
                 }
                 assert_eq!(*shown, answered, "{change}, kept live");
             }
-            let held = "(select (all:shops :list/read ?v))";
+            let held = "(all:shops :list/read ?v)";
             assert_eq!(author.ask(held).await?, reader.ask(held).await?, "{change}");
         }
     }
@@ -1004,7 +1004,7 @@ async fn it_collects_and_counts_what_another_rule_collected() -> Result<()> {
         (assert (l:1 :list/name "Corner"))
         (assert (i:1 :item/list l:1 :item/title "Milk"))
         (assert (i:2 :item/list l:1 :item/title "Eggs"))"#;
-    const SELECT: &str = "(select (l:1 :list/read ?v))";
+    const SELECT: &str = "(l:1 :list/read ?v)";
     // What the first rule holds of the titles, what the second holds of that,
     // how it reads it, and the answer before and after a third item.
     let cases = [
@@ -1136,7 +1136,7 @@ async fn it_places_what_is_asserted_under_the_name_of_a_rule() -> Result<()> {
             )
             .await?;
         let reader = Program::open(&branch, &env).await?;
-        let select = "(select (l:1 :list/read ?v))";
+        let select = "(l:1 :list/read ?v)";
         let expected = values(&parse("(l:1 :list/read {:got {:r 7}})")?)?;
         assert_eq!(author.ask(select).await?, expected, "{holds}");
         assert_eq!(reader.ask(select).await?, expected, "{holds}");

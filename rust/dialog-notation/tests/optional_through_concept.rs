@@ -43,10 +43,10 @@ const TODOS: &str = r#"
 /// record, its optional field as one that may be missing, and as one that
 /// may not.
 const SELECTS: [&str; 4] = [
-    "(select (?t :c/read {:x ?x}))",
-    "(select (?t :c/read ?v))",
-    "(select (?t :c/read {:x ?x :y (option ?y)}))",
-    "(select {:t ?t :y ?y} (?t :c/read {:y (option ?y)}) (text ?y))",
+    "(?t :c/read {:x ?x})",
+    "(?t :c/read ?v)",
+    "(?t :c/read {:x ?x :y (option ?y)})",
+    "(query (deduce (my:row :my/row* {:t ?t :y ?y})) (?t :c/read {:y (option ?y)}) (text ?y))",
 ];
 
 /// What each of [`SELECTS`] answers where `concepts` define `:c/read`,
@@ -160,7 +160,7 @@ async fn it_keeps_a_row_missing_a_field_the_head_leaves_out() -> Result<()> {
         notebook.submit(DEFINED).await?;
         notebook.submit(TODOS).await?;
         notebook.submit(concept).await?;
-        let mut rows = notebook.submit("(select (?t :c/read ?v))").await?.0;
+        let mut rows = notebook.submit("(?t :c/read ?v)").await?.0;
         rows.sort();
         assert_eq!(rows, expected, "{concept}");
     }
@@ -190,10 +190,7 @@ async fn it_keeps_a_row_missing_a_field_a_rule_leaves_out() -> Result<()> {
         )
         .await?;
     for relation in [":todo/up", ":todo/plain", ":todo/seen"] {
-        let mut rows = notebook
-            .submit(&format!("(select (?t {relation} ?v))"))
-            .await?
-            .0;
+        let mut rows = notebook.submit(&format!("(?t {relation} ?v)")).await?.0;
         rows.sort();
         assert_eq!(
             rows,
@@ -228,7 +225,7 @@ async fn it_leaves_out_a_row_missing_a_member_another_premise_reads() -> Result<
                        (rule (deduce (?t :c/read {{:x ?x :y ?y}})) {body})"#
                 ))
                 .await?;
-            let rows = notebook.submit("(select (?t :c/read ?v))").await?.0;
+            let rows = notebook.submit("(?t :c/read ?v)").await?.0;
             assert_eq!(rows, [WITH], "{body}");
         }
     }
@@ -244,7 +241,7 @@ async fn it_keeps_a_row_missing_a_member_of_a_nested_record() -> Result<()> {
     notebook
         .submit("(concept :c/nested :the concept.c/nested :as {:in any}) (rule (deduce (?t :c/nested {:in {:x ?x :y (option ?y)}})) (?t :c/opt {:x ?x :y (option ?y)}))")
         .await?;
-    let mut rows = notebook.submit("(select (?t :c/nested ?v))").await?.0;
+    let mut rows = notebook.submit("(?t :c/nested ?v)").await?.0;
     rows.sort();
     assert_eq!(
         rows,
@@ -348,7 +345,7 @@ async fn it_picks_a_record_that_misses_a_field() -> Result<()> {
                (?t :todo/title ?x) (?t :todo/flag (option ?y)))",
         )
         .await?;
-    let mut rows = notebook.submit("(select (?t :c/read ?v))").await?.0;
+    let mut rows = notebook.submit("(?t :c/read ?v)").await?.0;
     rows.sort();
     assert_eq!(rows, [WITH, WITHOUT]);
     Ok(())
@@ -390,10 +387,7 @@ async fn it_takes_a_head_that_says_a_field_another_premise_holds() -> Result<()>
                 notebook
                     .submit(r#"(assert (t:1 :todo/go! "x")) (assert (t:2 :todo/go! "x"))"#)
                     .await?;
-                let rows = notebook
-                    .submit(&format!("(select (?t {name} ?v))"))
-                    .await?
-                    .0;
+                let rows = notebook.submit(&format!("(?t {name} ?v)")).await?.0;
                 assert_eq!(rows.len(), 1, "{rule}: {rows:?}");
                 assert!(rows[0].starts_with("(t:1 "), "{rule}: {rows:?}");
             }
@@ -448,11 +442,11 @@ async fn it_reads_a_stored_rule_whose_head_says_a_field_that_may_be_missing() ->
             .pull(dialog_repository::Download::MinimalRanges)
             .perform(&main.operator)
             .await?;
-        let (rows, diagnostics) = main.submit(&format!("(select (?t {name} ?v))")).await?;
+        let (rows, diagnostics) = main.submit(&format!("(?t {name} ?v)")).await?;
         assert!(diagnostics.is_empty(), "none set aside: {diagnostics:?}");
         assert_eq!(rows.len(), 1, "{name}: {rows:?}");
         assert!(rows[0].starts_with("(t:1 "), "{name}: {rows:?}");
-        let unrelated = main.submit("(select (?t :c/opt {:x ?x}))").await?.0;
+        let unrelated = main.submit("(?t :c/opt {:x ?x})").await?.0;
         assert_eq!(unrelated.len(), 2, "{unrelated:?}");
     }
     Ok(())
@@ -470,7 +464,7 @@ async fn it_follows_the_field_as_it_goes_and_comes() -> Result<()> {
     notebook
         .submit(r#"(retract (t:1 :todo/flag "f")) (assert (t:2 :todo/flag "g"))"#)
         .await?;
-    let mut rows = notebook.submit("(select (?t :c/read ?v))").await?.0;
+    let mut rows = notebook.submit("(?t :c/read ?v)").await?.0;
     rows.sort();
     assert_eq!(
         rows,
@@ -551,7 +545,7 @@ async fn it_writes_for_a_row_missing_the_field_an_effect_reads() -> Result<()> {
         (r#"(assert (t:3 :todo/title "new"))"#, &[FIRST, third]),
     ] {
         notebook.submit(submitted).await?;
-        let mut rows = notebook.submit("(select (?t :todo/seen ?v))").await?.0;
+        let mut rows = notebook.submit("(?t :todo/seen ?v)").await?.0;
         rows.sort();
         assert_eq!(rows, expected, "{submitted}");
     }
@@ -592,7 +586,7 @@ async fn it_writes_only_where_the_field_is_once_the_effect_requires_it() -> Resu
         }
         notebook.submit(TODOS).await?;
         notebook.submit(wakes).await?;
-        let rows = notebook.submit("(select (?t :todo/seen ?v))").await?.0;
+        let rows = notebook.submit("(?t :todo/seen ?v)").await?.0;
         let expected: &[&str] = if replacement.is_some() { &[FIRST] } else { &[] };
         assert_eq!(rows, expected, "{replacement:?}");
     }
@@ -626,7 +620,7 @@ async fn it_concludes_of_a_record_without_a_member_it_does_not_say() -> Result<(
             let another = members.contains("(option ?w)");
             let mut expected = vec!["(c:1 :o/v* 2)", "(c:2 :o/v* 3)"];
             expected.extend(another.then_some("(c:3 :o/v* 4)"));
-            let mut rows = notebook.submit("(select (?x :o/v* ?v))").await?.0;
+            let mut rows = notebook.submit("(?x :o/v* ?v)").await?.0;
             rows.sort();
             assert_eq!(rows, expected, "{read}");
             let selected = notebook.submit(&asking(&read)).await?.0;

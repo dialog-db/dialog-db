@@ -2,6 +2,9 @@
 //! what the rule is stored as, on the device of its author as on any other
 //! (`design/views/differential-subscriptions.md`, §3.12).
 
+#[path = "support/row.rs"]
+mod row;
+
 use anyhow::{Context, Result, bail};
 use dialog_html::StringHost;
 use dialog_notation::compiler::check;
@@ -84,7 +87,7 @@ async fn rows<E: dialog_notation::live::Reader>(
     let mut said = Vec::new();
     for form in answer(stack, &checked, env).await.forms {
         let rows = form.answered?;
-        said.extend(rows.iter().map(ToString::to_string));
+        said.extend(rows.iter().map(row::value));
     }
     Ok(said)
 }
@@ -96,7 +99,7 @@ async fn it_answers_a_select_of_every_subject() -> Result<()> {
     let main = repo.branch("main").open().perform(&env).await?;
     let stack = main.stack().perform(&env).await?;
     let mut analyzer = boards(&env, &stack).await?;
-    let said = rows(&mut analyzer, &stack, "(select (?b :board/view ?v))", &env).await?;
+    let said = rows(&mut analyzer, &stack, "(?b :board/view ?v)", &env).await?;
     assert_eq!(
         said,
         [
@@ -119,7 +122,7 @@ async fn it_answers_a_select_of_a_pattern_with_the_values_it_matches() -> Result
     let said = rows(
         &mut analyzer,
         &stack,
-        r#"(select (?b :board/view {:name "Work" :lists ?lists}))"#,
+        r#"(?b :board/view {:name "Work" :lists ?lists})"#,
         &env,
     )
     .await?;
@@ -127,7 +130,7 @@ async fn it_answers_a_select_of_a_pattern_with_the_values_it_matches() -> Result
     let said = rows(
         &mut analyzer,
         &stack,
-        "(select (b:1 :board/view {:name ?name}))",
+        "(b:1 :board/view {:name ?name})",
         &env,
     )
     .await?;
@@ -151,10 +154,10 @@ async fn it_reads_a_shaped_value_for_a_filter() -> Result<()> {
     let (transaction, _) = stage(stack.transaction(), &analyzer, &busy, &env).await?;
     transaction.commit().publish().perform(&env).await?;
     analyzer.applied(&busy);
-    let select = accepted(&analyzer, "(select (?b :board/busy ?v))")?;
+    let select = accepted(&analyzer, "(?b :board/busy ?v)")?;
     let mut said = Vec::new();
     for form in answer(&stack, &select, &env).await.forms {
-        said.extend(form.answered?.iter().map(ToString::to_string));
+        said.extend(form.answered?.iter().map(row::value));
     }
     assert_eq!(said, ["(b:1 :board/busy true)"]);
     Ok(())
@@ -191,32 +194,32 @@ async fn it_joins_a_premise_on_a_count() -> Result<()> {
             let each = format!("(rule (deduce (?x :k/each* ?v)) {reads})");
             let instead = format!("(?x :k/on true) (?x :k/each* ?each) (?n = ({word} ?each))");
             for (rules, select) in [
-                (each.clone(), format!("(select [?x ?n] {instead})")),
+                (each.clone(), format!("(query (deduce (my:row :my/row* [?x ?n])) {instead})")),
                 (
                     format!("{each} (rule (deduce (?x :k/held* ?n)) {instead})"),
-                    "(select (?x :k/held* ?n))".into(),
+                    "(?x :k/held* ?n)".into(),
                 ),
                 (
                     gathers.clone(),
-                    "(select {:x ?x :n ?n} (?x :k/size {:n ?n}) (?x :k/on true))".into(),
+                    "(query (deduce (my:row :my/row* {:x ?x :n ?n})) (?x :k/size {:n ?n}) (?x :k/on true))".into(),
                 ),
                 (
                     format!(
                         "{gathers} (rule (deduce (?x :k/held* ?n)) (?x :k/on true) (?x :k/size {{:n ?n}}))"
                     ),
-                    "(select (?x :k/held* ?n))".into(),
+                    "(?x :k/held* ?n)".into(),
                 ),
                 (
                     format!(
                         "{gathers} (rule (deduce (?x :k/one* ?n)) (?x :k/on true) (?x :k/size {{:n ?n}}))"
                     ),
-                    "(select (?x :k/one* ?n))".into(),
+                    "(?x :k/one* ?n)".into(),
                 ),
                 (
                     format!(
                         "{gathers} (rule (deduce (?x :k/two {{:n ?n}})) (?x :k/on true) (?x :k/size {{:n ?n}}))"
                     ),
-                    "(select (?x :k/two {:n ?n}))".into(),
+                    "(?x :k/two {:n ?n})".into(),
                 ),
             ] {
                 let mut notebook = Notebook::open().await?;
@@ -257,7 +260,7 @@ fn boards_with(before: &str) -> String {
 #[dialog_common::test]
 fn it_reads_a_shape_whatever_its_place_in_the_document() -> Result<()> {
     let mut analyzer = Analyzer::new()?;
-    let checked = checked(&mut analyzer, &boards_with("(select (b:1 :board/view ?v))"))?;
+    let checked = checked(&mut analyzer, &boards_with("(b:1 :board/view ?v)"))?;
     let subscribed = Subscription::edits(&analyzer, &checked)?.len();
     let shaped = checked
         .steps()
@@ -268,7 +271,7 @@ fn it_reads_a_shape_whatever_its_place_in_the_document() -> Result<()> {
         .iter()
         .position(|step| matches!(step, Step::Query(_)));
     assert_eq!(subscribed, 1, "the select has the shape's subscription");
-    assert!(select < shaped, "and stands where it is written");
+    assert!(shaped > select, "and stands where it is written");
 
     accepted(&Analyzer::new()?, &boards_with(BUSY))?;
     Ok(())
@@ -522,12 +525,12 @@ async fn it_reads_a_value_asserted_under_a_built_one_alike_everywhere() -> Resul
                 both.sort();
                 for (select, expected) in [
                     (
-                        "(select (s:1 :shop/out ?x))",
+                        "(s:1 :shop/out ?x)",
                         vec![format!("(s:1 :shop/out {plain})")],
                     ),
-                    ("(select (s:1 :shop/out* ?x))", both.to_vec()),
+                    ("(s:1 :shop/out* ?x)", both.to_vec()),
                     (
-                        "(select (s:1 :shop/page ?x))",
+                        "(s:1 :shop/page ?x)",
                         vec![format!("(s:1 :shop/page {{:got {plain}}})")],
                     ),
                 ] {
@@ -539,7 +542,7 @@ async fn it_reads_a_value_asserted_under_a_built_one_alike_everywhere() -> Resul
                 }
                 // A layer is named by either program.
                 for layer in [":memory", ":session", "_"] {
-                    let select = format!("(select (s:1 :shop/out* ?x :in {layer}))");
+                    let select = format!("(s:1 :shop/out* ?x :in {layer})");
                     let mut mine = author.submit(&select).await?.0;
                     let mut theirs = other.submit(&select).await?.0;
                     mine.sort();
@@ -582,7 +585,7 @@ async fn it_keeps_a_value_asserted_under_a_built_one_alike_everywhere() -> Resul
     for known in [format!("{CLAIMED} {RULE}"), CLAIMED.to_string()] {
         let mut analyzer = Analyzer::new()?;
         checked(&mut analyzer, &known)?;
-        let select = accepted(&analyzer, "(select (s:1 :shop/out ?x))")?;
+        let select = accepted(&analyzer, "(s:1 :shop/out ?x)")?;
         let [Step::Query(query)] = select.steps() else {
             bail!("a select of a list is a query");
         };
@@ -600,7 +603,7 @@ async fn it_keeps_a_value_asserted_under_a_built_one_alike_everywhere() -> Resul
         author.branch.refresh(&author.operator).await?;
         for (who, standing) in ["author", "other"].into_iter().zip(&mut kept) {
             let rows = standing.poll(&author.operator).await?.unwrap_or_default();
-            let rows: Vec<String> = rows.iter().map(ToString::to_string).collect();
+            let rows: Vec<String> = rows.iter().map(row::value).collect();
             assert_eq!(
                 rows,
                 [format!("(s:1 :shop/out {held})")],
@@ -625,7 +628,7 @@ async fn it_collects_what_another_rule_collected_whoever_asks() -> Result<()> {
     const FACTS: &str = r#"(assert (l:1 :list/name "L"))
         (assert (i:1 :item/list l:1 :item/title "A"))
         (assert (i:2 :item/list l:1 :item/title "B"))"#;
-    const SELECT: &str = "(select (l:1 :list/again ?x))";
+    const SELECT: &str = "(l:1 :list/again ?x)";
     for (built, again, read, held) in [
         (
             "[... (distinct ?t)]",
@@ -702,7 +705,7 @@ async fn it_collects_what_another_rule_collected_whoever_asks() -> Result<()> {
             };
             let mut standing = Live::new(author.branch.clone()).standing(&**query)?;
             let rows = standing.poll(&author.operator).await?.unwrap_or_default();
-            let rows: Vec<String> = rows.iter().map(ToString::to_string).collect();
+            let rows: Vec<String> = rows.iter().map(row::value).collect();
             assert_eq!(rows, expected, "{said}, kept");
         }
     }
@@ -741,7 +744,7 @@ async fn it_keeps_a_record_that_holds_what_another_rule_builds() -> Result<()> {
                (?b :board/name ?bn) (?b :board/lists {:lists ?lists}))",
         )
         .await?;
-    let select = "(select (b:1 :board/page ?v))";
+    let select = "(b:1 :board/page ?v)";
     let asked = notebook.check(select);
     let [Step::Query(query)] = asked.steps() else {
         bail!("a query");
@@ -807,7 +810,7 @@ async fn it_answers_a_select_of_one_member_with_the_whole_record() -> Result<()>
         author.branch.refresh(&author.operator).await?;
         for asked in ["{:name ?n}", "{:name _}", "{:x ?x}", "?v"] {
             for of in ["b:1", "b:2"] {
-                let select = format!("(select ({of} :b/card {asked}))");
+                let select = format!("({of} :b/card {asked})");
                 let whole = [format!("({of} :b/card {{:name \"N\" :x {held}}})")];
                 assert_eq!(author.submit(&select).await?.0, whole, "{built}: {select}");
                 assert_eq!(other.submit(&select).await?.0, whole, "{built}: {select}");
@@ -888,7 +891,7 @@ async fn it_refuses_two_rules_that_gather_each_other() -> Result<()> {
         let refused = refusal(&notebook.check(last));
         assert!(recursive(&refused, "app.shop/out"), "{last}: {refused:?}");
         assert!(notebook.submit(last).await.is_err(), "{last}");
-        let (rows, said) = notebook.submit("(select (?s :shop/out ?v))").await?;
+        let (rows, said) = notebook.submit("(?s :shop/out ?v)").await?;
         assert_eq!((rows.len(), said.len()), (0, 0), "{said:?}");
     }
     let mut notebook = Notebook::open().await?;
@@ -1006,7 +1009,7 @@ async fn it_draws_what_a_record_holds_of_another_rule() -> Result<()> {
             if !first {
                 writer.submit(&page).await.context(said.clone())?;
             }
-            let select = "(select (s:1 :shop/three {:html ?h}))";
+            let select = "(s:1 :shop/three {:html ?h})";
             let (rows, warned) = writer.submit(select).await?;
             assert_eq!(
                 rows,
@@ -1089,7 +1092,7 @@ async fn it_finds_nothing_where_another_rule_holds_nothing() -> Result<()> {
         author.submit(&rule).await?;
         other.branch.refresh(&other.operator).await?;
         for (who, notebook) in [("author", &mut author), ("other", &mut other)] {
-            let (rows, said) = notebook.submit("(select (l:1 :list/again ?x))").await?;
+            let (rows, said) = notebook.submit("(l:1 :list/again ?x)").await?;
             assert_eq!(
                 rows,
                 ["(l:1 :list/again {:got []})"],

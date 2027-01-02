@@ -41,7 +41,7 @@ const NOTEBOOKS: &str = r#"
       (?view = [:section [:h2 ?name] [:ul ... (distinct ?item)]]))"#;
 
 /// The select of the notebooks' sections.
-const SECTIONS: &str = "(select (?n :notebook/cards {:html ?view}))";
+const SECTIONS: &str = "(?n :notebook/cards {:html ?view})";
 
 fn failed(error: impl std::fmt::Display) -> JsValue {
     JsValue::from_str(&error.to_string())
@@ -326,7 +326,7 @@ fn it_keeps_what_was_typed_for_one_document_when_the_site_goes_to_another() -> R
           (?s :site/at ?d)
           (?d :doc/ui {:html ?ui})
           (?p = [:main ?ui]))"#,
-        "(select (?s :site/page {:html ?p}))",
+        "(?s :site/page {:html ?p})",
     )?;
     let [chain] = places.chains() else {
         return Err(failed(format!("one chain: {:?}", places.chains())));
@@ -554,7 +554,7 @@ fn it_draws_once_as_text_the_tree_the_page_draws() -> Result<(), JsValue> {
         (view/html (?n :note/item ?item)
           (?n :note/text ?text)
           (?item = [:p ?text [:br] [:img {:src "/a.png" :alt ?text}] [:input {:value ?text}] "end"]))"#;
-    let places = places_of(VOID, "(select (?n :note/item {:html ?item}))")?;
+    let places = places_of(VOID, "(?n :note/item {:html ?item})")?;
     let [chain] = places.chains() else {
         return Err(failed(format!("one chain: {:?}", places.chains())));
     };
@@ -599,7 +599,7 @@ fn it_draws_a_constant_as_the_same_value_of_a_row() -> Result<(), JsValue> {
         (view/html (?t :thing/item ?item)
           (?t :thing/kind ?kind)
           (?item = [:p {:data-a :xyz.tonk/x :data-b ?kind :aria-busy true} [:u :xyz.tonk/x] [:i ?kind]]))"#;
-    let places = places_of(KINDS, "(select (?t :thing/item {:html ?item}))")?;
+    let places = places_of(KINDS, "(?t :thing/item {:html ?item})")?;
     let [chain] = places.chains() else {
         return Err(failed(format!("one chain: {:?}", places.chains())));
     };
@@ -676,7 +676,7 @@ fn ticked(touched: bool) -> Result<(), JsValue> {
         (view/html (?t :todo/item ?item)
           (?t :todo/done ?done)
           (?item = [:input {:type "checkbox" :checked ?done}]))"#;
-    let places = places_of(DONE, "(select (?t :todo/item {:html ?item}))")?;
+    let places = places_of(DONE, "(?t :todo/item {:html ?item})")?;
     let [chain] = places.chains() else {
         return Err(failed(format!("one chain: {:?}", places.chains())));
     };
@@ -996,7 +996,7 @@ fn it_builds_the_same_command_from_a_click_in_the_page_and_across_a_wire() -> Re
             }],
         })])
     };
-    let places = places_of(RATED, "(select (?c :card/item {:html ?item}))")?;
+    let places = places_of(RATED, "(?c :card/item {:html ?item})")?;
 
     let document = web_sys::window()
         .and_then(|window| window.document())
@@ -1331,7 +1331,7 @@ impl Cards {
         team: &str,
         cards: &[(&str, &str)],
     ) -> Result<Self, JsValue> {
-        let places = places_of(source, "(select (?c :card/item {:html ?item}))")?;
+        let places = places_of(source, "(?c :card/item {:html ?item})")?;
         let team = Value::Entity(team.parse().map_err(failed)?);
         let [chain] = places.chains() else {
             return Err(failed("one chain"));
@@ -3981,7 +3981,7 @@ fn it_draws_a_logo_and_a_chevron_and_leaves_them() -> Result<(), JsValue> {
             [:svg {:viewBox "0 0 16 16" :aria-hidden "true" :onclick (:fold/toggle! {:fold ?f})}
               [:path {:d "M4 6l4 4 4-4" :stroke ?title}]]
             [:h2 ?title]]))"#;
-    let places = places_of(FOLD, "(select (?f :fold/item {:html ?item}))")?;
+    let places = places_of(FOLD, "(?f :fold/item {:html ?item})")?;
     let [chain] = places.chains() else {
         return Err(failed("one chain"));
     };
@@ -4072,7 +4072,7 @@ fn it_lays_out_a_column_by_a_style_from_facts() -> Result<(), JsValue> {
           (?c :column/wide ?wide)
           (?item = [:section {:style {:display "block" :width "var(--col-w, 90px)" :--col-w ?wide}}
                      "Inbox"]))"#;
-    let places = places_of(COLUMN, "(select (?c :column/item {:html ?item}))")?;
+    let places = places_of(COLUMN, "(?c :column/item {:html ?item})")?;
     let [chain] = places.chains() else {
         return Err(failed("one chain"));
     };

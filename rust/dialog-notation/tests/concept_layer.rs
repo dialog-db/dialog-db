@@ -78,12 +78,12 @@ async fn it_reads_a_member_naming_no_layer_in_the_primary() -> Result<()> {
     let nested = "(concept :todo/outer :the app.todo/outer :as {:title any})
                   (rule (deduce (?t :todo/outer {:title ?x})) (?t :todo/one {:title ?x}))
                   (concept :todo/outermost :the app.todo/outermost :as {:title any})
-                  (rule (deduce (?t :todo/outermost* {:title ?x})) (?t :todo/outer {:title ?x} :in _))";
-    for concept in ["one", "many*", "outer", "outermost*"] {
+                  (rule (deduce (?t :todo/outermost {:title ?x})) (?t :todo/outer {:title ?x} :in _))";
+    for concept in ["one", "many*", "outer", "outermost"] {
         for read in READS {
             assert_eq!(
                 answered(&format!(
-                    "{nested} (select (?t :todo/{concept} {{:title ?x}}{read}))"
+                    "{nested} (?t :todo/{concept} {{:title ?x}}{read})"
                 ))
                 .await?,
                 [format!(r#"(todo:1 :todo/{concept} {{:title "memory"}})"#)],
@@ -101,7 +101,7 @@ async fn it_binds_the_layer_a_member_is_read_in() -> Result<()> {
     for read in READS {
         assert_eq!(
             answered(&format!(
-                "{PLACED} (select (?t :todo/placed* {{:title ?x :layer ?l}}{read}))"
+                "{PLACED} (?t :todo/placed* {{:title ?x :layer ?l}}{read})"
             ))
             .await?,
             [
@@ -138,7 +138,7 @@ async fn it_keeps_the_layer_a_member_names() -> Result<()> {
                         "(concept :todo/flagged :the app.todo/flagged :as {{:flag text :title text}})
                          (rule (deduce (?t :todo/flagged* {{:title ?x :flag ?f}}))
                            (?t :todo/title ?x) (?t :todo/flag ?f :in {layer}))
-                         (select (?t :todo/flagged* {{:title ?x :flag ?f}}{read}))"
+                         (?t :todo/flagged* {{:title ?x :flag ?f}}{read})"
                     )
                 )
                 .await?,
@@ -165,7 +165,7 @@ async fn it_reads_an_optional_member_in_the_primary() -> Result<()> {
                         &format!(
                             "(concept :todo/maybe :the app.todo/maybe :as {{:flag (option text) :title text}})
                              (rule (deduce (?t :todo/maybe* {{:title ?x :flag (option ?f)}})) {body})
-                             (select ({entity} :todo/maybe* {{:title ?x :flag (option ?f)}}{read}))"
+                             ({entity} :todo/maybe* {{:title ?x :flag (option ?f)}}{read})"
                         )
                     )
                     .await?,
@@ -201,7 +201,7 @@ async fn it_tests_a_negated_member_in_the_layer_it_says() -> Result<()> {
                             "(concept :todo/unflagged :the app.todo/unflagged :as {{:title text}})
                              (rule (deduce (?t :todo/unflagged* {{:title ?x}}))
                                (?t :todo/title ?x) {beside} (unless (?t :todo/flag _{within})))
-                             (select (?t :todo/unflagged* {{:title ?x}}{read}))"
+                             (?t :todo/unflagged* {{:title ?x}}{read})"
                         )
                     )
                     .await?,
@@ -214,22 +214,16 @@ async fn it_tests_a_negated_member_in_the_layer_it_says() -> Result<()> {
     Ok(())
 }
 
-/// A member written `:in _` reads in any layer however the concept is read,
-/// so it answers the title of each.
+/// A member written `:in _` reads every layer however the concept is read,
+/// so it answers the title elected across them, the session's.
 #[dialog_common::test]
 async fn it_reads_a_member_written_in_every_layer_across_them() -> Result<()> {
     let any = "(concept :todo/any :the app.todo/any :as {:title text})
                (rule (deduce (?t :todo/any* {:title ?x})) (?t :todo/title ?x :in _))";
     for layer in READS {
         assert_eq!(
-            answered(&format!(
-                "{any} (select (?t :todo/any* {{:title ?x}}{layer}))"
-            ))
-            .await?,
-            [
-                r#"(todo:1 :todo/any* {:title "memory"})"#,
-                r#"(todo:1 :todo/any* {:title "session"})"#
-            ],
+            answered(&format!("{any} (?t :todo/any* {{:title ?x}}{layer})")).await?,
+            [r#"(todo:1 :todo/any* {:title "session"})"#],
             "read {layer}"
         );
     }
@@ -256,7 +250,7 @@ async fn it_tests_and_joins_a_member_written_in_every_layer_across_them() -> Res
         format!(
             "(concept :todo/plain :the app.todo/plain :as {{:title text}})
              (rule (deduce (?t :todo/plain* {{:title ?x}})) (?t :todo/title ?x) (unless (?t :todo/flag _ {flag})))
-             (select (?t :todo/plain* {{:title ?x}} :in :memory))"
+             (?t :todo/plain* {{:title ?x}} :in :memory)"
         )
     };
     assert_eq!(
@@ -268,7 +262,7 @@ async fn it_tests_and_joins_a_member_written_in_every_layer_across_them() -> Res
         format!(
             "(concept :todo/shown :the app.todo/shown :as {{:flag (option text) :title text}})
              (rule (deduce (?t :todo/shown* {{:title ?x :flag (option ?f)}})) (?t :todo/title ?x) (?t :todo/flag (option ?f) {flag}))
-             (select (?t :todo/shown* {{:title ?x :flag (option ?f)}} :in :memory))"
+             (?t :todo/shown* {{:title ?x :flag (option ?f)}} :in :memory)"
         )
     };
     assert_eq!(
@@ -340,7 +334,7 @@ async fn it_reads_each_premise_of_a_recursion_in_the_layer_it_says() -> Result<(
             let mut notebook = graphed().await?;
             for read in READS {
                 let (rows, diagnostics) = notebook
-                    .submit(&format!("{graph} (select (?x :g/reach* {{:to ?y}}{read}))"))
+                    .submit(&format!("{graph} (?x :g/reach* {{:to ?y}}{read})"))
                     .await?;
                 assert!(diagnostics.is_empty(), "{said}: {diagnostics:?}");
                 let expected: Vec<String> = reached
@@ -351,9 +345,7 @@ async fn it_reads_each_premise_of_a_recursion_in_the_layer_it_says() -> Result<(
                 assert_eq!(rows, expected, "{said}, read{read}");
             }
             let rows = notebook
-                .submit(&format!(
-                    "{graph} (select (?x :g/named* {{:to ?y :name ?n}}))"
-                ))
+                .submit(&format!("{graph} (?x :g/named* {{:to ?y :name ?n}})"))
                 .await?
                 .0;
             let named = reached.iter().filter(|pair| pair.starts_with('a')).count();
@@ -438,7 +430,7 @@ async fn it_reads_the_stored_facts_of_a_recursive_relation_by_layer() -> Result<
                 .await?;
             let env = notebook.operator.clone();
             let live = Live::new(notebook.branch.clone());
-            let mut standing = live.standing(notebook.select("(select (?x :g/reach* ?y))")?)?;
+            let mut standing = live.standing(notebook.select("(?x :g/reach* ?y)")?)?;
             let mut kept = standing.poll(&env).await?.unwrap_or_default();
             let mut stored = BTreeSet::new();
             for (form, from, to, session) in changes {
@@ -453,7 +445,7 @@ async fn it_reads_the_stored_facts_of_a_recursive_relation_by_layer() -> Result<
                 let said = format!("left{left}, right{right} over {stored:?}");
                 for read in within {
                     let rows = notebook
-                        .submit(&format!("(select (?x :g/reach* ?y{read}))"))
+                        .submit(&format!("(?x :g/reach* ?y{read})"))
                         .await?
                         .0;
                     let expected: Vec<String> = reached(&stored, left, right, read)
@@ -481,7 +473,7 @@ async fn it_reads_the_stored_facts_of_a_recursive_relation_by_layer() -> Result<
 async fn it_keeps_a_concept_read_in_each_layer_standing() -> Result<()> {
     let mut notebook = titled().await?;
     notebook.submit(&format!("{DECLARED} {PLACED}")).await?;
-    let select = &format!("{PLACED} (select (?t :todo/placed* {{:title ?x :layer ?l}}))");
+    let select = &format!("{PLACED} (?t :todo/placed* {{:title ?x :layer ?l}})");
     let live = Live::new(notebook.branch.clone());
     let mut standing = live.standing(notebook.select(&format!("{DECLARED} {select}"))?)?;
     let env = notebook.operator.clone();
@@ -559,10 +551,7 @@ async fn it_reads_a_record_a_layer_where_nothing_else_names_the_layer() -> Resul
                (assert (r:1 :rec/one {{:a "session" :b "b"}} :in :session))"#
         ))
         .await?;
-    let mut rows = notebook
-        .submit("(select (?t :rec/seen* ?x :in _))")
-        .await?
-        .0;
+    let mut rows = notebook.submit("(?t :rec/seen* ?x :in _)").await?.0;
     rows.sort();
     assert_eq!(
         rows,
@@ -574,7 +563,7 @@ async fn it_reads_a_record_a_layer_where_nothing_else_names_the_layer() -> Resul
     Ok(())
 }
 
-/// A member written `:in _` reads in any layer in each form a definition
+/// A member written `:in _` reads every layer in each form a definition
 /// takes: a `deduce`, a view, a record read by its members, and an entry of a keyed
 /// relation. Each holds a value in the primary and a newer one in the
 /// session.
@@ -602,30 +591,27 @@ async fn it_reads_every_layer_in_each_form_of_a_definition() -> Result<()> {
     let mut wrong = Vec::new();
     for (definition, read) in [
         (
-            "(rule (deduce (?t :todo/seen* ?x)) (?t :todo/title ?x :in _))",
-            "(?t :todo/seen* ?x :in :memory)",
+            "(rule (deduce (?t :todo/seen ?x)) (?t :todo/title ?x :in _))",
+            "(?t :todo/seen ?x :in :memory)",
         ),
         (
-            "(view/html (?t :todo/page [:ul ... (distinct [:li ?x])]) (?t :todo/title _ :in _) (?t :todo/title ?x :in _))",
+            "(view/html (?t :todo/page [:p ?x]) (?t :todo/title ?x :in _))",
             "(?t :todo/page {:html ?x} :in :memory)",
         ),
         (
             "(concept :rec/part :the app.rec/part :as {:part text})
-             (rule (deduce (?t :rec/part* {:part ?x})) (?t :rec/one {:a ?x :b _} :in _))",
-            "(?t :rec/part* {:part ?x} :in :memory)",
+             (rule (deduce (?t :rec/part {:part ?x})) (?t :rec/one {:a ?x :b _} :in _))",
+            "(?t :rec/part {:part ?x} :in :memory)",
         ),
         (
             r#"(concept :rec/entry :the app.rec/entry :as {:entry text})
-               (rule (deduce (?t :rec/entry* {:entry ?x})) (?t :rec/keyed {"k" ?x} :in _))"#,
-            "(?t :rec/entry* {:entry ?x} :in :memory)",
+               (rule (deduce (?t :rec/entry {:entry ?x})) (?t :rec/keyed {"k" ?x} :in _))"#,
+            "(?t :rec/entry {:entry ?x} :in :memory)",
         ),
     ] {
         notebook.submit(&format!("{declared} {definition}")).await?;
-        let (rows, _) = notebook
-            .submit(&format!("{declared} (select {read})"))
-            .await?;
-        let rows = rows.join(" ");
-        if !rows.contains("\"memory\"") || !rows.contains("\"session\"") {
+        let (rows, _) = notebook.submit(&format!("{declared} {read}")).await?;
+        if rows.len() != 1 || !rows[0].contains("\"session\"") {
             wrong.push(format!("{definition}: {rows:?}"));
         }
     }
@@ -702,19 +688,19 @@ async fn it_folds_a_member_in_the_layer_it_names() -> Result<()> {
         for read in READS {
             for (select, expected) in [
                 (
-                    format!("(select (?t :h/counted {{:n ?n}}{read}))"),
+                    format!("(?t :h/counted {{:n ?n}}{read})"),
                     vec![format!("(todo:1 :h/counted {{:n {count}}})")],
                 ),
                 (
-                    format!("(select (?t :h/tagged {{:s ?s}}{read}))"),
+                    format!("(?t :h/tagged {{:s ?s}}{read})"),
                     vec![format!("(todo:1 :h/tagged {{:s {tags}}})")],
                 ),
                 (
-                    format!("(select (?t :h/alone {{:n ?n}}{read}))"),
+                    format!("(?t :h/alone {{:n ?n}}{read})"),
                     vec![format!("(todo:1 :h/alone {{:n {count}}})")],
                 ),
                 (
-                    format!("(select (?t :h/short* {{:n ?n}}{read}))"),
+                    format!("(?t :h/short* {{:n ?n}}{read})"),
                     vec!["(todo:3 :h/short* {:n 9})".to_string()],
                 ),
             ] {
@@ -731,8 +717,9 @@ async fn it_folds_a_member_in_the_layer_it_names() -> Result<()> {
 
 /// A rule's premise reading one value a subject `:in ?layer`, a record by
 /// its members or an entry of a keyed relation, with `?layer` used
-/// nowhere else, reads a row a layer, and so does one `:in _`: an `induce`
-/// and a `rule` write a fact for each.
+/// nowhere else, reads a row a layer, so an `induce` and a `rule` write
+/// a fact for each: they wrote the session's alone, the variable being
+/// spelled as every layer's.
 #[dialog_common::test]
 async fn it_fires_a_rule_for_each_layer_of_a_record_or_an_entry() -> Result<()> {
     let declared = r#"(concept :rec/one :the app.rec/one :as {:a text :b text})
@@ -755,11 +742,11 @@ async fn it_fires_a_rule_for_each_layer_of_a_record_or_an_entry() -> Result<()> 
     ];
     let mut wrong = Vec::new();
     for form in ["induce", "effect"] {
-        for premise in [
-            "(?t :rec/one {:a ?x :b _} :in ?layer)",
-            r#"(?t :rec/keyed {"k" ?x} :in ?layer)"#,
-            "(?t :rec/one {:a ?x :b _} :in _)",
-            r#"(?t :rec/keyed {"k" ?x} :in _)"#,
+        for (premise, expected) in [
+            ("(?t :rec/one {:a ?x :b _} :in ?layer)", &both[..]),
+            (r#"(?t :rec/keyed {"k" ?x} :in ?layer)"#, &both[..]),
+            ("(?t :rec/one {:a ?x :b _} :in _)", &both[1..]),
+            (r#"(?t :rec/keyed {"k" ?x} :in _)"#, &both[1..]),
         ] {
             let mut notebook = Notebook::open().await?;
             let declared = format!("{declared} {}", rule(form, premise));
@@ -776,10 +763,10 @@ async fn it_fires_a_rule_for_each_layer_of_a_record_or_an_entry() -> Result<()> 
                 .submit(&format!("{declared} (:todo/poke! {{:item todo:1}})"))
                 .await?;
             let rows = notebook
-                .submit(&format!("{declared} (select (?t :todo/seen* ?x))"))
+                .submit(&format!("{declared} (?t :todo/seen* ?x)"))
                 .await?
                 .0;
-            if rows != both {
+            if rows != expected {
                 wrong.push(format!("{form} of {premise}: {rows:?}"));
             }
         }
@@ -843,7 +830,7 @@ async fn it_answers_as_its_twin_that_writes_out_every_layer() -> Result<()> {
         for read in READS {
             for (relation, value) in [("", "{:x ?x :y ?y}"), ("-but", "?x")] {
                 let mut rows = async |named: &str| -> Result<Vec<String>> {
-                    let select = format!("(select (?t :g/{named}{relation}* {value}{read}))");
+                    let select = format!("(?t :g/{named}{relation}* {value}{read})");
                     Ok(notebook.submit(&format!("{declared} {select}")).await?.0)
                 };
                 let twin: Vec<String> = rows("twin")

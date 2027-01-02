@@ -279,7 +279,7 @@ fn forms(sequence: &[(usize, Op)], entities: [u32; 2]) -> Vec<String> {
 async fn held(notebook: &mut Notebook) -> Result<BTreeMap<String, BTreeSet<String>>> {
     let mut all: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for (relation, _) in FIELDS {
-        let read = format!("(select (?e {relation} ?v))");
+        let read = format!("(?e {relation} ?v)");
         for claim in notebook.submit(&read).await?.0 {
             let entity = claim
                 .trim_start_matches('(')

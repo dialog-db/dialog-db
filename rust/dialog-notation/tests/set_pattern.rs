@@ -114,14 +114,14 @@ async fn rows(select: &str) -> Result<Vec<String>> {
 #[dialog_common::test]
 async fn a_rule_parts_a_set_a_fact_holds_by_the_most_specific_part() -> Result<()> {
     assert_eq!(
-        rows("(select (?o :order/asserted ?a))").await?,
+        rows("(?o :order/asserted ?a)").await?,
         [
             "(order:1 :order/asserted #{1 3})",
             "(order:2 :order/asserted #{})",
         ]
     );
     assert_eq!(
-        rows("(select (?o :order/kinds ?op))").await?,
+        rows("(?o :order/kinds ?op)").await?,
         [
             r#"(order:1 :order/kinds #{"retract"})"#,
             r#"(order:2 :order/kinds #{"retract"})"#,
@@ -135,7 +135,7 @@ async fn a_rule_parts_a_set_a_fact_holds_by_the_most_specific_part() -> Result<(
 #[dialog_common::test]
 async fn a_run_lets_others_through_and_a_member_written_out_is_there() -> Result<()> {
     assert_eq!(
-        rows("(select (?o :order/open ?a))").await?,
+        rows("(?o :order/open ?a)").await?,
         [
             "(order:1 :order/open #{1 3})",
             "(order:2 :order/open #{})",
@@ -143,7 +143,7 @@ async fn a_run_lets_others_through_and_a_member_written_out_is_there() -> Result
         ]
     );
     assert_eq!(
-        rows("(select (?o :order/others ?others))").await?,
+        rows("(?o :order/others ?others)").await?,
         [
             r#"(order:1 :order/others #{["retract" 2]})"#,
             r#"(order:2 :order/others #{["retract" 2]})"#,
@@ -151,7 +151,7 @@ async fn a_run_lets_others_through_and_a_member_written_out_is_there() -> Result
         ]
     );
     assert_eq!(
-        rows("(select (?o :order/noted ?a))").await?,
+        rows("(?o :order/noted ?a)").await?,
         ["(order:3 :order/noted #{1})"]
     );
     Ok(())
@@ -163,7 +163,7 @@ async fn a_run_lets_others_through_and_a_member_written_out_is_there() -> Result
 #[dialog_common::test]
 async fn a_row_for_each_member_is_asked_by_a_formula_over_the_set() -> Result<()> {
     assert_eq!(
-        rows("(select (?o :order/each* ?a))").await?,
+        rows("(?o :order/each* ?a)").await?,
         [
             "(order:1 :order/each* 1)",
             "(order:1 :order/each* 3)",
@@ -180,18 +180,18 @@ async fn a_row_for_each_member_is_asked_by_a_formula_over_the_set() -> Result<()
 #[dialog_common::test]
 async fn what_a_part_collects_is_written_back_under_dots() -> Result<()> {
     assert_eq!(
-        rows("(select (?o :order/turned ?t))").await?,
+        rows("(?o :order/turned ?t)").await?,
         [
             r#"(order:1 :order/turned #{[1 "assert"] [3 "assert"] [2 "retract"]})"#,
             r#"(order:2 :order/turned #{[2 "retract"]})"#,
         ]
     );
     assert_eq!(
-        rows("(select (?o :order/listed ?l))").await?,
+        rows("(?o :order/listed ?l)").await?,
         ["(order:1 :order/listed [3 1])"]
     );
     assert_eq!(
-        rows("(select (?o :order/first* ?first))").await?,
+        rows("(?o :order/first* ?first)").await?,
         Vec::<String>::new()
     );
     Ok(())
@@ -202,11 +202,11 @@ async fn what_a_part_collects_is_written_back_under_dots() -> Result<()> {
 #[dialog_common::test]
 async fn a_key_written_is_there_and_option_marks_one_that_may_not_be() -> Result<()> {
     assert_eq!(
-        rows("(select (?o :order/both ?b))").await?,
+        rows("(?o :order/both ?b)").await?,
         ["(order:10 :order/both 2)"]
     );
     assert_eq!(
-        rows("(select (?o :order/with-a ?a))").await?,
+        rows("(?o :order/with-a ?a)").await?,
         ["(order:10 :order/with-a 1)", "(order:9 :order/with-a 1)"]
     );
     Ok(())
@@ -228,7 +228,7 @@ async fn a_premise_does_not_hold_of_what_a_record_leaves_out() -> Result<()> {
         let rule = format!(
             "(rule (deduce (?o :order/open :yes))\n  \
              (?o :order/record {{:a 1 :b (option ?b)}})\n  {premise})\n\
-             (select (?o :order/open :yes))"
+             (?o :order/open :yes)"
         );
         assert_eq!(rows(&rule).await?, expected, "{premise}");
     }
@@ -240,7 +240,7 @@ async fn a_premise_does_not_hold_of_what_a_record_leaves_out() -> Result<()> {
 #[dialog_common::test]
 async fn a_rule_concludes_each_part_of_a_set_it_parts() -> Result<()> {
     assert_eq!(
-        rows("(select (?o :order/kept ?kept))").await?,
+        rows("(?o :order/kept ?kept)").await?,
         [
             r#"(order:1 :order/kept #{["assert" 1] ["assert" 3]})"#,
             "(order:2 :order/kept #{})",
@@ -248,7 +248,7 @@ async fn a_rule_concludes_each_part_of_a_set_it_parts() -> Result<()> {
         ]
     );
     assert_eq!(
-        rows("(select (?o :order/left ?left))").await?,
+        rows("(?o :order/left ?left)").await?,
         [
             r#"(order:1 :order/left #{["retract" 2]})"#,
             r#"(order:2 :order/left #{["retract" 2]})"#,
@@ -266,21 +266,21 @@ async fn a_rule_concludes_each_part_of_a_set_it_parts() -> Result<()> {
 #[dialog_common::test]
 async fn a_rule_concludes_the_set_of_what_its_members_are() -> Result<()> {
     assert_eq!(
-        rows("(select (?o :order/tags ?tags))").await?,
+        rows("(?o :order/tags ?tags)").await?,
         [
             r#"(order:7 :order/tags #{"pinned"})"#,
             r#"(order:8 :order/tags #{"other" "pinned"})"#,
         ]
     );
     assert_eq!(
-        rows("(select (?o :order/pair ?pair))").await?,
+        rows("(?o :order/pair ?pair)").await?,
         [
             r#"(order:7 :order/pair #{"pinned"})"#,
             r#"(order:8 :order/pair #{"n" "other"})"#,
         ]
     );
     assert_eq!(
-        rows("(select (?o :order/all ?all))").await?,
+        rows("(?o :order/all ?all)").await?,
         [
             r#"(order:1 :order/all #{"seen" 1 3})"#,
             r#"(order:2 :order/all #{"seen"})"#,
@@ -288,7 +288,7 @@ async fn a_rule_concludes_the_set_of_what_its_members_are() -> Result<()> {
         ]
     );
     assert_eq!(
-        rows(r#"(select (?o :order/tags #{"pinned"}))"#).await?,
+        rows(r#"(?o :order/tags #{"pinned"})"#).await?,
         [r#"(order:7 :order/tags #{"pinned"})"#]
     );
     Ok(())
@@ -367,7 +367,7 @@ async fn contacts(rule: &str) -> Result<Vec<String>> {
   #{{:email "e1"} {:phone "p1"} {:email "e2" :phone "p2" :kind "work"}}))
 (assert (person:2 :person/contacts #{{:email "e3"} {:fax "f"}}))
 (assert (person:3 :person/contacts #{}))"#;
-    for text in [given, rule, "(select (?p :t/out* ?out))"] {
+    for text in [given, rule, "(?p :t/out* ?out)"] {
         let checked = check(&analyzer, text);
         if let Some(refused) = checked.refusals().next() {
             bail!("{text}: {}", refused.message);
@@ -603,7 +603,7 @@ async fn a_rule_that_builds_a_set_is_one_rule_under_every_naming() -> Result<()>
             let repo = test_repo(&operator, &profile).await;
             let branch = repo.branch("main").open().perform(&operator).await?;
             let mut analyzer = Analyzer::new()?;
-            let written = format!("{claims}\n{rule}\n(select (n:1 :n/z {expected}))");
+            let written = format!("{claims}\n{rule}\n(n:1 :n/z {expected})");
             let checked = check(&analyzer, &written);
             if let Some(refused) = checked.refusals().next() {
                 bail!("{rule}: {}", refused.message);

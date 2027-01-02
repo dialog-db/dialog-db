@@ -89,7 +89,7 @@ async fn it_refuses_a_quote_of_nothing_where_it_is_written() -> Result<()> {
     for form in [
         "(assert (person:q :q/any (quote)))",
         "(assert (person:q :q/any [1 (quote)]))",
-        "(select (?p :q/any (quote)))",
+        "(?p :q/any (quote))",
         "(rule (deduce (?p :q/seen ?v)) (?p :q/any ?v) (unless (?p :q/any (quote))))",
         "(rule (deduce (?f :syntax-expansion* `(assert (person:q :q/any (quote)))))
            (?f :syntax-form `(app/q)))

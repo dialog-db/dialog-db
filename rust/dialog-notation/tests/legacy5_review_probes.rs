@@ -260,11 +260,11 @@ async fn it_negates_every_spelling_of_arithmetic_over_a_peers_mistyped_values() 
 async fn spellings(junk: bool) -> Result<()> {
     let mut notebook = operands(junk).await?;
     let mut tally = Tally::default();
-    for name in [
-        "math-sum",
-        "math-difference",
-        "math-product",
-        "math-quotient",
+    for (name, second) in [
+        ("math-sum", "with"),
+        ("math-difference", "subtract"),
+        ("math-product", "times"),
+        ("math-quotient", "by"),
     ] {
         for x in KINDS {
             for y in KINDS {
@@ -273,9 +273,9 @@ async fn spellings(junk: bool) -> Result<()> {
                     let all = answer(&mut notebook, &asking(&premises))
                         .await
                         .expect("the premises alone");
-                    let by_name = format!("([?x ?y] {name} ?r)");
+                    let by_name = format!("({{:of ?x :{second} ?y}} {name} ?r)");
                     // The same operator by a divisor or operand written out.
-                    let written = format!("([?x 2] {name} ?r)");
+                    let written = format!("({{:of ?x :{second} 2}} {name} ?r)");
                     for (positive, negated) in [
                         (by_name.clone(), vec![format!("(unless {by_name})")]),
                         (written.clone(), vec![format!("(unless {written})")]),
@@ -331,8 +331,12 @@ async fn it_negates_arithmetic_of_a_concepts_fields_as_its_exact_complement() ->
                 let all = answer(&mut notebook, &asking(&premises))
                     .await
                     .expect("the premises alone");
-                for name in ["math-sum", "math-product", "math-quotient"] {
-                    let positive = format!("([?x ?y] {name} ?r)");
+                for (name, second) in [
+                    ("math-sum", "with"),
+                    ("math-product", "times"),
+                    ("math-quotient", "by"),
+                ] {
+                    let positive = format!("({{:of ?x :{second} ?y}} {name} ?r)");
                     complement(
                         &mut notebook,
                         &premises,
@@ -398,37 +402,43 @@ async fn it_answers_the_reads_of_two_types_the_narrowing_keeps() -> Result<()> {
     let mut wrong = Vec::new();
     for (read, expected) in [
         (
-            "(select [?p ?x] (?p :a/any ?x) (?p :a/f2 ?x) (?x = 0.1))",
+            "(query (deduce (my:row :my/row* [?p ?x])) (?p :a/any ?x) (?p :a/f2 ?x) (?x = 0.1))",
             vec!["x:1"],
         ),
         (
-            "(select [?p ?x] (?p :a/f2 ?x) (?p :a/any ?x) (?x = 0.1))",
+            "(query (deduce (my:row :my/row* [?p ?x])) (?p :a/f2 ?x) (?p :a/any ?x) (?x = 0.1))",
             vec!["x:1"],
         ),
         (
-            "(select [?p ?x] (?p :a/any ?x) (?p :a/f2 ?x) (?y = 0.1) (?x = ?y))",
-            vec!["x:1"],
-        ),
-        ("(select [?p ?x] (?p :a/any ?x) (?p :a/f2 ?x))", vec!["x:1"]),
-        ("(select [?p ?x] (?p :a/f2 ?x) (?p :a/any ?x))", vec!["x:1"]),
-        (
-            "(select [?p ?x] (?p :a/any ?x) (?p :a/f2 ?x) (?x <= 0.1) (?x >= 0.1))",
+            "(query (deduce (my:row :my/row* [?p ?x])) (?p :a/any ?x) (?p :a/f2 ?x) (?y = 0.1) (?x = ?y))",
             vec!["x:1"],
         ),
         (
-            "(select [?p ?x] (?p :a/f2 ?x) (?p :a/any ?x) (?x <= 0.1) (?x >= 0.1))",
+            "(query (deduce (my:row :my/row* [?p ?x])) (?p :a/any ?x) (?p :a/f2 ?x))",
             vec!["x:1"],
         ),
         (
-            "(select [?p ?x] (?p :a/any ?x) (?p :a/f2 ?x) (unless (?x = 0.1)))",
+            "(query (deduce (my:row :my/row* [?p ?x])) (?p :a/f2 ?x) (?p :a/any ?x))",
+            vec!["x:1"],
+        ),
+        (
+            "(query (deduce (my:row :my/row* [?p ?x])) (?p :a/any ?x) (?p :a/f2 ?x) (?x <= 0.1) (?x >= 0.1))",
+            vec!["x:1"],
+        ),
+        (
+            "(query (deduce (my:row :my/row* [?p ?x])) (?p :a/f2 ?x) (?p :a/any ?x) (?x <= 0.1) (?x >= 0.1))",
+            vec!["x:1"],
+        ),
+        (
+            "(query (deduce (my:row :my/row* [?p ?x])) (?p :a/any ?x) (?p :a/f2 ?x) (unless (?x = 0.1)))",
             vec![],
         ),
         (
-            "(select [?p ?x] (?p :a/f2 ?x) (?p :a/any ?x) (unless (?x = 0.1)))",
+            "(query (deduce (my:row :my/row* [?p ?x])) (?p :a/f2 ?x) (?p :a/any ?x) (unless (?x = 0.1)))",
             vec![],
         ),
-        ("(select (?p :a/any 0.1))", vec!["x:1"]),
-        ("(select (?p :a/f2 0.1))", vec!["x:1", "x:2"]),
+        ("(?p :a/any 0.1)", vec!["x:1"]),
+        ("(?p :a/f2 0.1)", vec!["x:1", "x:2"]),
     ] {
         let found = answer(&mut notebook, read).await;
         let expected: BTreeSet<String> = expected.into_iter().map(String::from).collect();
@@ -441,7 +451,7 @@ async fn it_answers_the_reads_of_two_types_the_narrowing_keeps() -> Result<()> {
         "(rule (deduce (?p :dst/any ?x)) (?p :a/any ?x) (?p :a/f2 ?x))",
     )
     .await;
-    let rows = answer(&mut notebook, "(select (?p :dst/any ?v))").await;
+    let rows = answer(&mut notebook, "(?p :dst/any ?v)").await;
     if concluded.is_err() || rows != Ok(["x:1".to_string()].into()) {
         wrong.push(format!("any and float into any: {concluded:?} {rows:?}"));
     }
@@ -479,29 +489,29 @@ async fn it_compares_a_variable_of_two_number_types_with_a_number_only_exactly()
     let mut wrong = Vec::new();
     for (one, other) in [
         (
-            "(select [?p ?x] (?p :a/any ?x) (?p :a/f2 ?x) (?p :b/f ?z) ([?z 0] math-sum ?x))",
-            "(select [?p ?x] (?p :a/f2 ?x) (?p :a/any ?x) (?p :b/f ?z) ([?z 0] math-sum ?x))",
+            "(query (deduce (my:row :my/row* [?p ?x])) (?p :a/any ?x) (?p :a/f2 ?x) (?p :b/f ?z) ({:of ?z :with 0} math-sum ?x))",
+            "(query (deduce (my:row :my/row* [?p ?x])) (?p :a/f2 ?x) (?p :a/any ?x) (?p :b/f ?z) ({:of ?z :with 0} math-sum ?x))",
         ),
         (
-            "(select [?p ?x] (?p :a/any ?x) (?p :a/f2 ?x) (?p :b/n ?z) ([?z 0.1] math-sum ?x))",
-            "(select [?p ?x] (?p :a/f2 ?x) (?p :a/any ?x) (?p :b/n ?z) ([?z 0.1] math-sum ?x))",
+            "(query (deduce (my:row :my/row* [?p ?x])) (?p :a/any ?x) (?p :a/f2 ?x) (?p :b/n ?z) ({:of ?z :with 0.1} math-sum ?x))",
+            "(query (deduce (my:row :my/row* [?p ?x])) (?p :a/f2 ?x) (?p :a/any ?x) (?p :b/n ?z) ({:of ?z :with 0.1} math-sum ?x))",
         ),
         (
-            "(select [?p ?x] (?p :a/any ?x) (?p :a/f2 ?x) ([0.05 0.05] math-sum ?x))",
-            "(select [?p ?x] (?p :a/f2 ?x) (?p :a/any ?x) ([0.05 0.05] math-sum ?x))",
+            "(query (deduce (my:row :my/row* [?p ?x])) (?p :a/any ?x) (?p :a/f2 ?x) ({:of 0.05 :with 0.05} math-sum ?x))",
+            "(query (deduce (my:row :my/row* [?p ?x])) (?p :a/f2 ?x) (?p :a/any ?x) ({:of 0.05 :with 0.05} math-sum ?x))",
         ),
         (
-            "(select [?p ?x] (?p :a/any ?x) (?p :a/f2 ?x) (?p :b/f ?x))",
-            "(select [?p ?x] (?p :a/f2 ?x) (?p :a/any ?x) (?p :b/f ?x))",
+            "(query (deduce (my:row :my/row* [?p ?x])) (?p :a/any ?x) (?p :a/f2 ?x) (?p :b/f ?x))",
+            "(query (deduce (my:row :my/row* [?p ?x])) (?p :a/f2 ?x) (?p :a/any ?x) (?p :b/f ?x))",
         ),
         (
-            "(select [?p ?x] (?p :a/any ?x) (?p :a/f2 ?x) (?p :b/f ?z) (?x = ?z))",
-            "(select [?p ?x] (?p :a/f2 ?x) (?p :a/any ?x) (?p :b/f ?z) (?x = ?z))",
+            "(query (deduce (my:row :my/row* [?p ?x])) (?p :a/any ?x) (?p :a/f2 ?x) (?p :b/f ?z) (?x = ?z))",
+            "(query (deduce (my:row :my/row* [?p ?x])) (?p :a/f2 ?x) (?p :a/any ?x) (?p :b/f ?z) (?x = ?z))",
         ),
-        ("(select (?p :c/k {:x 0.1}))", "(select (?p :c/j {:x 0.1}))"),
+        ("(?p :c/k {:x 0.1})", "(?p :c/j {:x 0.1})"),
         (
-            "(select [?p ?x] (?p :c/k {:x ?x}) (?x = 0.1))",
-            "(select [?p ?x] (?p :c/j {:x ?x}) (?x = 0.1))",
+            "(query (deduce (my:row :my/row* [?p ?x])) (?p :c/k {:x ?x}) (?x = 0.1))",
+            "(query (deduce (my:row :my/row* [?p ?x])) (?p :c/j {:x ?x}) (?x = 0.1))",
         ),
     ] {
         let first = answer(&mut notebook, one).await;
@@ -522,7 +532,7 @@ async fn it_compares_a_variable_of_two_number_types_with_a_number_only_exactly()
     Ok(())
 }
 
-/// Re-review 4's `(select (?p :a/f2 _) (unless (?p :a/f2 0)))`, which
+/// Re-review 4's `(?p :a/f2 _) (unless (?p :a/f2 0))`, which
 /// #1049 refuses for its `_`, asked with a variable: a peer's `-0.0` is
 /// zero, so `unless` of `0` leaves it out.
 #[dialog_common::test]
@@ -538,10 +548,10 @@ async fn it_leaves_out_a_negative_zero_under_unless_of_zero() -> Result<()> {
     .await?;
     let mut wrong = Vec::new();
     for read in [
-        "(select [?p ?v] (?p :a/f2 ?v) (unless (?p :a/f2 0)))",
-        "(select [?p ?v] (?p :a/f2 ?v) (unless (?p :a/f2 0.0)))",
-        "(select [?p ?v] (?p :a/f2 ?v) (unless (?p :a/f2 -0.0)))",
-        "(select [?p ?v] (?p :a/f2 ?v) (unless (?v = 0)))",
+        "(query (deduce (my:row :my/row* [?p ?v])) (?p :a/f2 ?v) (unless (?p :a/f2 0)))",
+        "(query (deduce (my:row :my/row* [?p ?v])) (?p :a/f2 ?v) (unless (?p :a/f2 0.0)))",
+        "(query (deduce (my:row :my/row* [?p ?v])) (?p :a/f2 ?v) (unless (?p :a/f2 -0.0)))",
+        "(query (deduce (my:row :my/row* [?p ?v])) (?p :a/f2 ?v) (unless (?v = 0)))",
     ] {
         let found = answer(&mut notebook, read).await;
         let expected: BTreeSet<String> = ["x:2".to_string()].into();
@@ -550,7 +560,7 @@ async fn it_leaves_out_a_negative_zero_under_unless_of_zero() -> Result<()> {
         }
     }
     // #1049 itself: `_` as a select's value.
-    let blank = answer(&mut notebook, "(select (?p :a/f2 _))").await;
+    let blank = answer(&mut notebook, "(?p :a/f2 _)").await;
     println!("#1049: {blank:?}");
     assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
     Ok(())
@@ -577,7 +587,7 @@ async fn it_compares_an_infix_result_as_the_same_formula_by_name() -> Result<()>
                 ("xyz.b/n", "x:2", n(2)),
                 ("xyz.r/f2", "x:2", n(7)),
             ],
-            "(select [?p ?x] (?p :a/n ?x) (?p :b/n ?y) (?p :r/f2 ?r) ([?x ?y] math-sum ?r))",
+            "(query (deduce (my:row :my/row* [?p ?x])) (?p :a/n ?x) (?p :b/n ?y) (?p :r/f2 ?r) ({:of ?x :with ?y} math-sum ?r))",
         ),
         (
             vec![
@@ -588,7 +598,7 @@ async fn it_compares_an_infix_result_as_the_same_formula_by_name() -> Result<()>
                 ("xyz.b/any", "x:2", n(0)),
                 ("xyz.r/any", "x:2", Value::Float(0.6)),
             ],
-            "(select [?p ?x] (?p :a/any ?x) (?p :b/any ?y) (?p :r/any ?r) ([?x ?y] math-product ?r))",
+            "(query (deduce (my:row :my/row* [?p ?x])) (?p :a/any ?x) (?p :b/any ?y) (?p :r/any ?r) ({:of ?x :times ?y} math-product ?r))",
         ),
         (
             vec![
@@ -597,7 +607,7 @@ async fn it_compares_an_infix_result_as_the_same_formula_by_name() -> Result<()>
                 ("xyz.a/n", "x:2", n(3)),
                 ("xyz.r/n", "x:2", n(1)),
             ],
-            "(select [?p ?x] (?p :a/n ?x) (?p :r/n ?r) ([?x 2] math-quotient ?r))",
+            "(query (deduce (my:row :my/row* [?p ?x])) (?p :a/n ?x) (?p :r/n ?r) ({:of ?x :by 2} math-quotient ?r))",
         ),
     ] {
         let mut notebook = notebook().await?;
@@ -632,7 +642,7 @@ async fn it_negates_the_formulas_by_name_alone_against_every_result_type() -> Re
                 let all = answer(&mut notebook, &asking(&premises))
                     .await
                     .expect("the premises alone");
-                let positive = "([?x ?y] math-modulo ?r)";
+                let positive = "({:of ?x :by ?y} math-modulo ?r)";
                 let negated = [format!("(unless {positive})")];
                 complement(
                     &mut notebook,

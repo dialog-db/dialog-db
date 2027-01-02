@@ -24,7 +24,7 @@ const STEP: &str = "(rule (deduce (?t :t/depth ?d)) (?t :t/up ?u) (?u :t/depth ?
 const ALSO: &str = "(rule (deduce (?t :t/depth ?d)) (?t :t/also ?u) (?u :t/depth ?p)
     ([?p 1] math-sum ?d))";
 const SAID: &str = "(rule (deduce (?t :t/said ?n)) (?t :t/note ?n))";
-const DEPTHS: &str = "(select (?t :t/depth ?d))";
+const DEPTHS: &str = "(?t :t/depth ?d)";
 
 /// `c` is under two things, `p` and `q`, each of a depth of its own.
 const TWO_PARENTS: [&str; 5] = [
@@ -82,9 +82,9 @@ async fn it_sets_aside_a_count_round_a_ring_and_answers_the_rest() -> Result<()>
     book.submit("(assert (t:0 :t/from 0 :t/note \"x\" :t/up t:1))\n(assert (t:1 :t/up t:0))")
         .await?;
     assert_eq!(book.submit(DEPTHS).await?.0, ["(t:0 :t/depth 0)"]);
-    let said = book.submit("(select (?t :t/said ?n))").await?.0;
+    let said = book.submit("(?t :t/said ?n)").await?.0;
     assert_eq!(said, [r#"(t:0 :t/said "x")"#]);
-    let errors = book.submit("(select (?r :rule/error ?why))").await?.0;
+    let errors = book.submit("(?r :rule/error ?why)").await?.0;
     assert!(
         matches!(&errors[..], [one] if one.contains("unsettled") && one.contains("app.t/depth")),
         "{errors:?}"

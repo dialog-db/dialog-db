@@ -120,7 +120,7 @@ async fn seen(branch: &Branch, session: &Operator) -> Result<Vec<Entity>> {
 
 /// What the read asks: `:test/p` (`xyz.test/p`), which the left-out rule is
 /// reached from.
-const READ: &str = "(concept :test/p :the xyz.test/p :as boolean)\n(select (?x :test/p ?p))";
+const READ: &str = "(concept :test/p :the xyz.test/p :as boolean)\n(?x :test/p ?p)";
 
 /// T1. A select whose read reaches the left-out rule answers the rows the
 /// rest of its read gave, and reports the rule left out.
@@ -275,8 +275,7 @@ async fn it_says_which_rule_left_a_row_out_for_a_value_too_deep() -> Result<()> 
     branch.refresh(&session).await?;
 
     let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
-    let text =
-        "(concept :test/listed :the xyz.test/listed :as any)\n(select (?x :test/listed* ?p))";
+    let text = "(concept :test/listed :the xyz.test/listed :as any)\n(?x :test/listed* ?p)";
     let checked = check(&analyzer, text);
     assert!(
         checked.refusals().next().is_none(),
@@ -316,7 +315,7 @@ async fn it_says_which_rule_left_a_row_out_for_a_value_too_deep() -> Result<()> 
 async fn it_applies_nothing_of_a_refused_document_whatever_was_left_out() -> Result<()> {
     let (session, branch, _) = seeded().await?;
     let text = format!(
-        "{READ}\n(concept :out/seen :the xyz.out/seen :as boolean)\n(assert (id:bob :out/seen true))\n(select (?x :nowhere/seen ?y))"
+        "{READ}\n(concept :out/seen :the xyz.out/seen :as boolean)\n(assert (id:bob :out/seen true))\n(?x :nowhere/seen ?y)"
     );
     let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
     let checked = check(&analyzer, &text);
@@ -388,8 +387,8 @@ const SHAPED: &str = "(concept :test/base :the xyz.test/base :as boolean)
 (rule (deduce (?x :out/bases {:bases (distinct ?b)})) (?x :test/base _) (?x :test/base ?b))
 (concept :out/ps :the xyz.out/ps :as {:ps any})
 (rule (deduce (?x :out/ps {:ps (distinct ?p)})) (?x :test/base _) (?x :test/p ?p))
-(select (?x :out/bases ?bases))
-(select (?x :out/ps ?ps))";
+(?x :out/bases ?bases)
+(?x :out/ps ?ps)";
 
 /// T6. A select its subscription answers, of a rule kept as a shape,
 /// reports what its reads left out as a plain select does: the rule in
@@ -466,7 +465,7 @@ async fn it_reports_what_a_subscription_left_out_on_a_filesystem_branch() -> Res
 async fn reports_what_a_live_select_left_out<E: Writer>(branch: Branch, session: E) -> Result<()> {
     let rule = seeded_rule(&branch, &session).await?;
     let entity = rule.this();
-    let document = format!("{SHAPED}\n(select (?x :test/p ?p))");
+    let document = format!("{SHAPED}\n(?x :test/p ?p)");
     let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
     let checked = check(&analyzer, &document);
     assert!(

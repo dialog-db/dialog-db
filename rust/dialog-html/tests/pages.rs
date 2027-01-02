@@ -96,7 +96,7 @@ impl Drawn {
         let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
         let notebook = checked(&analyzer, &branch, notebook, &operator).await?;
         dialog_notation::apply(&mut analyzer, &branch, &notebook, &operator).await?;
-        let select = "(select (?page :app/page {:html ?html}))";
+        let select = "(?page :app/page {:html ?html})";
         let select = checked(&analyzer, &branch, select, &operator).await?;
         let subscription: Subscription = select
             .steps()

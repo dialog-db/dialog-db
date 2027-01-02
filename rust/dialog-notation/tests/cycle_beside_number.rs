@@ -52,7 +52,7 @@ async fn assert_answers_once(number: &str) -> Result<()> {
         for rule in order.map(|at| RULES[at]).iter().chain(&READERS) {
             notebook.submit(rule).await?;
         }
-        let query = notebook.select("(select (?p :x/vi* ?v))")?;
+        let query = notebook.select("(?p :x/vi* ?v)")?;
         let _standing = Live::new(notebook.branch.clone()).standing(&query)?;
         let mut kept = notebook.branch.subscribe(query.select.clone());
         kept.poll(&notebook.operator).await?;
@@ -64,10 +64,10 @@ async fn assert_answers_once(number: &str) -> Result<()> {
             let at = format!("{number}, rules {order:?}, after {step}");
             assert_eq!(kept.results().len(), usize::from(stored), "live: {at}");
             for (select, row) in [
-                ("(select (?p :x/vi* ?v))", "(p:3 :x/vi* 2)"),
-                ("(select (?p :y/w* ?v))", "(p:3 :y/w* 2)"),
-                ("(select (?p :z/copy* ?v))", "(p:3 :z/copy* 2)"),
-                ("(select (?p :z/total ?v))", "(p:3 :z/total 1)"),
+                ("(?p :x/vi* ?v)", "(p:3 :x/vi* 2)"),
+                ("(?p :y/w* ?v)", "(p:3 :y/w* 2)"),
+                ("(?p :z/copy* ?v)", "(p:3 :z/copy* 2)"),
+                ("(?p :z/total ?v)", "(p:3 :z/total 1)"),
             ] {
                 let rows = notebook.submit(select).await?.0;
                 let expected = if stored {
@@ -77,7 +77,7 @@ async fn assert_answers_once(number: &str) -> Result<()> {
                 };
                 assert_eq!(rows, expected, "{select}: {at}");
             }
-            let none = notebook.submit("(select (?p :z/none ?v))").await?.0;
+            let none = notebook.submit("(?p :z/none ?v)").await?.0;
             assert_eq!(none, Vec::<String>::new(), "unless: {at}");
         }
     }

@@ -99,10 +99,10 @@ async fn it_refuses_a_plain_variable_in_every_form() -> Result<()> {
     // As one fact of several relations, with a type, and as one of a set
     // of cases.
     for text in [
-        "(select (?p :app/name _ :app/nick ?n))",
-        "(select {:p ?p} (?p :app/name _) (?p :app/nick (text ?n)))",
-        "(select {:p ?p} (?p :app/name _) (?p :app/mood ?n))",
-        "(select (?p :app/nick ?n))",
+        "(?p :app/name _ :app/nick ?n)",
+        "(query (deduce (my:row :my/row* {:p ?p})) (?p :app/name _) (?p :app/nick (text ?n)))",
+        "(query (deduce (my:row :my/row* {:p ?p})) (?p :app/name _) (?p :app/mood ?n))",
+        "(?p :app/nick ?n)",
     ] {
         let error = refusal(&mut notebook, text).await?;
         assert!(matches!(error, Error::ReadUnmarked(_)), "{text}: {error}");
@@ -135,7 +135,7 @@ async fn it_refuses_a_plain_variable_of_an_optional_member() -> Result<()> {
         );
     }
     for text in [
-        "(select (?p :app/card {:name _ :nick (text ?n)}))",
+        "(?p :app/card {:name _ :nick (text ?n)})",
         "(rule (_ :app/ask! {:who ?p :why ?n}) @name :demo/ask (assert (?p :app/shown ?n)))",
     ] {
         let error = refusal(&mut notebook, text).await?;
@@ -152,7 +152,9 @@ async fn it_refuses_a_plain_variable_of_an_optional_member() -> Result<()> {
     assert_eq!(as_facts(rows), [bob]);
     // The record says which entity it is of.
     let (rows, _) = notebook
-        .submit("(select {:p ?p} (?p :app/name _) (?p :app/card {:nick _}))")
+        .submit(
+            "(query (deduce (my:row :my/row* {:p ?p})) (?p :app/name _) (?p :app/card {:nick _}))",
+        )
         .await?;
     assert_eq!(rows, [r#"{:p person:bob}"#]);
     Ok(())
@@ -179,7 +181,7 @@ async fn it_refuses_an_entity_only_optional_premises_name() -> Result<()> {
             );
         }
     }
-    let error = refusal(&mut notebook, "(select (?p :app/nick (option ?n)))").await?;
+    let error = refusal(&mut notebook, "(?p :app/nick (option ?n))").await?;
     assert_eq!(
         error.to_string(),
         "(?p :app/nick (option ?n)) holds of every entity there is, with a value or with none, \
@@ -189,15 +191,15 @@ async fn it_refuses_an_entity_only_optional_premises_name() -> Result<()> {
     // `unless` says who is not meant, and so not who is.
     let error = refusal(
         &mut notebook,
-        r#"(select {:p ?p :n (option ?n)} (?p :app/nick (option ?n)) (unless (?p :app/name "Bob")))"#,
+        r#"(query (deduce (my:row :my/row* {:p ?p :n (option ?n)})) (?p :app/nick (option ?n)) (unless (?p :app/name "Bob")))"#,
     )
     .await?;
     assert!(matches!(error, Error::OnlyOptional(..)), "{error}");
     // One whose own subject is said says its value, in whatever order.
     for text in [
-        "(select {:p ?p} (?p :app/name _) (?p :app/pal (option ?q)) (?q :app/pal (option ?r)))",
-        "(select {:p ?p} (?p :app/name _) (?q :app/pal (option ?r)) (?p :app/pal (option ?q)))",
-        "(select {:p ?p} (?p :app/name _) (?p :app/pal (option ?q)) (?q :app/pal (option ?p)))",
+        "(query (deduce (my:row :my/row* {:p ?p})) (?p :app/name _) (?p :app/pal (option ?q)) (?q :app/pal (option ?r)))",
+        "(query (deduce (my:row :my/row* {:p ?p})) (?p :app/name _) (?q :app/pal (option ?r)) (?p :app/pal (option ?q)))",
+        "(query (deduce (my:row :my/row* {:p ?p})) (?p :app/name _) (?p :app/pal (option ?q)) (?q :app/pal (option ?p)))",
     ] {
         notebook.submit(text).await.context(text)?;
     }
@@ -218,13 +220,10 @@ async fn it_reports_a_subject_without_the_value_that_may_be_missing() -> Result<
     let mut notebook = notebook().await?;
     for (text, expected) in [
         (
-            "(select {:p ?p :n (option ?n)} (?p :app/nick (option ?n)) (?p :app/name _))",
+            "(query (deduce (my:row :my/row* {:p ?p :n (option ?n)})) (?p :app/nick (option ?n)) (?p :app/name _))",
             vec!["{:p person:ada}", r#"{:p person:bob :n "B"}"#],
         ),
-        (
-            "(select (person:ada :app/nick (option ?n)))",
-            vec!["(person:ada)"],
-        ),
+        ("(person:ada :app/nick (option ?n))", vec!["(person:ada)"]),
     ] {
         let (mut rows, _) = notebook.submit(text).await?;
         rows.sort();
@@ -245,18 +244,18 @@ async fn it_gives_a_row_with_the_value_or_with_none() -> Result<()> {
     assert_eq!(rows, [ada, bob]);
     let (rows, _) = notebook
         .submit(&format!(
-            "(select [?p ?name ?n] (?p :app/name ?name) {read} (text ?n))"
+            "(query (deduce (my:row :my/row* [?p ?name ?n])) (?p :app/name ?name) {read} (text ?n))"
         ))
         .await?;
     assert_eq!(rows, [r#"[person:bob "Bob" "B"]"#]);
     let (rows, _) = notebook
         .submit(&format!(
-            "(rule (deduce (?p :app/shown ?n)) {read} (text ?n))\n(select (?p :app/shown ?n))"
+            "(rule (deduce (?p :app/shown ?n)) {read} (text ?n))\n(?p :app/shown ?n)"
         ))
         .await?;
     assert_eq!(rows, [r#"(person:bob :app/shown "B")"#]);
     let (rows, _) = notebook
-        .submit("(select {:p ?p} (?p :app/name _) (?p :app/mood (option ?m)) (entity ?m))")
+        .submit("(query (deduce (my:row :my/row* {:p ?p})) (?p :app/name _) (?p :app/mood (option ?m)) (entity ?m))")
         .await?;
     assert_eq!(rows, [r#"{:p person:bob}"#]);
     Ok(())
@@ -276,14 +275,18 @@ async fn it_reads_a_constant_a_blank_and_an_unless_as_written() -> Result<()> {
         (r#"(unless (?p :app/nick "B"))"#, ada),
     ] {
         let (rows, _) = notebook
-            .submit(&format!("(select [?p] (?p :app/name _) {premise})"))
+            .submit(&format!(
+                "(query (deduce (my:row :my/row* [?p])) (?p :app/name _) {premise})"
+            ))
             .await?;
         assert_eq!(rows, [expected], "{premise}");
     }
     // A variable another premise binds is tested under `unless`, not bound:
     // nobody's nick is their name.
     let (rows, _) = notebook
-        .submit("(select [?p] (?p :app/name ?m) (unless (?p :app/nick ?m)))")
+        .submit(
+            "(query (deduce (my:row :my/row* [?p])) (?p :app/name ?m) (unless (?p :app/nick ?m)))",
+        )
         .await?;
     assert_eq!(rows, [ada, bob]);
     Ok(())
@@ -297,11 +300,11 @@ async fn it_reads_a_claim_that_is_not_optional_either_way() -> Result<()> {
     let ada = r#"{:p person:ada}"#;
     let bob = r#"{:p person:bob}"#;
     let (rows, _) = notebook
-        .submit("(select {:p ?p} (?p :app/name _) (?p :app/title (option ?t)))")
+        .submit("(query (deduce (my:row :my/row* {:p ?p})) (?p :app/name _) (?p :app/title (option ?t)))")
         .await?;
     assert_eq!(rows, [ada, bob]);
     let (rows, _) = notebook
-        .submit("(select {:p ?p} (?p :app/name _) (?p :app/title ?t))")
+        .submit("(query (deduce (my:row :my/row* {:p ?p})) (?p :app/name _) (?p :app/title ?t))")
         .await?;
     assert_eq!(rows, [bob]);
     Ok(())
@@ -316,7 +319,7 @@ async fn a_stored_rule_that_reads_plainly_still_answers() -> Result<()> {
     let (mut main, mut other) = Notebook::open_two().await?;
     let claims = CLAIMS.replace("(option text)", "text");
     let rule = "(rule (deduce (?p :app/shown ?n)) (?p :app/nick ?n))";
-    let shown = "(select (?p :app/shown ?n))";
+    let shown = "(?p :app/shown ?n)";
     let bob = [r#"(person:bob :app/shown "B")"#];
     other.submit(&claims).await?;
     other.submit(FACTS).await?;
@@ -335,7 +338,7 @@ async fn a_stored_rule_that_reads_plainly_still_answers() -> Result<()> {
     main.branch.refresh(&main.operator).await?;
     assert_eq!(main.submit(shown).await?.0, bob);
     let (rows, _) = main
-        .submit("(select {:p ?p} (?p :app/name _) (?p :app/nick (option ?n)))")
+        .submit("(query (deduce (my:row :my/row* {:p ?p})) (?p :app/name _) (?p :app/nick (option ?n)))")
         .await?;
     assert_eq!(rows.len(), 2, "{rows:?}");
 
@@ -358,7 +361,7 @@ async fn a_stored_rule_that_reads_a_member_plainly_still_answers() -> Result<()>
         )
     };
     let rule = "(rule (deduce (?p :app/shown ?n)) (?p :app/card {:nick ?n}))";
-    let shown = "(select (?p :app/shown ?n))";
+    let shown = "(?p :app/shown ?n)";
     let bob = [r#"(person:bob :app/shown "B")"#];
     other.submit(&claim("text")).await?;
     other
@@ -479,11 +482,11 @@ async fn it_refuses_an_optional_value_a_claim_says_is_always_there() -> Result<(
     notebook
         .submit("(:app/go! {:who person:ada}) (:app/go! {:who person:bob})")
         .await?;
-    let (rows, _) = notebook.submit("(select (?p :app/tag* ?t))").await?;
+    let (rows, _) = notebook.submit("(?p :app/tag* ?t)").await?;
     assert_eq!(rows, [r#"(person:bob :app/tag* "B")"#]);
-    let (rows, _) = notebook.submit("(select (?p :app/card ?c))").await?;
+    let (rows, _) = notebook.submit("(?p :app/card ?c)").await?;
     assert_eq!(rows.len(), 2, "{rows:?}");
-    let (rows, _) = notebook.submit("(select (?p :app/shown ?n))").await?;
+    let (rows, _) = notebook.submit("(?p :app/shown ?n)").await?;
     assert_eq!(rows, [r#"(person:bob :app/shown "B")"#]);
     Ok(())
 }
@@ -521,29 +524,37 @@ async fn it_refuses_a_constant_marked_as_one_that_may_be_missing() -> Result<()>
     let name = "(?p :app/name _)";
     for (text, constant) in [
         (
-            format!(r#"(select {name} (?p :app/nick (option "B")))"#),
+            format!(r#"(query (deduce (my:row :my/row* {name})) (?p :app/nick (option "B")))"#),
             r#""B""#,
         ),
-        (format!("(select {name} (?p :app/age (option 4)))"), "4"),
         (
-            format!("(select {name} (?p :app/age (option (integer 4))))"),
+            format!("(query (deduce (my:row :my/row* {name})) (?p :app/age (option 4)))"),
+            "4",
+        ),
+        (
+            format!("(query (deduce (my:row :my/row* {name})) (?p :app/age (option (integer 4))))"),
             "(integer 4)",
         ),
         (
-            format!("(select {name} (?p :app/mood (option :good)))"),
+            format!("(query (deduce (my:row :my/row* {name})) (?p :app/mood (option :good)))"),
             ":good",
         ),
         (
-            format!("(select {name} (?p :app/any (option [1 2])))"),
+            format!("(query (deduce (my:row :my/row* {name})) (?p :app/any (option [1 2])))"),
             "[1 2]",
         ),
-        (format!("(select {name} (?p :app/any [_ (option 2)]))"), "2"),
         (
-            format!("(select {name} (?p :app/any {{:a (option 2)}}))"),
+            format!("(query (deduce (my:row :my/row* {name})) (?p :app/any [_ (option 2)]))"),
             "2",
         ),
         (
-            format!(r#"(select {name} (unless (?p :app/nick (option "B"))))"#),
+            format!("(query (deduce (my:row :my/row* {name})) (?p :app/any {{:a (option 2)}}))"),
+            "2",
+        ),
+        (
+            format!(
+                r#"(query (deduce (my:row :my/row* {name})) (unless (?p :app/nick (option "B"))))"#
+            ),
             r#""B""#,
         ),
         (
@@ -604,7 +615,7 @@ async fn it_refuses_a_constant_marked_as_one_that_may_be_missing() -> Result<()>
         "`(option \"B\")`: `option` marks a variable that may be missing, and a constant can't \
          be: write `\"B\"`"
     );
-    let (rows, _) = notebook.submit("(select (?p :app/name ?n))").await?;
+    let (rows, _) = notebook.submit("(?p :app/name ?n)").await?;
     assert_eq!(rows.len(), 2, "{rows:?}");
     Ok(())
 }
@@ -657,12 +668,14 @@ async fn it_takes_a_mark_that_is_no_constants() -> Result<()> {
     let mut notebook = notebook().await?;
     notebook.submit(MARKING).await?;
     let (rows, _) = notebook
-        .submit("(select {:p ?p :n ?n} (?p :app/name ?n) (?p :app/nick (option _)))")
+        .submit("(query (deduce (my:row :my/row* {:p ?p :n ?n})) (?p :app/name ?n) (?p :app/nick (option _)))")
         .await?;
     assert_eq!(rows.len(), 2, "{rows:?}");
     // A type says of a member that it may be missing, by a type.
     for kind in ["{:a (option natural)}", "{:a (option #[:x :y])}"] {
-        let text = format!("(select [?p] (?p :app/name _) (?p :app/any ({kind} ?r)))");
+        let text = format!(
+            "(query (deduce (my:row :my/row* [?p])) (?p :app/name _) (?p :app/any ({kind} ?r)))"
+        );
         let (rows, _) = notebook.submit(&text).await.context(text)?;
         assert!(rows.is_empty(), "{rows:?}");
     }
@@ -690,9 +703,9 @@ async fn it_takes_a_constant_given_for_a_marked_variable() -> Result<()> {
                (app/record person:ada 2) (app/listed person:bob 2)"#,
         )
         .await?;
-    let (rows, _) = notebook.submit(r#"(select (?p :app/nick "A"))"#).await?;
+    let (rows, _) = notebook.submit(r#"(?p :app/nick "A")"#).await?;
     assert_eq!(rows, [r#"(person:ada :app/nick "A")"#]);
-    let (mut rows, _) = notebook.submit("(select (?p :app/any ?v))").await?;
+    let (mut rows, _) = notebook.submit("(?p :app/any ?v)").await?;
     rows.sort();
     assert_eq!(
         rows,
@@ -702,10 +715,10 @@ async fn it_takes_a_constant_given_for_a_marked_variable() -> Result<()> {
         ]
     );
     notebook.submit("(app/find 2)").await?;
-    let (rows, _) = notebook.submit("(select (?p :app/found true))").await?;
+    let (rows, _) = notebook.submit("(?p :app/found true)").await?;
     assert_eq!(rows, ["(person:bob :app/found true)"]);
     notebook.submit(r#"(app/nicked "B")"#).await?;
-    let (rows, _) = notebook.submit("(select (?p :app/seen true))").await?;
+    let (rows, _) = notebook.submit("(?p :app/seen true)").await?;
     assert_eq!(rows, ["(person:bob :app/seen true)"]);
     Ok(())
 }

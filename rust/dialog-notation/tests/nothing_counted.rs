@@ -50,10 +50,7 @@ async fn answers(head: &str, body: &str) -> Result<[String; 2]> {
     notebook.submit(&heads).await?;
     let mut found = [String::new(), String::new()];
     for (found, post) in found.iter_mut().zip(["p:1", "p:2"]) {
-        let read = notebook
-            .submit(&format!("(select ({post} :out/one ?v))"))
-            .await?
-            .0;
+        let read = notebook.submit(&format!("({post} :out/one ?v)")).await?.0;
         *found = match read.as_slice() {
             [] => "-".into(),
             [one] => one
@@ -313,9 +310,9 @@ fn it_accepts_what_a_refusal_of_several_values_proposes() -> Result<()> {
              (?n = (count ?t)))",
         ),
         (
-            "(select {:p ?p} (?p :post/title _) (?p :post/tag* ?t) (?n count ?t))",
+            "(query (deduce (my:row :my/row* {:p ?p})) (?p :post/title _) (?p :post/tag* ?t) (?n count ?t))",
             "`(?n = (count ?t))`",
-            "(select {:p ?p} (?p :post/title _) (?p :post/tag* ?t) (?n = (count ?t)))",
+            "(query (deduce (my:row :my/row* {:p ?p})) (?p :post/title _) (?p :post/tag* ?t) (?n = (count ?t)))",
         ),
         (
             "(rule (deduce (?p :out/one ?n)) (?p :post/title _) (?p :post/tag* ?t) \
@@ -403,7 +400,7 @@ fn it_knows_no_gather_in_what_a_premise_reads() -> Result<()> {
         let mut told = Vec::new();
         let mut forms = vec![
             format!("(rule (deduce (?p :out/one ?n)) {TITLE} {premise})"),
-            format!("(select {{:p ?p}} {TITLE} {premise})"),
+            format!("(query (deduce (my:row :my/row* {{:p ?p}})) {TITLE} {premise})"),
         ];
         // A rule that writes is told first of the entry nothing fires it by.
         if !premise.contains("entry") {
@@ -513,7 +510,7 @@ async fn it_tells_one_of_what_is_gathered_from_all_of_it() -> Result<()> {
     notebook.submit(CLAIMED).await?;
     notebook.submit(HELD).await?;
     notebook.submit(&deduced("* ?t", apart)).await?;
-    let (rows, _) = notebook.submit("(select (?p :out/one* ?t))").await?;
+    let (rows, _) = notebook.submit("(?p :out/one* ?t)").await?;
     assert_eq!(rows, [r#"(p:1 :out/one* "x")"#, r#"(p:1 :out/one* "y")"#]);
     Ok(())
 }

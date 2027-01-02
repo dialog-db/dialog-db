@@ -226,23 +226,23 @@ async fn it_means_the_same_in_every_place_a_relation_is_named() -> Result<()> {
         (
             "(concept :app/list :the demo.app.list :as {text text})",
             "(concept :app/list :the other.app/list :as text)",
-            "(select (person:ada :app/list {?text _}))",
+            "(person:ada :app/list {?text _})",
         ),
         (
             "(concept :app/nick :the demo.app/nick :as (option text))",
             "(concept :app/nick :the other.app/nick :as text)",
-            "(select {:p ?p} (?p :app/kind _) (?p :app/nick (option ?text)))",
+            "(query (deduce (my:row :my/row* {:p ?p})) (?p :app/kind _) (?p :app/nick (option ?text)))",
         ),
         (
             "(concept :app/place :the demo.app/place :as {:x integer :y (option text)})",
             "(concept :app/place :the other.app/place :as text)",
             "(assert (person:ada :app/place {:x 4}))",
         ),
-        (AUTHOR, OTHER, "(select (?p :app/greeting ?text))"),
+        (AUTHOR, OTHER, "(?p :app/greeting ?text)"),
         (
             AUTHOR,
             OTHER,
-            "(select {:p ?p :text ?text} (?p :app/greeting ?text) (unless (?p :app/greeting \"x\")))",
+            "(query (deduce (my:row :my/row* {:p ?p :text ?text})) (?p :app/greeting ?text) (unless (?p :app/greeting \"x\")))",
         ),
         (
             AUTHOR,

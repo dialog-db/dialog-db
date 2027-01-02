@@ -20,8 +20,8 @@ use session::Notebook;
 const CLAIM: &str = "(concept :grocery/tag :the demo.grocery/tag :as text)";
 
 /// Every value of `item:1`, and the one elected.
-const ALL: &str = "(select (item:1 :grocery/tag* ?tag))";
-const SHOWN: &str = "(select (item:1 :grocery/tag ?tag))";
+const ALL: &str = "(item:1 :grocery/tag* ?tag)";
+const SHOWN: &str = "(item:1 :grocery/tag ?tag)";
 
 /// A notebook where the claim stands and `item:1` is tagged `"dairy"` and
 /// then `"organic"`.
@@ -97,7 +97,7 @@ fn it_refuses_the_two_names_as_two_relations() -> Result<()> {
 async fn it_reads_a_positional_collection_through_the_star_alone() -> Result<()> {
     let claim = "(concept :list/item :the demo.list.item :as {position entity})";
     for form in [
-        "(select (list:1 :list/item {?at ?item}))",
+        "(list:1 :list/item {?at ?item})",
         "(assert (list:1 :list/item {\"V\" item:1}))",
     ] {
         let refused = refusal(&format!("{claim} {form}"))?;
@@ -112,9 +112,7 @@ async fn it_reads_a_positional_collection_through_the_star_alone() -> Result<()>
     notebook
         .submit("(assert (list:1 :list/item* {\"V\" item:1})) (assert (list:1 :list/item* {\"V\" item:2}))")
         .await?;
-    let (rows, _) = notebook
-        .submit("(select (list:1 :list/item* {?at ?item}))")
-        .await?;
+    let (rows, _) = notebook.submit("(list:1 :list/item* {?at ?item})").await?;
     assert_eq!(rows.len(), 2, "{rows:?}");
     Ok(())
 }
@@ -332,7 +330,7 @@ async fn it_leaves_the_values_before_the_last_to_a_pattern() -> Result<()> {
     }
     notebook.submit("(retract (_ :grocery/tag _))").await?;
     for (item, [one, two, _]) in written.iter().enumerate() {
-        let read = format!("(select (item:{item} :grocery/tag* ?tag))");
+        let read = format!("(item:{item} :grocery/tag* ?tag)");
         let mut left = [*one, *two];
         left.sort();
         assert_eq!(values(&mut notebook, &read).await?, left, "{item}");
@@ -414,7 +412,7 @@ async fn it_retracts_every_number_that_reads_as_the_one_named() -> Result<()> {
                 .await?;
         }
         notebook.submit(retracted).await?;
-        let (rows, _) = notebook.submit("(select (p:1 :p/stored* ?n))").await?;
+        let (rows, _) = notebook.submit("(p:1 :p/stored* ?n)").await?;
         assert_eq!(rows.len(), left, "{retracted}: {rows:?}");
     }
     Ok(())
@@ -464,8 +462,8 @@ async fn it_keeps_what_a_stored_rule_reads_and_writes() -> Result<()> {
          (induce {:when #{(_ :grocery/set! {:item ?i :tag ?t})} :assert #{(?i :grocery/tag ?t)}})
          (induce {:when #{(_ :grocery/add! {:item ?i :tag ?t})} :assert #{(?i :grocery/tag* ?t)}})";
     notebook.submit(rules).await?;
-    let found = "(select (item:1 :grocery/found* ?t))";
-    let first = "(select (item:1 :grocery/first ?t))";
+    let found = "(item:1 :grocery/found* ?t)";
+    let first = "(item:1 :grocery/first ?t)";
     assert_eq!(values(&mut notebook, found).await?, ["dairy", "organic"]);
     assert_eq!(values(&mut notebook, first).await?, ["organic"]);
 
@@ -493,8 +491,8 @@ async fn it_keeps_what_a_stored_rule_reads_and_writes() -> Result<()> {
 #[dialog_common::test]
 async fn it_keeps_a_standing_read_through_each_name() -> Result<()> {
     let mut notebook = tagged().await?;
-    let one = notebook.select("(select (?i :grocery/tag ?t))")?;
-    let many = notebook.select("(select (?i :grocery/tag* ?t))")?;
+    let one = notebook.select("(?i :grocery/tag ?t)")?;
+    let many = notebook.select("(?i :grocery/tag* ?t)")?;
     let mut one = notebook.branch.subscribe(one.select.clone());
     let mut many = notebook.branch.subscribe(many.select.clone());
     for (write, shown, held) in [

@@ -102,7 +102,7 @@ async fn it_keeps_what_has_no_value_in_every_form_and_order() -> Result<()> {
                 if body.starts_with("(?p :a/t") {
                     let rows = answered(&mut notebook, &asking(&body)).await?;
                     if named(&rows) != kept {
-                        wrong.push(format!("(select {body}): {rows:?}"));
+                        wrong.push(format!("{body}: {rows:?}"));
                     }
                 }
                 for (form, rule) in [
@@ -128,7 +128,7 @@ async fn it_keeps_what_has_no_value_in_every_form_and_order() -> Result<()> {
                         _ => format!("(concept :{form}/a{at} :the xyz.{form}/a{at} :as any)\n"),
                     };
                     answered(&mut notebook, &format!("{claim}{rule}")).await?;
-                    let read = format!("(select (?p :{form}/a{at} ?v))");
+                    let read = format!("(?p :{form}/a{at} ?v)");
                     let rows = answered(&mut notebook, &read).await?;
                     if named(&rows) != kept {
                         wrong.push(format!("{rule}: {rows:?}"));
@@ -171,7 +171,7 @@ async fn answers_a_peers_rule<E: Writer + PullEnv>(
         FACTS,
         &rule,
     ])?;
-    let reads = ["(select (?p :o/s ?v))", "(select (?p :o/c ?v))"];
+    let reads = ["(?p :o/s ?v)", "(?p :o/c ?v)"];
     for read in reads {
         assert_eq!(named(&answered(main, read).await?), [2, 3, 4], "{read}");
     }
@@ -179,7 +179,7 @@ async fn answers_a_peers_rule<E: Writer + PullEnv>(
     for read in reads {
         assert_eq!(named(&answered(main, read).await?), [2, 4], "{read}");
     }
-    let rows = answered(main, "(select (?y :b/n ?n))").await?;
+    let rows = answered(main, "(?y :b/n ?n)").await?;
     assert_eq!(rows, ["(y:1 :b/n 7)"]);
     Ok(())
 }

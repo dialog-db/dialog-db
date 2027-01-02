@@ -2714,7 +2714,7 @@ impl Shaped {
     }
 }
 
-/// A select of a shaped rule's value, `(select (b:1 :board/view ?v))`:
+/// A select of a shaped rule's value, `(b:1 :board/view ?v)`:
 /// the edits that keep what the rule alone concludes, a row at a time. The
 /// answers to a select of a view are the fold of its first frame; one of a list
 /// or a record is asked as any relation is ([`Self::edits`]).
@@ -2729,7 +2729,7 @@ pub struct Subscription {
     /// a pattern its fields are matched by.
     pub value: Syntax,
     /// The relation the select was written with, `board/card` of
-    /// `(select (?b :board/card ?v))`: a row is said as the fact an
+    /// `(?b :board/card ?v)`: a row is said as the fact an
     /// author could write back. `None` for a select of the older
     /// spelling.
     pub said: Option<String>,

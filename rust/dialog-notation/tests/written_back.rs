@@ -37,7 +37,7 @@ const NAMES: &str = "(concept :task/name :the app.task/name :as text)
     (concept :task/form :the app.task/form :as any)";
 
 /// Forms that come back as they are, part for part and name for name.
-const WRITTEN: [&str; 35] = [
+const WRITTEN: [&str; 27] = [
     "(rule (deduce (?task :task/title ?name)) (?task :task/name ?name) (deduce (?task :task/tag* ?words)) (?task :task/note ?words))",
     "(rule (?task :task/name ?name) (deduce (?task :task/title ?name :task/done true)))",
     "(rule (?t :task/half ?h) (?h = 1.5) (assert (?t :task/done true)))",
@@ -66,15 +66,7 @@ const WRITTEN: [&str; 35] = [
     "(rule (deduce (?task :task/tag* ?tag)) (?task :task/name ?tag :in :session))",
     "(rule (?task :task/points 3) (deduce (?task :task/title \"three\")))",
     "(rule (deduce (?one :task/title ?name)) (?one :task/name ?name) (?one :task/blocks ?two) (?two :task/name ?name))",
-    "(rule (?task :task/points ?count) ([?count 1] math-sum ?next) (deduce (?task :task/points* ?next)))",
-    "(rule (deduce (?task :task/tag* ?tag)) (?task :task/name ?tag :in _))",
-    "(rule (deduce (?task :task/tag* ?tag)) (?task :task/note ?tag :in ?layer))",
-    "(rule (deduce (?task :task/tag* ?tag)) (?task :task/name ?tag :in _) (?task :task/note _ :in ?there))",
-    "(rule (deduce (?task :task/tag* ?tag)) (?task :task/tag* ?tag :in _) (?task :task/name _))",
-    "(rule (?end :task/end! {:item ?t}) (?t :task/name ?name :in _) (assert (?t :task/tag* ?name)))",
-    "(rule (deduce (?task :task/title \"bare\")) (?task :task/points _) (unless (?task :task/name _ :in _)))",
-    "(rule (deduce (?task :task/tag* ?tag :in ?layer)) (?task :task/name ?tag :in ?layer))",
-    "(rule (deduce (?task :task/tag* ?tag)) (_ claim-one {:is (text ?tag) :of ?task :the :app.task/name}))",
+    "(rule (?task :task/points ?count) ({:of ?count :with 1} math-sum ?next) (deduce (?task :task/points* ?next)))",
 ];
 
 struct Space<'a, E> {
@@ -116,9 +108,7 @@ impl<E: Writer> Space<'_, E> {
 
     /// What the space shows `rule` as.
     async fn shown(&self, rule: &Entity) -> Result<String> {
-        let (_, rows) = self
-            .submit(&format!("(select ({rule} :syntax ?form))"))
-            .await?;
+        let (_, rows) = self.submit(&format!("({rule} :syntax ?form)")).await?;
         match &rows[..] {
             [row] => {
                 let row = row.strip_prefix(&format!("({rule} :syntax "));
@@ -253,7 +243,7 @@ async fn keeps_what_is_quoted<E: Writer>(space: Space<'_, E>) -> Result<()> {
     space
         .submit("(assert (task:1 :task/name \"Ada\" :task/tag* \"a\"))")
         .await?;
-    let (_, rows) = space.submit("(select (task:1 :task/form* ?form))").await?;
+    let (_, rows) = space.submit("(task:1 :task/form* ?form)").await?;
     let forms: BTreeSet<String> = rows.into_iter().collect();
     let said = [
         "'(call ?who)",
@@ -309,7 +299,7 @@ async fn finds_as_written<E: Writer>(space: Space<'_, E>) -> Result<()> {
     space.submit(NAMES).await?;
     let written = "(rule (?task :task/name ?name) (deduce (?task :task/title ?name)))";
     let rule = space.store(written).await?;
-    let asked = "(select (?def :syntax `(rule (deduce (_ :task/title _)) ... _)))";
+    let asked = "(?def :syntax `(rule (deduce (_ :task/title _)) ... _))";
     let (_, rows) = space.submit(asked).await?;
     assert_eq!(rows, [format!("({rule} :syntax '{written})")]);
     Ok(())
@@ -444,7 +434,7 @@ async fn passes_over_a_bad_map<E: Writer>(space: Space<'_, E>) -> Result<()> {
 
     let facts = "(assert (task:one :task/name \"Milk\"))";
     space.submit(facts).await?;
-    let (_, rows) = space.submit("(select (?t :task/title ?n))").await?;
+    let (_, rows) = space.submit("(?t :task/title ?n)").await?;
     assert_eq!(rows, ["(task:one :task/title \"Milk\")"]);
     Ok(())
 }
@@ -474,7 +464,7 @@ async fn it_shows_the_rules_whose_maps_cannot_be_fetched() -> Result<()> {
     };
     let every: Vec<String> = (0..300).map(rule).collect();
     author.submit(&every.concat()).await?;
-    let ask = "(select (?def :syntax `(rule (deduce (_ :task/title _)) ... _)))";
+    let ask = "(?def :syntax `(rule (deduce (_ :task/title _)) ... _))";
     let forms = |rows: &[String]| -> BTreeSet<String> {
         let form = |row: &String| Some(row.split_once('\'')?.1.strip_suffix(')')?.to_string());
         rows.iter().filter_map(form).collect()

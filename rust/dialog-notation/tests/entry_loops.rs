@@ -91,7 +91,7 @@ impl Program {
         for who in ["p:1", "p:2", "p:3"] {
             for (layer, within) in [("", ""), (" :in :session", " in the session")] {
                 for key in KEYS {
-                    let select = format!("(select ({who} @{key} ?t{layer}))");
+                    let select = format!("({who} @{key} ?t{layer})");
                     let select = self.spelled(spelling, &select);
                     for row in notebook.submit(&select).await?.0 {
                         let value = texts(&row).pop().unwrap_or_default();
@@ -99,7 +99,7 @@ impl Program {
                     }
                 }
                 if matches!(spelling, Spelling::Entries) {
-                    let select = format!("(select ({who} @? ?t{layer}))");
+                    let select = format!("({who} @? ?t{layer})");
                     let select = self.spelled(spelling, &select);
                     for row in notebook.submit(&select).await?.0 {
                         whole.insert(format!("{who} {}{within}", texts(&row).join(" ")));
@@ -122,10 +122,9 @@ impl Program {
         let mut relations = Notebook::open().await?;
         entries.submit(&Self::claims(Spelling::Entries)).await?;
         relations.submit(&Self::claims(Spelling::Relations)).await?;
-        let mut queries =
-            vec![entries.select(&self.spelled(Spelling::Entries, "(select (?p @? ?t))"))?];
+        let mut queries = vec![entries.select(&self.spelled(Spelling::Entries, "(?p @? ?t)"))?];
         for key in KEYS {
-            let select = format!("(select (?p @{key} ?t))");
+            let select = format!("(?p @{key} ?t)");
             queries.push(entries.select(&self.spelled(Spelling::Entries, &select))?);
         }
         let mut kept = Vec::new();
@@ -392,7 +391,7 @@ async fn it_sets_aside_a_decision_between_two_entries_on_a_loop() -> Result<()> 
             notebook.lands(&program.spelled(spelling, form)).await?;
         }
         let aside = "(concept :rule/quarantined :the dialog.rule/quarantined :as entity)
-                     (select (?r :rule/quarantined* ?c))";
+                     (?r :rule/quarantined* ?c)";
         assert_eq!(notebook.submit(aside).await?.0.len(), 1, "{spelling:?}");
         left.push(program.answers(spelling, &mut notebook).await?);
     }
@@ -436,7 +435,7 @@ async fn it_sets_a_rule_aside_for_a_loop_of_the_entries_alone() -> Result<()> {
                     notebook.lands(&program.spelled(spelling, form)).await?;
                 }
                 let aside = "(concept :rule/quarantined :the dialog.rule/quarantined :as entity)
-                     (select (?r :rule/quarantined* _))";
+                     (?r :rule/quarantined* _)";
                 let aside = notebook.submit(aside).await?.0;
                 let gone: Vec<String> = (gone.into_iter())
                     .flat_map(|rule| {
@@ -465,7 +464,7 @@ async fn it_sets_a_rule_aside_for_a_loop_of_the_entries_alone() -> Result<()> {
                 expected.extend(left.iter().map(|row| row.to_string()));
                 assert_eq!(answers[0], expected, "{order:?}, {spelling:?}");
                 assert_eq!(answers[1], expected, "{order:?}, {spelling:?}, whole");
-                let tagged = notebook.submit("(select (?p :r/tag* ?t))").await?.0;
+                let tagged = notebook.submit("(?p :r/tag* ?t)").await?.0;
                 assert_eq!(tagged.len(), 1, "{order:?}, {spelling:?}: {tagged:?}");
             }
         }

@@ -135,8 +135,8 @@ async fn it_reads_each_row_of_a_float_scan_with_its_own_pin() -> Result<()> {
         }
         let mut notebook = notebook(&facts).await?;
         for read in [
-            "(select [?p ?v] (?p :a/any ?v) (?q :r/f2 ?v))",
-            "(select [?p ?v] (?p :a/any ?v) (?p :one/f2 ?v))",
+            "(query (deduce (my:row :my/row* [?p ?v])) (?p :a/any ?v) (?q :r/f2 ?v))",
+            "(query (deduce (my:row :my/row* [?p ?v])) (?p :a/any ?v) (?p :one/f2 ?v))",
         ] {
             match answer(&mut notebook, read).await {
                 Ok(found) if found == set(&expected) => {}
@@ -166,17 +166,23 @@ async fn it_compares_non_numbers_as_before() -> Result<()> {
     let mut wrong = Vec::new();
     for (read, expected) in [
         (
-            r#"(select [?p ?v] (?p :a/any ?v) (?v = "1"))"#,
+            r#"(query (deduce (my:row :my/row* [?p ?v])) (?p :a/any ?v) (?v = "1"))"#,
             set(&["x:1"]),
         ),
         (
-            "(select [?p ?v] (?p :a/any ?v) (?v = 1))",
+            "(query (deduce (my:row :my/row* [?p ?v])) (?p :a/any ?v) (?v = 1))",
             set(&["x:2", "x:5"]),
         ),
-        ("(select [?p ?v] (?p :a/any ?v) (?v = true))", set(&["x:3"])),
-        ("(select [?p ?v] (?p :a/any ?v) (?v = x:1))", set(&["x:4"])),
         (
-            r#"(select [?p ?v] (?p :a/any ?v) (unless (?v = "1")))"#,
+            "(query (deduce (my:row :my/row* [?p ?v])) (?p :a/any ?v) (?v = true))",
+            set(&["x:3"]),
+        ),
+        (
+            "(query (deduce (my:row :my/row* [?p ?v])) (?p :a/any ?v) (?v = x:1))",
+            set(&["x:4"]),
+        ),
+        (
+            r#"(query (deduce (my:row :my/row* [?p ?v])) (?p :a/any ?v) (unless (?v = "1")))"#,
             set(&["x:2", "x:3", "x:4", "x:5"]),
         ),
     ] {
@@ -381,43 +387,43 @@ async fn it_answers_every_float_join_spelling_in_every_premise_order() -> Result
     let mut nb = notebook(&facts).await?;
     for (read, expected) in [
         (
-            "(select [?p ?v] (?p :a/any ?v) (?q :r/f2 ?v))",
+            "(query (deduce (my:row :my/row* [?p ?v])) (?p :a/any ?v) (?q :r/f2 ?v))",
             ["x:2", "x:4"],
         ),
         (
-            "(select [?q ?v] (?q :r/f2 ?v) (?p :a/any ?v))",
+            "(query (deduce (my:row :my/row* [?q ?v])) (?q :r/f2 ?v) (?p :a/any ?v))",
             ["y:1", "y:2"],
         ),
         (
-            "(select [?p ?v] (?p :a/any ?v) (?p :one/f2 ?v))",
+            "(query (deduce (my:row :my/row* [?p ?v])) (?p :a/any ?v) (?p :one/f2 ?v))",
             ["x:2", "x:4"],
         ),
         (
-            "(select [?p ?v] (?p :one/f2 ?v) (?p :a/any ?v))",
+            "(query (deduce (my:row :my/row* [?p ?v])) (?p :one/f2 ?v) (?p :a/any ?v))",
             ["x:2", "x:4"],
         ),
         (
-            "(select [?p ?v] (?p :a/any ?v) (?q :r/f2 ?w) (?v = ?w))",
+            "(query (deduce (my:row :my/row* [?p ?v])) (?p :a/any ?v) (?q :r/f2 ?w) (?v = ?w))",
             ["x:2", "x:4"],
         ),
         (
-            "(select [?p ?v] (?p :a/any ?v) (?v = ?w) (?q :r/f2 ?w))",
+            "(query (deduce (my:row :my/row* [?p ?v])) (?p :a/any ?v) (?v = ?w) (?q :r/f2 ?w))",
             ["x:2", "x:4"],
         ),
         (
-            "(select [?p ?v] (?p :a/any ?v) (?q :r/f2 ?w) (?w = ?v))",
+            "(query (deduce (my:row :my/row* [?p ?v])) (?p :a/any ?v) (?q :r/f2 ?w) (?w = ?v))",
             ["x:2", "x:4"],
         ),
         (
-            "(select [?q ?w] (?q :r/f2 ?w) (?p :a/any ?v) (?v = ?w))",
+            "(query (deduce (my:row :my/row* [?q ?w])) (?q :r/f2 ?w) (?p :a/any ?v) (?v = ?w))",
             ["y:1", "y:2"],
         ),
         (
-            "(select [?q ?w] (?q :r/f2 ?w) (?v = ?w) (?p :a/any ?v))",
+            "(query (deduce (my:row :my/row* [?q ?w])) (?q :r/f2 ?w) (?v = ?w) (?p :a/any ?v))",
             ["y:1", "y:2"],
         ),
         (
-            "(select [?q ?w] (?q :r/f2 ?w) (?p :a/any ?v) (?w = ?v))",
+            "(query (deduce (my:row :my/row* [?q ?w])) (?q :r/f2 ?w) (?p :a/any ?v) (?w = ?v))",
             ["y:1", "y:2"],
         ),
     ] {
@@ -457,8 +463,8 @@ async fn it_answers_every_float_join_spelling_in_every_premise_order() -> Result
             continue;
         }
         for (kind, read) in [
-            ("deduce", format!("(select (?p :hit{index}/v ?v))")),
-            ("concept", format!("(select (?p :c/hit{index} {{:v ?v}}))")),
+            ("deduce", format!("(?p :hit{index}/v ?v)")),
+            ("concept", format!("(?p :c/hit{index} {{:v ?v}})")),
         ] {
             match answer(&mut nb, &read).await {
                 Ok(found) if found == set(&["x:2", "x:4"]) => {}

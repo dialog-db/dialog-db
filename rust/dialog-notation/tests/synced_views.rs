@@ -4,6 +4,9 @@
 //! takes its markup. Every other view a branch holds is answered whole, and a
 //! warning says why it is not drawn.
 
+#[path = "support/row.rs"]
+mod row;
+
 use std::future::poll_fn;
 use std::pin::pin;
 use std::sync::Arc;
@@ -88,7 +91,7 @@ const FACTS: &str = r#"
 (assert (i:2 :item/list l:1 :item/title "Eggs"))
 "#;
 
-const SHOWN: &str = "(select (l:1 :list/view {:html ?html}))";
+const SHOWN: &str = "(l:1 :list/view {:html ?html})";
 
 /// A program over a branch, which knows what its own documents say.
 struct Program<'a, E> {
@@ -161,7 +164,7 @@ impl<'a, E: Writer> Program<'a, E> {
         let said = said.collect();
         let mut rows = Vec::new();
         for form in answer(self.branch, &checked, self.env).await.forms {
-            rows.extend(form.answered?.iter().map(ToString::to_string));
+            rows.extend(form.answered?.iter().map(row::value));
         }
         rows.sort();
         Ok((rows, drawn, said))
@@ -312,7 +315,7 @@ async fn it_draws_what_a_view_gathers_over_several_reads_in_every_program() -> R
         (concept :team/view :the app.team/view :as {:html any})
     "#;
     const LED: &str = "(?p :person/team ?team) (?p :person/age ?a)";
-    const ASKED: &str = "(select (?team :team/view {:html ?html}))";
+    const ASKED: &str = "(?team :team/view {:html ?html})";
     let team = |name: &str, shown: &str| format!("(team:{name} :team/view {{:html [:p {shown}]}})");
     let cases = [
         ("?m", "(?m = (max ?a))", ("20", "40"), "50"),
@@ -487,7 +490,7 @@ async fn it_draws_every_kind_of_view_another_program_stored() -> Result<()> {
         author.write(view).await?;
         let mut reader = Program::open(&branch, &operator).await?;
         reader.write(claims).await?;
-        let select = "(select (?p :page/view {:html ?html}))";
+        let select = "(?p :page/view {:html ?html})";
         let (own, drawn, said) = author.ask(select).await?;
         assert!(
             drawn && said.is_empty() && !own.is_empty(),
@@ -583,7 +586,7 @@ async fn it_draws_two_rows_that_lack_the_same_once_in_every_program() -> Result<
             .await?;
         let reader = Program::open(&branch, &env).await?;
         for program in [&author, &reader] {
-            let (rows, drawn, said) = program.ask("(select (l:9 :list/view ?v))").await?;
+            let (rows, drawn, said) = program.ask("(l:9 :list/view ?v)").await?;
             assert!(drawn, "{said:?}");
             let [shown] = rows.as_slice() else {
                 bail!("{rows:?}");
@@ -862,7 +865,7 @@ async fn it_answers_a_live_query_by_a_rule_that_syncs_later() -> Result<()> {
         .map(|(name, _)| format!("(concept :list/{name} :the app.list/{name} :as any)\n"))
         .chain(["(concept :item/tag :the app.item/tag :as text)".to_string()])
         .collect();
-    let select = |name: &str| format!("(select (?l :list/{name} ?v))");
+    let select = |name: &str| format!("(?l :list/{name} ?v)");
     let origin = Origin::new().await?;
     let mut author = Program::open(&origin.branch, &origin.writer).await?;
     author.write(&claims).await?;
@@ -978,7 +981,7 @@ async fn it_answers_a_row_that_is_a_form_alike_in_every_program() -> Result<()> 
             .await?;
         let mut reader = Program::open(&branch, &env).await?;
         reader.write(claim).await?;
-        let asked = "(select (l:1 :list/shape ?shape))";
+        let asked = "(l:1 :list/shape ?shape)";
         let own = author.whole(asked).await?;
         assert_eq!(own.len(), 1, "{value}: {own:?}");
         assert_eq!(own, reader.whole(asked).await?, "{value}");
@@ -1039,13 +1042,13 @@ async fn it_holds_a_shape_to_the_type_it_is_read_by_in_every_program() -> Result
                     Some(format!(
                         "(rule (deduce (?l :list/again {{:got ?v}})) {read})"
                     )),
-                    "(select (?l :list/again ?v))".to_string(),
+                    "(?l :list/again ?v)".to_string(),
                 ),
                 (
                     Some(format!(
                         "(view/html (?l :list/view [:p ?n]) (?l :list/name ?n) {read})"
                     )),
-                    "(select (?l :list/view ?v))".to_string(),
+                    "(?l :list/view ?v)".to_string(),
                 ),
             ] {
                 // A rule of one value takes none of a read of many.
@@ -1227,7 +1230,7 @@ async fn it_sets_aside_a_peers_drawing_the_page_does_not_draw() -> Result<()> {
             matches!(said.as_slice(), [why] if why.contains(part)),
             "{drawing}: {said:?}"
         );
-        let (rows, drawn, said) = reader.ask("(select (?i :item/view ?v))").await?;
+        let (rows, drawn, said) = reader.ask("(?i :item/view ?v)").await?;
         assert!(drawn && said.is_empty(), "{said:?}");
         assert_eq!(rows.len(), 2, "{rows:?}");
     }
@@ -1263,7 +1266,7 @@ async fn it_holds_a_peers_row_to_the_drawing_that_shows_it() -> Result<()> {
         matches!(said.as_slice(), [why] if why.contains("not clipped or masked itself")),
         "{said:?}"
     );
-    let (rows, drawn, said) = reader.ask("(select (?i :item/view ?v))").await?;
+    let (rows, drawn, said) = reader.ask("(?i :item/view ?v)").await?;
     assert!(drawn && said.is_empty(), "{said:?}");
     assert_eq!(rows.len(), 2, "{rows:?}");
     Ok(())
@@ -1400,7 +1403,7 @@ async fn it_says_that_a_read_may_answer_another_view() -> Result<()> {
     let branch = test_repo(&env, &peer).await;
     let branch = branch.branch("main").open().perform(&env).await?;
     const TITLE: &str = "(concept :list/title :the app.list/title :as text)";
-    const EVERY: &str = "(select (?l :list/view {:html ?html}))";
+    const EVERY: &str = "(?l :list/view {:html ?html})";
     let mut one = Program::open(&branch, &env).await?;
     one.write(TITLE).await?;
     let first = one
@@ -1442,7 +1445,7 @@ async fn it_says_that_a_read_may_answer_another_view() -> Result<()> {
     plain
         .write("(concept :list/view :the app.list/view :as any)")
         .await?;
-    let (read, drawn, _) = plain.ask("(select (?l :list/view ?view))").await?;
+    let (read, drawn, _) = plain.ask("(?l :list/view ?view)").await?;
     assert!(!drawn);
     assert_eq!(
         read,
@@ -1469,7 +1472,7 @@ async fn it_says_that_a_read_may_answer_another_view() -> Result<()> {
     reader.write(&format!("(uninstall {first})")).await?;
     let (page, drawn, said) = reader.ask(EVERY).await?;
     assert!(drawn && said.is_empty(), "{said:?}");
-    let (read, _, _) = plain.ask("(select (?l :list/view ?view))").await?;
+    let (read, _, _) = plain.ask("(?l :list/view ?view)").await?;
     let both = [
         r#"(l:1 :list/view {:html [:h2 "One"]})"#,
         r#"(l:2 :list/view {:html [:h2 "Due"]})"#,
@@ -1508,7 +1511,7 @@ async fn it_reads_the_later_of_two_views_of_the_same_facts() -> Result<()> {
         plain
             .write("(concept :list/view :the app.list/view :as any)")
             .await?;
-        let (read, drawn, _) = plain.ask("(select (?l :list/view ?view))").await?;
+        let (read, drawn, _) = plain.ask("(?l :list/view ?view)").await?;
         assert!(!drawn);
         let expected: Vec<String> = ["A", "B", "C", "D"]
             .iter()
@@ -1517,13 +1520,13 @@ async fn it_reads_the_later_of_two_views_of_the_same_facts() -> Result<()> {
             .collect();
         assert_eq!(read, expected, "first {first}, later {later}");
         let reader = Program::open(&branch, &env).await?;
-        let (page, drawn, _) = reader.ask("(select (?l :list/view {:html ?html}))").await?;
+        let (page, drawn, _) = reader.ask("(?l :list/view {:html ?html})").await?;
         assert!(drawn);
         assert_eq!(page, read, "first {first}, later {later}");
 
         // An edit leaves them equal still, and the later view's answer.
         one.write(r#"(assert (l:2 :list/name "Bee"))"#).await?;
-        let (read, _, _) = plain.ask("(select (l:2 :list/view ?view))").await?;
+        let (read, _, _) = plain.ask("(l:2 :list/view ?view)").await?;
         assert_eq!(
             read,
             [format!(r#"(l:2 :list/view {{:html [:{later} "Bee"]}})"#)]
@@ -1578,7 +1581,7 @@ async fn it_names_a_replaced_view_that_closes_a_circle() -> Result<()> {
     const AROUND: &str = "(view/html (?l :list/view [:div ?h]) (?l :list/head {:html ?h}))";
     const PLAIN: &str = "(view/html (?l :list/view [:p ?n]) (?l :list/name ?n))";
     const TURNED: &str = "(view/html (?l :list/head [:div ?h]) (?l :list/view {:html ?h}))";
-    const ASKED: &str = "(select (l:1 :list/head {:html ?html}))";
+    const ASKED: &str = "(l:1 :list/head {:html ?html})";
     let drawn = [r#"(l:1 :list/head {:html [:div [:p "Groceries"]]})"#];
 
     async fn session<'a, E: Writer>(branch: &'a Branch, env: &'a E) -> Result<Program<'a, E>> {
@@ -1694,7 +1697,7 @@ async fn read_as_data<E: Writer>(branch: &Branch, env: &E) -> Result<Vec<String>
     plain
         .write("(concept :list/view :the app.list/view :as any)")
         .await?;
-    let (read, drawn, _) = plain.ask("(select (l:1 :list/view ?view))").await?;
+    let (read, drawn, _) = plain.ask("(l:1 :list/view ?view)").await?;
     assert!(!drawn);
     Ok(read)
 }
@@ -1715,7 +1718,7 @@ async fn it_reads_one_of_two_rules_stored_together_for_every_subject() -> Result
         (assert (l:1 :list/name "a" :list/title "z")) (assert (l:2 :list/name "y" :list/title "b"))
         (assert (l:3 :list/name "c" :list/title "x")) (assert (l:4 :list/name "w" :list/title "d"))
         (assert (l:5 :list/name "e" :list/title "v")) (assert (l:6 :list/name "u" :list/title "f"))"#;
-    const LABELS: &str = "(select (?l :list/label ?label))";
+    const LABELS: &str = "(?l :list/label ?label)";
     let names = ["a", "y", "c", "w", "e", "u"];
     let mut answers = Vec::new();
     for both in [
@@ -1788,7 +1791,7 @@ async fn it_reads_the_later_rule_where_one_of_two_counts() -> Result<()> {
         two.write(later).await?;
         two.write(TOGETHER).await?;
         for program in [&one, &two] {
-            let (read, _, said) = program.ask("(select (l:9 :list/n ?n))").await?;
+            let (read, _, said) = program.ask("(l:9 :list/n ?n)").await?;
             assert_eq!(read, [format!("(l:9 :list/n {expected})")], "{said:?}");
         }
     }
@@ -1802,7 +1805,7 @@ async fn it_reads_the_later_rule_where_one_of_two_counts() -> Result<()> {
 #[dialog_common::test]
 async fn it_reads_by_a_changed_rule_that_counts_once_opened_again() -> Result<()> {
     const WORDS: &str = "(concept :list/totals :the app.list/totals :as any)";
-    const ASKED: &str = "(select (l:1 :list/totals ?totals))";
+    const ASKED: &str = "(l:1 :list/totals ?totals)";
     let changed = [
         (
             "(rule (deduce (?l :list/totals {:name ?n :many (count ?i)}))
@@ -2166,8 +2169,8 @@ async fn it_draws_no_view_whose_rule_is_set_aside() -> Result<()> {
         of: rule.clone(),
         is,
     };
-    let page = "(select (i:1 :a/part {:html ?html}))";
-    let whole = "(select {:v ?v} (i:1 :a/part ?v) (i:1 :item/title _))";
+    let page = "(i:1 :a/part {:html ?html})";
+    let whole = "(query (deduce (my:row :my/row* {:v ?v})) (i:1 :a/part ?v) (i:1 :item/title _))";
     let before = naming(&branch, &env).await?.ask(page).await?;
     assert!(before.1 && before.0.len() == 1, "{before:?}");
     let mut open = Page::open(&naming(&branch, &env).await?, page).await?;
@@ -2226,12 +2229,12 @@ async fn it_draws_the_views_a_later_one_closes_a_circle_with() -> Result<()> {
         author.write(FACTS).await?;
         author.write(&views(item, list)).await?;
         let selects = [
-            format!("(select (l:1 {list} {{:html ?html}}))"),
-            format!("(select (i:1 {item} {{:html ?html}}))"),
+            format!("(l:1 {list} {{:html ?html}})"),
+            format!("(i:1 {item} {{:html ?html}})"),
         ];
         let whole = [
-            format!("(select [?v] (l:1 {list} ?v) (l:1 :list/name _))"),
-            format!("(select [?v] (i:1 {item} ?v) (i:1 :item/title _))"),
+            format!("(query (deduce (my:row :my/row* [?v])) (l:1 {list} ?v) (l:1 :list/name _))"),
+            format!("(query (deduce (my:row :my/row* [?v])) (i:1 {item} ?v) (i:1 :item/title _))"),
         ];
         let reader = naming(&branch, &env).await?;
         let mut before = Vec::new();
@@ -2314,10 +2317,10 @@ async fn it_draws_what_a_read_answers_where_a_plain_rule_closes_a_circle() -> Re
             }
             let reader = naming(&branch, &env).await?;
             let read = reader
-                .ask("(select {:v ?v} (l:1 :z/whole ?v) (l:1 :list/name _))")
+                .ask("(query (deduce (my:row :my/row* {:v ?v})) (l:1 :z/whole ?v) (l:1 :list/name _))")
                 .await?
                 .0;
-            let (rows, drawn, said) = reader.ask("(select (l:1 :z/whole {:html ?html}))").await?;
+            let (rows, drawn, said) = reader.ask("(l:1 :z/whole {:html ?html})").await?;
             let full = |rows: &[String]| matches!(rows, [row] if row.contains("Milk") && row.contains("Eggs"));
             assert_eq!(
                 (full(&read), full(&rows)),
@@ -2548,8 +2551,8 @@ async fn it_draws_a_list_whatever_a_peer_stores_of_its_item() -> Result<()> {
             author.write(list_view).await?;
             let reader = naming(&branch, &env).await?;
             for page in [
-                format!("(select (l:1 {list} {{:html ?html}}))"),
-                format!("(select (i:1 {item} {{:html ?html}}))"),
+                format!("(l:1 {list} {{:html ?html}})"),
+                format!("(i:1 {item} {{:html ?html}})"),
             ] {
                 let (rows, drawn, said) = reader.ask(&page).await?;
                 assert_eq!((rows.len(), drawn), (1, true), "{page}, {what}: {said:?}");
@@ -2576,8 +2579,9 @@ async fn it_draws_a_list_stored_again_after_a_view_that_closes_a_circle() -> Res
         author.write(FACTS).await?;
         let both = views(item, list);
         author.write(&both).await?;
-        let whole = format!("(select [?v] (l:1 {list} ?v) (l:1 :list/name _))");
-        let page = format!("(select (l:1 {list} {{:html ?html}}))");
+        let whole =
+            format!("(query (deduce (my:row :my/row* [?v])) (l:1 {list} ?v) (l:1 :list/name _))");
+        let page = format!("(l:1 {list} {{:html ?html}})");
         let reader = naming(&branch, &env).await?;
         let read = reader.ask(&whole).await?.0;
         let before = reader.ask(&page).await?;
@@ -2623,7 +2627,7 @@ async fn it_names_a_few_of_many_views_that_are_not_drawn() -> Result<()> {
     }
     arrive(&branch, &env, changes).await?;
     let reader = naming(&branch, &env).await?;
-    let (rows, drawn, said) = reader.ask("(select (i:1 :a/part {:html ?html}))").await?;
+    let (rows, drawn, said) = reader.ask("(i:1 :a/part {:html ?html})").await?;
     assert_eq!((rows.len(), drawn), (1, true), "{said:?}");
     let [said] = said.as_slice() else {
         panic!("one warning: {said:?}");
@@ -2705,7 +2709,7 @@ impl<'a, E: Writer> Asking<'a, E> {
         }
         let mut rows = Vec::new();
         for form in answer(self.branch, &checked, self.env).await.forms {
-            rows.extend(form.answered?.iter().map(ToString::to_string));
+            rows.extend(form.answered?.iter().map(row::value));
         }
         rows.sort();
         Ok(rows)
@@ -2714,7 +2718,7 @@ impl<'a, E: Writer> Asking<'a, E> {
 
 const TITLED: &str = "(concept :item/title :the app.item/title :as text)";
 const PAGE: &str = "(view/html (?i :item/page [:p ?t]) (?i :item/title ?t))";
-const PAGED: &str = "(select (i:1 :item/page {:html ?html}))";
+const PAGED: &str = "(i:1 :item/page {:html ?html})";
 
 /// A view needs no claim: it brings one for its name, and that is stored with
 /// it, so a program that knows nothing but the branch asks for the view by its
@@ -2741,9 +2745,7 @@ async fn it_asks_for_a_stored_view_no_claim_declares() -> Result<()> {
         stored(&reader.check(list).await?, relation)?
     );
     reader.write(list).await?;
-    let boxed = reader
-        .drawn("(select (i:1 :item/box {:html ?html}))")
-        .await?;
+    let boxed = reader.drawn("(i:1 :item/box {:html ?html})").await?;
     assert!(boxed[0].contains("Milk"), "{boxed:?}");
     Ok(())
 }
@@ -2759,7 +2761,7 @@ async fn it_refuses_a_member_a_stored_view_does_not_show() -> Result<()> {
     author.write(TITLED).await?;
     author.write(PAGE).await?;
     let reader = Asking::new(&branch, &env)?;
-    let text = "(select (?i :item/page {:htm ?html}))";
+    let text = "(?i :item/page {:htm ?html})";
     let refused = |checked: Checked| -> Vec<String> {
         let refusals = checked.refusals();
         refusals.map(|refused| refused.message.clone()).collect()
@@ -2809,7 +2811,7 @@ async fn it_refuses_a_fact_of_a_stored_views_relation() -> Result<()> {
 async fn it_asks_by_a_claim_of_another_type_written_after_the_view() -> Result<()> {
     let (env, peer) = test_session_with_peer().await;
     let repo = test_repo(&env, &peer).await;
-    let whole = "(select (i:1 :item/page ?page))";
+    let whole = "(i:1 :item/page ?page)";
     for (at, (written, asked, own)) in [
         ("any", PAGED, true),
         ("any", whole, true),
@@ -2837,7 +2839,7 @@ async fn it_asks_by_a_claim_of_another_type_written_after_the_view() -> Result<(
             let checked = program.check(asked).await?;
             let mut rows = Vec::new();
             for form in answer(&branch, &checked, &env).await.forms {
-                rows.extend(form.answered?.iter().map(ToString::to_string));
+                rows.extend(form.answered?.iter().map(row::value));
             }
             let shows = if own { "Milk" } else { "Page" };
             assert!(
@@ -2916,7 +2918,7 @@ impl Page {
             Shown::Unchanged => Did::Nothing,
             Shown::Rows(rows) => {
                 self.drawn = None;
-                self.rows = rows.iter().map(ToString::to_string).collect();
+                self.rows = rows.iter().map(row::value).collect();
                 Did::Told
             }
             Shown::Drawn { places, frame } => {
@@ -3149,7 +3151,7 @@ async fn it_keeps_its_view_where_its_select_is_refused_later() -> Result<()> {
     author.write(FACTS).await?;
     author.write(HEADED).await?;
     let by = "(deduce {:when #{(?f :syntax-form `(app/show ?l ?html))}
-                       :assert #{(?f :syntax-expansion* `(select (?l :list/view {:html ?html})))}})";
+                       :assert #{(?f :syntax-expansion* `(?l :list/view {:html ?html}))}})";
     author.write(by).await?;
     let (env, branch) = origin.replica().await?;
     let mut page = Page::open(&Program::open(&branch, &env).await?, "(app/show l:1 ?html)").await?;
@@ -3207,9 +3209,7 @@ async fn it_counts_beside_rows_that_name_their_item() -> Result<()> {
         .await?;
     let reader = Program::open(&branch, &env).await?;
     for program in [&author, &reader] {
-        let (rows, drawn, said) = program
-            .ask("(select (l:2 :list/view {:html ?html}))")
-            .await?;
+        let (rows, drawn, said) = program.ask("(l:2 :list/view {:html ?html})").await?;
         assert!(drawn && said.is_empty(), "{said:?}");
         let [row] = rows.as_slice() else {
             bail!("one list: {rows:?}");
@@ -3518,7 +3518,7 @@ fn listed(rows: &[Syntax]) -> Result<Vec<String>> {
         bail!("one page: {rows:?}");
     };
     let rows = list(row).with_context(|| format!("a list: {row}"))?;
-    Ok(rows.iter().map(ToString::to_string).collect())
+    Ok(rows.iter().map(row::value).collect())
 }
 
 /// What an element shows tells no row apart while the element is left out: a
@@ -3588,7 +3588,7 @@ async fn it_tells_no_row_apart_by_what_is_not_drawn() -> Result<()> {
         };
         plain.write(CLAIMS).await?;
         plain.write(NOTED).await?;
-        let set = "(select (l:9 :z/set ?v))";
+        let set = "(l:9 :z/set ?v)";
         let mut kept = [
             Page::open(&author, set).await?,
             Page::open(&reader, set).await?,
@@ -3619,7 +3619,7 @@ async fn it_tells_no_row_apart_by_what_is_not_drawn() -> Result<()> {
             }
             let mut answers = Vec::new();
             for program in [&author, &reader, &plain] {
-                let each = listed(&program.rows("(select (l:9 :z/each ?v))").await?)?;
+                let each = listed(&program.rows("(l:9 :z/each ?v)").await?)?;
                 // Each without what names its item.
                 let inner = |held: &String| {
                     let row = held
@@ -3682,7 +3682,7 @@ const DEEP: &str = r#"
 /// the author's own program shows, and going back shows the first again.
 #[dialog_common::test]
 async fn it_draws_a_view_changed_deep_inside_a_kept_one() -> Result<()> {
-    const BOARD: &str = "(select (b:1 :board/view {:html ?html}))";
+    const BOARD: &str = "(b:1 :board/view {:html ?html})";
     let row = |item: &str| {
         let list = format!("[:section [:h1 \"Groceries\"] [:ul {item}]]");
         [format!("(b:1 :board/view {{:html [:main {list}]}})")]
@@ -3715,7 +3715,7 @@ async fn it_draws_a_view_changed_deep_inside_a_kept_one() -> Result<()> {
                 assert!(checked.steps().iter().any(subscribed));
                 let mut rows = Vec::new();
                 for form in answer(branch, &checked, env).await.forms {
-                    rows.extend(form.answered?.iter().map(ToString::to_string));
+                    rows.extend(form.answered?.iter().map(row::value));
                 }
                 assert_eq!(&rows, shown, "{item:?}, after {last:?}");
             }
@@ -3820,9 +3820,9 @@ async fn it_works_on_beside_a_pulled_rule_whose_key_says_it_is_an_entity() -> Re
         (concept :sent/go :the app.sent/go :as text)
         (concept :sent/key :the app.sent/key :as text)
         (concept :rule/invalid :the dialog.rule/invalid :as text)";
-    const ITEMS: &str = "(select (?i :item/view {:html ?html}))";
-    const DERIVED: &str = "(select (l:1 :part/key ?key))";
-    const SENT: &str = "(select (l:1 :sent/key ?key))";
+    const ITEMS: &str = "(?i :item/view {:html ?html})";
+    const DERIVED: &str = "(l:1 :part/key ?key)";
+    const SENT: &str = "(l:1 :sent/key ?key)";
 
     let (rule, effect) = keyed("app.part-key/is")?;
     let (view, _) = keyed("app.item/view")?;
@@ -3855,7 +3855,7 @@ async fn it_works_on_beside_a_pulled_rule_whose_key_says_it_is_an_entity() -> Re
         let (env, branch) = origin.replica().await?;
         let mut reader = Program::open(&branch, &env).await?;
         reader.write(MORE).await?;
-        let named = reader.ask("(select (?rule :rule/invalid* ?why))").await?.0;
+        let named = reader.ask("(?rule :rule/invalid* ?why)").await?.0;
         match (bad, named.as_slice()) {
             (true, [named]) => assert!(named.contains(&of.to_string()), "{what}: {named}"),
             (false, []) => {}
@@ -3872,9 +3872,9 @@ async fn it_works_on_beside_a_pulled_rule_whose_key_says_it_is_an_entity() -> Re
 
         reader.write(r#"(assert (l:2 :list/name "Other"))"#).await?;
         reader.write(r#"(assert (l:1 :sent/go "now"))"#).await?;
-        let names = reader.ask("(select (?list :list/name ?name))").await?.0;
+        let names = reader.ask("(?list :list/name ?name)").await?.0;
         assert_eq!(names.len(), 2, "{what}: {names:?}");
-        let went = reader.ask("(select (?list :sent/go ?go))").await?.0;
+        let went = reader.ask("(?list :sent/go ?go)").await?.0;
         assert_eq!(went, [r#"(l:1 :sent/go "now")"#], "{what}");
         let sent = reader.ask(SENT).await?.0;
         let sends = what == "effect" && !bad;

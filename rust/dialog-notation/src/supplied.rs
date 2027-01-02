@@ -5,9 +5,9 @@
 //! [`supply`].
 //!
 //! ```clj
-//! (select (cell/form {:of ?c :at ?n :line ?l :character ?h})
-//!   (cell {:of ?c :source ?s})
-//!   (syntax-read {:text ?s :at ?n :start-line ?l :start-character ?h}))
+//! (query (deduce (?c :my/form* {:at ?n :line ?l :character ?h}))
+//!   (?c :cell/source ?s)
+//!   ({:text ?s} syntax-read {:at ?n :start-line ?l :start-character ?h}))
 //! ```
 //!
 //! A place is said as an editor speaking LSP says it: a line and a
@@ -32,14 +32,14 @@
 //! given, as `syntax-analyze`'s is.
 //!
 //! ```clj
-//! (select (cell/expanded {:of ?c :at ?n :is ?e :said ?r})
-//!   (cell {:of ?c :source ?s})
-//!   (syntax-read {:text ?s :at ?n :tree ?t})
-//!   (syntax-expand {:tree ?t :expanded ?e :said ?r}))
+//! (query (deduce (?c :my/expanded* {:at ?n :is ?e :said ?r}))
+//!   (?c :cell/source ?s)
+//!   ({:text ?s} syntax-read {:at ?n :tree ?t})
+//!   ({:tree ?t} syntax-expand {:expanded ?e :said ?r}))
 //! ```
 //!
-//! A document asks `syntax-read` and `syntax-expand` in a `select`, or a `query` a select
-//! asks, alone: a rule is stored and read back from its body, and the
+//! A document asks `syntax-read` and `syntax-expand` in a `query`
+//! alone: a rule is stored and read back from its body, and the
 //! engine refuses a rule holding a formula whose code is not its own. It
 //! does not ask `syntax-analyze` yet: its `forms` is a list of a
 //! document's trees, and no query a document writes can build one, since
@@ -303,7 +303,7 @@ fn said(analyzer: &Analyzer, forms: &[Value]) -> Vec<Output> {
     let mut analyzer = analyzer.clone();
     // As a check does: a relation in no place refuses the forms unread.
     if diagnostics.is_empty() {
-        diagnostics.extend(analyzer.take(&trees).diagnostics);
+        diagnostics.extend(analyzer.analyze_kept(&trees).diagnostics);
     }
     if diagnostics.is_empty() && !relations.is_empty() {
         // Any entity stands for the definitions: only what is said of
@@ -397,8 +397,9 @@ fn word(error: &Error) -> &str {
         Error::MisplacedSaid(_) => "misplaced-said",
         Error::NameWithin(_) => "name-within",
         Error::Unknown(_) => "unknown",
+        Error::TestsItself(_) => "tests-itself",
         Error::Unshown(..) => "unshown",
-        Error::Conditioned(..) => "conditioned",
+        Error::Bare(..) => "bare",
         Error::SeveralUnless(..) => "several-unless",
         Error::Lacking(..) => "lacking",
         Error::Beyond(..) => "beyond",
@@ -502,7 +503,6 @@ fn word(error: &Error) -> &str {
         Error::Ambiguous(..) => "ambiguous",
         Error::TwoMeanings(..) => "two-meanings",
         Error::PremisedWrite(_) => "premised-write",
-        Error::Bare(..) => "bare",
         Error::ListForChoice(..) => "list-for-choice",
         Error::Cases(..) => "cases",
         Error::ChoiceForValue(..) => "choice-for-value",
@@ -614,7 +614,7 @@ mod tests {
         let analyzer = Analyzer::new()?;
         let forms: Vec<Value> = parse(
             "(concept :t/name :the xyz.t/name :as text)
-             (select (?x :t/name ?n))",
+             (?x :t/name ?n)",
         )?
         .iter()
         .map(Syntax::value)

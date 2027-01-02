@@ -45,9 +45,7 @@ fn steps(view: &str) -> Result<Vec<Step>, Error> {
     let analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
     let checked = check(
         &analyzer,
-        &format!(
-            "{CLAIMED} (view/html (?p :t/view ?v) {view}) (select (t:1 :t/view {{:html ?h}}))"
-        ),
+        &format!("{CLAIMED} (view/html (?p :t/view ?v) {view}) (t:1 :t/view {{:html ?h}})"),
     );
     match checked.refusals().find_map(|found| found.refusal.clone()) {
         Some(refused) => Err(refused),
@@ -197,7 +195,7 @@ async fn it_draws_once_what_two_layers_or_two_rules_say() -> Result<()> {
         )
         .await?;
     let mut page = notebook
-        .page("(select (t:1 :t/view {:html ?h}))", StringHost::default())
+        .page("(t:1 :t/view {:html ?h})", StringHost::default())
         .await?;
     for (write, said) in [
         // The tag is in two layers.
@@ -231,7 +229,7 @@ async fn it_draws_once_what_two_layers_or_two_rules_say() -> Result<()> {
             format!("<ul>{rows}</ul>"),
             "{write}"
         );
-        let (answer, _) = notebook.submit("(select (t:1 :t/list {:x ?x}))").await?;
+        let (answer, _) = notebook.submit("(t:1 :t/list {:x ?x})").await?;
         let listed: Vec<String> = said.iter().map(|said| format!("{said:?}")).collect();
         let listed = listed.join(" ");
         assert_eq!(

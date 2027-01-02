@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::Syntax;
 use crate::phase::Words;
 use crate::phase::expand::several;
-use crate::syntax::{Parameters, WHILE};
+use crate::syntax::{ASK, Parameters, QUERY, WHILE};
 
 /// The forms of a document by the names they write and define, themselves or
 /// in what they expand to: a use of a macro names neither what its expansion
@@ -92,7 +92,7 @@ fn defined_by(form: &Syntax) -> BTreeSet<String> {
         return written_in([form]);
     };
     match (form.applies(), operand.items.first()) {
-        (Some("select" | "assert" | "retract" | "uninstall" | "induce" | "rule"), _) => {
+        (Some(ASK | QUERY | "assert" | "retract" | "uninstall" | "induce" | "rule"), _) => {
             BTreeSet::new()
         }
         // A rule written as a struct reads what is under `when`.
@@ -189,7 +189,7 @@ mod tests {
         (rule (deduce (?x :c/one ?v)) (?x :c/base ?v))
         (rule (deduce (?x :c/two* ?v)) (?x :c/one ?v))
         (assert (x:1 :c/two* 1))
-        (select (?x :other/one ?v))";
+        (?x :other/one ?v)";
 
     fn names() -> Names {
         Names::of(
