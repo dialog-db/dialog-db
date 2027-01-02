@@ -309,6 +309,37 @@ What this changes for you:
 Why: a page composed of views should not cost more than the same page made of
 nested displays, or nobody can compose one.
 
+### Breaking: an `unless` takes one fact
+
+[#2870](https://github.com/dialog-db/dialog-db/pull/2870).
+
+`(unless A B)` read as "not both" and meant "neither". It is refused, and the
+error shows both ways to say it:
+
+```clj
+(unless (?item :item/sold true))
+(unless (?item :item/hidden true))
+```
+
+leaves out an item that is sold and one that is hidden. To leave out only an
+item that is both, say the two in one fact:
+
+```clj
+(unless (?item :item/sold true :item/hidden true))
+```
+
+What this changes for you:
+
+- An `unless` of several facts is refused in a rule, in a `select`, in what a
+  macro writes and in a pattern over stored rules. Write an `unless` for each,
+  which is what it meant.
+- A macro that stands for "any of these" is written with an expansion for each,
+  and used in an `unless`: `(unless (app/any ?x))`.
+- A stored rule is shown with an `unless` for each.
+
+Why: two readers of `(unless A B)` took it for two different rules, and neither
+was told.
+
 ### A page that is opened again reads none of its stored rules anew
 
 [#2858](https://github.com/dialog-db/dialog-db/pull/2858), for [#2856](https://github.com/dialog-db/dialog-db/issues/2856).
@@ -1226,6 +1257,26 @@ What this changes for you:
 Why: a variable after `...` was one collection in one place and each of several
 values in another, and a record with one entry was a list after `...` and a
 record elsewhere. The word says which it is.
+
+
+### A macro used with a key it does not take says which key, and how to take it
+
+[#2888](https://github.com/dialog-db/dialog-db/pull/2888)
+
+A pattern of a call is exact: `` `(app/buy {:item ?i}) `` is met by a call with
+the key `:item` and no other. `{:item ?i ...}` takes any other key too, `... _`
+says the same, and `... ?rest` binds a record of the others. A call with one key
+too many was refused with no word of the key.
+
+What this changes for you:
+
+- `(app/buy {:item item:1 :note 2})`, where no rule of `app/buy` takes `:note`, is
+  refused with `Error::Beyond`, which names the key and the record to write in the
+  rule's pattern, `{:item ?i ...}`. It was `Error::Unknown`.
+- Nothing that was taken is refused, and nothing stored changes.
+
+Why: a key too many is most often a slip of the pen, and else the macro has to say
+that it takes more. Both are seen at once when the message names them.
 
 ### Breaking: a backtick before a record says nothing of its other keys
 
@@ -28058,6 +28109,11 @@ and names the rule.
   form. A migration may write such a value again, and then stores one fact more,
   `dialog.migration/written-again`, which says so to the other devices. An
   earlier build of 0.6 reads both as any other.
+- **An `unless` of several facts** (#2870) changes no stored rule: one was always
+  stored with an `unless` for each, so a rule that is stored, came from a peer
+  or was moved from 0.5 answers as it did. The exception is a macro stored by a
+  build of 0.6 before its release that writes one: its use is refused, with the
+  line to write in the macro, and nothing else is.
 - **A select with conditions** (#2746) has another spelling. No select is stored and no
   rule changes its form or its name, so nothing is rewritten. A stored macro that
   writes the old spelling is refused at each use until it is defined again.

@@ -54,7 +54,7 @@ const WRITTEN: [&str; 25] = [
     "(rule (?task :task/note ?words) (?task :task/name ?name) (deduce (?task :task/title ?name)) (unless (?task :task/done true)))",
     "(rule (unless (?a :task/done true)) (?b :task/name ?name) (?a :task/blocks ?b) (deduce (?a :task/title ?name)))",
     "(rule (deduce (?task :task/title ?name)) (?task :task/name ?name :task/points ?points) (?points > 3))",
-    "(rule (unless (?task :task/done true) (?task :task/points 3)) (?task :task/name ?name) (deduce (?task :task/title ?name)))",
+    "(rule (unless (?task :task/done true)) (unless (?task :task/points 3)) (?task :task/name ?name) (deduce (?task :task/title ?name)))",
     "(rule (?end :task/end! {:item ?task}) (assert (?task :task/done true)))",
     "(rule (assert (?task :task/done true)) (?end :task/end! {:item ?task}) (?task :task/name _))",
     "(rule (?end :task/end! {:item ?task}) (retract (?task :task/note ?note)) (?task :task/note ?note) (assert (?task :task/done true)))",
