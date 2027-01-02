@@ -634,7 +634,7 @@ impl Type {
                         .and_then(|name| members.iter().find(|(known, _)| known == name))
                     else {
                         return Some(format!(
-                            "the member :{}, and the record has {}",
+                            "has the member `:{}`, which is none of the record's: {}",
                             member(key).map_or_else(|| key.to_string(), str::to_string),
                             members
                                 .iter()
@@ -2152,6 +2152,16 @@ impl Places {
 
 /// What refuses `tree`, which is no claim.
 fn no_claim(tree: &Syntax) -> String {
+    let parts = tree.operand().map_or(&[][..], |operand| &operand.items);
+    let keyword = (parts.windows(2))
+        .find(|pair| pair[0].as_label() == Some("the"))
+        .and_then(|pair| pair[1].as_label());
+    if let Some(name) = keyword {
+        return format!(
+            "{tree} names its attribute as a keyword: write it with no colon before it, \
+             `:the {name}`"
+        );
+    }
     format!(
         "{tree} is no concept: a concept is `(concept :name :the domain.name/name :as type)`, \
          its short name, the attribute its facts are kept under and its value's type; a command \

@@ -44,7 +44,7 @@ A path is a list of what stands between the slashes. `:shop` stands for itself, 
 
 One rule is the page of every shop. When Bob adds a shop, its page is there, and so is the link to it. `/shop/bakery` is no address of this page, since `bakery` is no entity. `/shop/shop:closed` is one, and as long as no shop is called that, the conditions are not met and the page shows nothing.
 
-The path is the one condition every page has, and a page may have no other. `view/route` asks for it: a page written without one is refused where it is defined, with the message "a route needs its path as a condition". So is a path with something else in it than keywords, texts and variables, which no address would open.
+The path is the one condition every page has, and a page may have no other. `view/route` asks for it: a page written without one is refused where it is defined, with the message "a route needs its path as a condition". So is a path with something else in it than keywords, texts and variables, which no address would open. The last variable may be written `(option ?day)`, and the address then opens the page without that part too.
 
 ## What a variable takes
 

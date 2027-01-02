@@ -111,6 +111,25 @@ async fn it_stores_a_list_under_the_name_it_had() -> Result<()> {
     Ok(())
 }
 
+/// A list that is all a value holds is shown in the names its author gave,
+/// with `[... ]` around it and without, which say the same.
+#[dialog_common::test]
+async fn it_shows_a_list_in_the_names_it_was_written_in() -> Result<()> {
+    let rule = |head: &str| {
+        format!(
+            "(rule (deduce (?s :o/a {head})) (?s :s/has* _) (?s :s/item* {{?at ?i}}) (?i :i/name ?n))"
+        )
+    };
+    let shown = rule("(list ?n :by ?at)");
+    for head in ["(list ?n :by ?at)", "[... (list ?n :by ?at)]"] {
+        let mut notebook = open().await?;
+        answers(&mut notebook, &rule(head)).await?;
+        let forms = answers(&mut notebook, "(select [?f] (?r :syntax ?f))").await?;
+        assert!(forms.contains(&format!("['{shown}]")), "{head}: {forms:?}");
+    }
+    Ok(())
+}
+
 /// What a tag of several values says at each place `...` stands at, and the
 /// line to write.
 #[dialog_common::test]

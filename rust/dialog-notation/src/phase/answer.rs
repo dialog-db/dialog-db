@@ -187,8 +187,9 @@ pub(crate) fn of_any(tree: &Syntax) -> Option<Syntax> {
     let Syntax::Application(subject, operand) = fact else {
         return None;
     };
-    // A count is of the entity it reads, which `_` is none of.
-    let folds = |item: &Syntax| ["count", "distinct"].contains(&item.applies().unwrap_or(""));
+    // One that gathers is refused, as it is written.
+    let folds =
+        |item: &Syntax| ["count", "distinct", "max", "min"].contains(&item.applies().unwrap_or(""));
     if operand.items.iter().any(folds) {
         return None;
     }
@@ -323,7 +324,7 @@ fn holds(at: usize) -> Syntax {
 
 /// The word `part` gathers by, where it does: `count` of `(count ?t)`, and
 /// `spread` of a spread of rows, `... (list ROW :by ?at)`.
-fn gathers_by(part: &Syntax) -> Option<&'static str> {
+pub(crate) fn gathers_by(part: &Syntax) -> Option<&'static str> {
     if crate::pattern::rest_of(part).is_some() {
         return Some(SPREAD);
     }

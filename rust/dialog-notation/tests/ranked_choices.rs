@@ -163,7 +163,7 @@ async fn it_ranks_a_choice_in_a_select_by_the_order_written() -> Result<()> {
             "(select [?m] (?t :t/level ?s) (?t :t/name ?n) (?m = (min ?n :by ?s)))",
             "[\"c\"]",
         ),
-        ("(select (t:a :t/level* (max ?s)))", "(t:a :t/level* :high)"),
+        ("(select {:l (max ?s)} (t:a :t/level* ?s))", "{:l :high}"),
         (
             "(select [... (list ?n :by ?s)] (?t :t/name ?n) (?t :t/level ?s))",
             "[\"c\" \"b\" \"a\"]",
@@ -607,9 +607,9 @@ async fn it_keeps_a_ranked_select_current() -> Result<()> {
 #[dialog_common::test]
 fn it_takes_the_greatest_of_what_has_an_order() -> Result<()> {
     for form in [
-        "(select (?t :t/size* (max ?n)))",
-        "(select (?t :t/any* (max ?e)))",
-        "(select (?t :t/only* (max ?p)))",
+        "(select {:t ?t :n (max ?n)} (?t :t/size* ?n))",
+        "(select {:t ?t :e (max ?e)} (?t :t/any* ?e))",
+        "(select {:t ?t :p (max ?p)} (?t :t/only* ?p))",
         "(select (?t :t/level* ?p))",
         "(select {:t ?t :p ?p} (?t :t/level* ?p) (?t :t/size* ?n-each) (?n = (max ?n-each)))",
         "(rule (deduce (?t :o/pick {:v (max ?n)})) (?t :t/size* ?n) (?t :t/level* ?p))",
