@@ -25,23 +25,25 @@ const RULES: &[&str] = &[
 ];
 
 /// A premise, the fact in it that is refused, and what to write in its place;
-/// nothing where it takes a rule of its own.
+/// nothing where it takes a rule of its own. A record does, also one whose
+/// members are all known: the fact reads every record that has them, where
+/// `(?shop = {:name "Corner"})` is only the one that has no other.
 const REFUSED: &[(&str, &str, Option<&str>)] = &[
     (
         r#"(unless (?i :n/shop {:name "Corner"}))"#,
         r#"(?i :n/shop {:name "Corner"})"#,
-        Some(r#"(?shop = {:name "Corner"}) (unless (?i :n/shop ?shop))"#),
+        None,
     ),
     (
         "(unless (?i :n/shop {:name ?n}))",
         "(?i :n/shop {:name ?n})",
-        Some("(?shop = {:name ?n}) (unless (?i :n/shop ?shop))"),
+        None,
     ),
     // A backtick before the record says nothing more.
     (
         r#"(unless (?i :n/shop `{:name "Corner"}))"#,
         r#"(?i :n/shop `{:name "Corner"})"#,
-        Some(r#"(?shop = {:name "Corner"}) (unless (?i :n/shop ?shop))"#),
+        None,
     ),
     (
         "(unless (?i :n/shop `{:name _}))",
@@ -70,7 +72,7 @@ fn it_refuses_a_pattern_of_a_command_with_or_without_a_subject() -> Result<()> {
     let rule = |premise: &str| {
         format!("{command} (rule (deduce (?i :n/new true)) (?i :n/name ?n) {premise})")
     };
-    let instead = "(?greet = {:to ?n}) (unless (_ :n/greet! ?greet))";
+    let instead = "a rule of its own";
     let mut told = Vec::new();
     for fact in ["(:n/greet! {:to ?n})", "(_ :n/greet! {:to ?n})"] {
         let mut found = refusals(&rule(&format!("(unless {fact})")))?;
@@ -84,7 +86,6 @@ fn it_refuses_a_pattern_of_a_command_with_or_without_a_subject() -> Result<()> {
         told.push(error);
     }
     assert_eq!(told[0], told[1]);
-    assert_eq!(refusals(&rule(instead))?, vec![]);
     Ok(())
 }
 
@@ -132,27 +133,34 @@ fn it_refuses_a_pattern_under_unless_by_what_was_written() -> Result<()> {
     Ok(())
 }
 
-/// Both ways the refusal names answer: the value named first, and a rule of
-/// its own.
+/// A value named first is the whole record, so one with more members is not
+/// left out. A rule of its own, which the refusal says to write, reads each
+/// record that has the member.
 #[dialog_common::test]
 async fn it_answers_what_the_refusal_says_to_write() -> Result<()> {
     let facts = r#"(assert (i:1 :n/name "milk"))
-        (assert (i:1 :n/shop {:name "Corner"}))
+        (assert (i:1 :n/any {:name "Corner"}))
         (assert (i:2 :n/name "bread"))
-        (assert (i:2 :n/shop {:name "Market"}))
-        (assert (i:3 :n/name "tea"))"#;
+        (assert (i:2 :n/any {:name "Market"}))
+        (assert (i:3 :n/name "tea"))
+        (assert (i:4 :n/name "salt"))
+        (assert (i:4 :n/any {:name "Corner" :floor 2}))"#;
     for (rules, new) in [
         (
             r#"(rule (deduce (?i :n/new true)) (?i :n/name _)
-                 (?shop = {:name "Corner"}) (unless (?i :n/shop ?shop)))"#,
-            &["(i:2 :n/new true)", "(i:3 :n/new true)"][..],
+                 (?shop = {:name "Corner"}) (unless (?i :n/any ?shop)))"#,
+            &[
+                "(i:2 :n/new true)",
+                "(i:3 :n/new true)",
+                "(i:4 :n/new true)",
+            ][..],
         ),
         (
             r#"(concept :n/found :the xyz.n/found :as boolean)
-               (rule (deduce (?i :n/found true)) (?i :n/shop {:name _}))
+               (rule (deduce (?i :n/found true)) (?i :n/any {:name "Corner"}))
                (rule (deduce (?i :n/new true)) (?i :n/name _)
                  (unless (?i :n/found true)))"#,
-            &["(i:3 :n/new true)"][..],
+            &["(i:2 :n/new true)", "(i:3 :n/new true)"][..],
         ),
     ] {
         let mut notebook = Notebook::open().await?;

@@ -894,13 +894,24 @@ pub(crate) fn writes_nothing(core: &Core) -> Option<Error> {
     let first = all.next()?;
     let held = written(&first.form)?;
     let none = all.all(|fact| written(&fact.form).is_some());
-    (core.kind != Kind::Deduce && none).then(|| {
-        Error::Refused(format!(
+    let alone = core.when.is_empty() && core.unless.is_empty();
+    (core.kind != Kind::Deduce && none).then(|| match alone {
+        // A statement goes on with nothing, so there is no "where".
+        true => Error::Refused(format!(
+            "{} says that a value may be missing, and no condition says whether it is: write \
+             {}",
+            first.form,
+            match core.assert.is_empty() {
+                true => "`_`, which takes what is there and is no fault where nothing is",
+                false => "the value",
+            }
+        )),
+        false => Error::Refused(format!(
             "{} is written only where {held} is there, and nothing else is written: keep the \
              rows that have it by a premise of its type, as in `(text {held})`, and write \
              `{held}`, or write beside it what is always there",
             first.form
-        ))
+        )),
     })
 }
 

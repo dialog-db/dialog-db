@@ -351,7 +351,7 @@ impl Error {
                 "the formulas are {}",
                 phase::primitive::CONSTRAINTS
                     .into_iter()
-                    .filter(|name| *name != compile::PARTITION)
+                    .filter(|name| ![compile::PARTITION, "starts-with"].contains(name))
                     .chain(compile::ENGINE_FORMULAS.iter().map(|(name, _)| *name))
                     .chain(["entity-from"])
                     .chain(compile::KEY_FORMULAS)
@@ -607,7 +607,7 @@ impl Mistyped {
             ),
             false => format!(
                 "no {} is {}, so nothing is concluded from those definitions",
-                self.bound,
+                self.bound_bare(),
                 self.a_declared()
             ),
         };
@@ -699,6 +699,12 @@ impl Mistyped {
         }
     }
 
+    /// What the value is, as `no … is` says it: `list` of `a list`.
+    fn bound_bare(&self) -> &str {
+        let bare = |article| self.bound.strip_prefix(article);
+        bare("a ").or_else(|| bare("an ")).unwrap_or(&self.bound)
+    }
+
     /// Why a value of the type read need not be of the claim's, where some
     /// are: of a listing, a `keyword` and an `entity`, which share values.
     /// Of two listings, the cases the claim does not list. None where no
@@ -743,7 +749,7 @@ impl Mistyped {
             true => format!("a value bound so is not {}", self.a_declared()),
             false => format!(
                 "no {} is {}, so the select would answer nothing",
-                self.bound,
+                self.bound_bare(),
                 self.a_declared()
             ),
         }
@@ -762,7 +768,7 @@ impl Mistyped {
             true => format!("a value read so is not {}", self.a_declared()),
             false => format!(
                 "no {} is {}, so the rule would conclude nothing",
-                self.bound,
+                self.bound_bare(),
                 self.a_declared()
             ),
         }
@@ -1156,7 +1162,13 @@ pub enum Error {
     Beyond(String, String, String),
     /// A fact names a relation, the one given as written, `:grocery/done`,
     /// that no `claim` declares.
-    #[error("{0} is a relation no concept declares: declare it, `{claim}`", claim = declaration(.0))]
+    #[error("{0} is a relation no concept declares: {instead}", instead = match .0.as_str() {
+        ":syntax-form" => "it is what a rule about syntax reads while a text is expanded, \
+                           `(rule … (?form :syntax-form `(app/greet ?who)))`, and nothing of it is \
+                           stored"
+            .to_string(),
+        name => format!("declare it, `{}`", declaration(name)),
+    })]
     Undeclared(String),
     /// `:in` or `:deduced`, the one given, where a relation is read: it
     /// stands after the one relation of a fact, and a fact of several
