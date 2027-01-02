@@ -52,7 +52,7 @@ use crate::written::{Path, Segment};
 
 use super::claim::{Claim, Relations, Type};
 use super::expand::Macro;
-use super::{Refusal, fact_parts, formula_parts, member};
+use super::{Refusal, fact_parts, formula_parts, is_fact, member};
 
 /// The word of the HTML display macro.
 pub(crate) const HTML: &str = "view/html";
@@ -1066,7 +1066,8 @@ pub(crate) fn never_ordered(premises: &[Syntax], relations: &Relations) -> Vec<(
     let side = |term: &Syntax| match term {
         Syntax::Variable(name) => types.get(name).cloned().or_else(|| {
             // What a fact is of is an entity.
-            let of = premises.iter().filter_map(|premise| fact_parts(premise)?.0);
+            let facts = premises.iter().filter(|premise| is_fact(premise));
+            let of = facts.filter_map(|fact| fact_parts(fact)?.0);
             (of.into_iter().any(|of| of == term)).then(|| Bound::Typed(Type::Word("entity".into())))
         }),
         Syntax::Blank => None,

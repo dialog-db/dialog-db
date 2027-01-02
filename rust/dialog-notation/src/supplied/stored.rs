@@ -855,10 +855,15 @@ fn with_choices(form: &Syntax) -> Syntax {
 pub(super) fn bare_word(form: &Syntax) -> Syntax {
     let mut form = with_choices(form);
     // A tuple a formula is given is held after a quote.
-    if let Syntax::Application(input, _) = &mut form
+    if let Syntax::Application(input, operand) = &mut form
         && let Some(tuple @ Syntax::Tuple(_)) = wrapped(input, QUOTE)
     {
-        **input = Syntax::Map(vec![(keyword("of"), tuple.clone())]);
+        let two = matches!(operand.items.first(), Some(Syntax::Reference(name))
+            if phase::arguments::two(name.strip_prefix("dialog/").unwrap_or(name)));
+        **input = match two {
+            true => tuple.clone(),
+            false => Syntax::Map(vec![(keyword("of"), tuple.clone())]),
+        };
     }
     if let Syntax::Application(_, operand) = &mut form
         && let Some(Syntax::Reference(name)) = operand.items.first_mut()
@@ -916,10 +921,12 @@ pub(crate) fn tidy(mut shown: Definition) -> Definition {
     each_term(&mut shown, &mut |term| {
         *term = replaced(&spelled_out(term), &given);
     });
-    // A list is an input under its name alone.
+    // A list is an input under its name alone, but where a formula takes its
+    // two arguments in one.
     for premise in &mut shown.when {
-        if let Premise::Formula { input, .. } = premise
+        if let Premise::Formula { input, name, .. } = premise
             && matches!(input, Syntax::Tuple(_))
+            && !phase::arguments::two(name)
         {
             *input = Syntax::Map(vec![(keyword("of"), input.clone())]);
         }
