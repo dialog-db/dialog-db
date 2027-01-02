@@ -230,7 +230,9 @@ fn gather(
                 }
                 when.push(Member::Holds(Premise::Typed(typed)));
             }
-            let held = folded.of(&fact.of, gives, taken);
+            // What it gathers may be read of another such relation in turn.
+            let mut held = folded.of(&fact.of, gives, taken);
+            gather(&mut held.when, folds, taken);
             when[place] = Member::Holds(Premise::Collected(Box::new(held)));
         }
         at += 1;

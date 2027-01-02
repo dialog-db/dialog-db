@@ -1302,6 +1302,45 @@ What this changes for you:
 Why: a key too many is most often a slip of the pen, and else the macro has to say
 that it takes more. Both are seen at once when the message names them.
 
+### What is gathered of another gathered value is gathered of that alone
+
+[#2882](https://github.com/dialog-db/dialog-db/pull/2882), for [#2873](https://github.com/dialog-db/dialog-db/issues/2873).
+
+A rule can take the greatest age and then gather of those who are that old:
+
+```clj
+(rule (deduce (?team :team/oldest {:age ?top :name ?name}))
+  (?team :team/name _)
+  (?p :person/team ?team)
+  (?p :person/age ?age)
+  (?top = (max ?age))
+  (?who :person/team ?team)
+  (?who :person/age ?top)
+  (?who :person/name ?n)
+  (?name = (min ?n)))
+```
+
+`(?who :person/age ?top)` was left out of what the `min` gathers, so it gave the
+first name of the whole team. It now gives the first name of the oldest.
+
+What this changes for you:
+
+- `min` and `max` after `=` gather of the same people as `count` and `distinct`
+  do. So does a `count` or `distinct` whose result another condition reads,
+  `(?n > 0)`, which had the same fault.
+- Two that are each gathered only of what goes with the other are refused, and
+  the refusal says to conclude one of them by a rule of its own.
+
+Why: a condition that is written was not applied, and nothing said so.
+
+#### Compatibility and migration
+
+- What is stored for such a rule changes, and its name with it. A rule that an
+  earlier candidate of 0.6 stored keeps giving the wrong answer until its text is
+  saved again: one where what is gathered after `=` is read by a condition that
+  another `=` gathers of. No other rule is stored differently. 0.5 can't hold
+  such a rule, so none comes of a move from it.
+
 ### Breaking: a branch that has a remote is not migrated without it
 
 [#2778](https://github.com/dialog-db/dialog-db/pull/2778), for [#2676](https://github.com/dialog-db/dialog-db/issues/2676).
