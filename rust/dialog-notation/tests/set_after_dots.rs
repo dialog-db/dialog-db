@@ -154,8 +154,8 @@ async fn it_compares_a_tuple_with_the_collection_read_beside_it() -> Result<()> 
 }
 
 /// `(?u = #{9 ... ?list})` is the set a head `#{9 ... ?list}` is, of a tuple as
-/// of a set, in whatever order the conditions stand. Where `?u` is read, what
-/// `...` takes of it is a set.
+/// of a set, in whatever order the conditions stand. Where only `?u` is read,
+/// what `...` takes of it is a set.
 #[dialog_common::test]
 async fn it_makes_a_set_of_a_tuple_in_a_condition_as_in_a_head() -> Result<()> {
     let mut notebook = open().await?;
@@ -205,6 +205,138 @@ async fn it_makes_a_set_of_a_tuple_in_a_condition_as_in_a_head() -> Result<()> {
         assert_eq!(
             answers(&mut notebook, r#"(select (?l :o/a #{"a" "b" 9}))"#).await?,
             [r#"(l:1 :o/a #{"a" "b" 9})"#]
+        );
+    }
+    Ok(())
+}
+
+/// A condition that is true takes no row away: `(?all = #{9 ... ?part})` holds
+/// of the tuple another condition reads as `?part`, whether or not one reads
+/// `?all` too, written out, through a rule and under `unless`.
+#[dialog_common::test]
+async fn it_finds_a_tuple_in_a_set_that_is_read_too() -> Result<()> {
+    let mut notebook = open().await?;
+    let facts = r#"
+        (concept :l/part :the demo.l/part :as any)
+        (concept :l/all :the demo.l/all :as any)
+        (concept :l/in :the demo.l/in :as any)
+        (concept :o/met :the demo.o/met :as entity)
+        (assert (l:1 :l/part ["b" "a" "b"])) (assert (l:2 :l/part #{"b" "a"}))
+        (assert (l:3 :l/part #{"b" 9})) (assert (l:4 :l/part ["c"])) (assert (l:5 :l/part "a"))
+        (assert (u:1 :l/all #{9 "a" "b"})) (assert (u:2 :l/all #{9 "b"})) (assert (u:3 :l/all #{9}))
+        (assert (u:1 :l/in {:to "x" :of #{9 "a" "b"}})) (assert (u:2 :l/in {:to "y" :of #{9 "b"}}))"#;
+    answers(&mut notebook, facts).await?;
+    let met = ["[u:1 l:1]", "[u:1 l:2]", "[u:2 l:3]"];
+    for premises in [
+        "(?u :l/all ?all) (?l :l/part ?part) (?all = #{9 ... ?part})",
+        "(?all = #{9 ... ?part}) (?l :l/part ?part) (?u :l/all ?all)",
+        "(?l :l/part ?part) (#{9 ... ?part} = ?all) (?u :l/all ?all)",
+        "(?u :l/all #{9 ... ?part}) (?l :l/part ?part)",
+        "(?u :l/all ?same) (?same = ?all) (?l :l/part ?part) (?all = #{9 ... ?part})",
+        "(?u :l/in {:of #{9 ... ?part}}) (?l :l/part ?part)",
+        "(?u :l/in {:to ?to :of #{9 ... ?part}}) (?l :l/part ?part) (?u :l/in {:to ?to})",
+    ] {
+        let select = format!("(select [?u ?l] {premises})");
+        assert_eq!(answers(&mut notebook, &select).await?, met, "{select}");
+    }
+    // Where a tuple taken apart gives `?part`.
+    let lists = r#"
+        (concept :l/list :the demo.l/list :as any)
+        (assert (t:1 :l/list [1 "b" "a"])) (assert (t:2 :l/list [1 "a" "b"])) (assert (t:3 :l/list [1 "c"]))"#;
+    answers(&mut notebook, lists).await?;
+    for premises in [
+        "(?u :l/all ?all) (?l :l/list ?list) (?all = #{9 ... ?part}) (?list = [1 ... ?part])",
+        "(?list = [1 ... ?part]) (?all = #{9 ... ?part}) (?l :l/list ?list) (?u :l/all ?all)",
+        "(?l :l/list [1 ... ?part]) (?u :l/all #{9 ... ?part})",
+    ] {
+        let select = format!("(select [?u ?l] {premises})");
+        assert_eq!(
+            answers(&mut notebook, &select).await?,
+            ["[u:1 t:1]", "[u:1 t:2]"],
+            "{select}"
+        );
+    }
+    // One of the two named.
+    for (select, found) in [
+        (
+            "(select [?u] (?u :l/all ?all) (l:1 :l/part ?part) (?all = #{9 ... ?part}))",
+            vec!["[u:1]"],
+        ),
+        (
+            "(select [?l] (u:1 :l/all ?all) (?l :l/part ?part) (?all = #{9 ... ?part}))",
+            vec!["[l:1]", "[l:2]"],
+        ),
+        (
+            "(select [?l] (u:1 :l/all ?all) (?l :l/part ?part) (unless (?all = #{9 ... ?part})))",
+            vec!["[l:3]", "[l:4]", "[l:5]"],
+        ),
+        (
+            "(select [?l] (?l :l/part ?part) (unless (u:1 :l/all #{9 ... ?part})))",
+            vec!["[l:3]", "[l:4]", "[l:5]"],
+        ),
+        (
+            "(select [?l] (?l :l/part ?part) (unless (_ :l/all #{9 ... ?part})))",
+            vec!["[l:4]", "[l:5]"],
+        ),
+    ] {
+        assert_eq!(answers(&mut notebook, select).await?, found, "{select}");
+    }
+    // The equality in a rule, with the other condition beside it and outside.
+    for (rule, select) in [
+        (
+            "(rule (deduce (?l :o/a ?all)) (?l :l/part ?part) (?all = #{9 ... ?part}))",
+            "(select [?u ?l] (?u :l/all ?all) (?l :o/a ?all))",
+        ),
+        (
+            "(rule (deduce (?u :o/met* ?l)) (?u :l/all ?all) (?l :l/part ?part)
+               (?all = #{9 ... ?part}))",
+            "(select [?u ?l] (?u :o/met* ?l))",
+        ),
+    ] {
+        answers(&mut notebook, rule).await?;
+        assert_eq!(answers(&mut notebook, select).await?, met, "{rule}");
+    }
+    Ok(())
+}
+
+/// A rule that writes finds the tuple too, where the command that runs it
+/// names what is read and where it brings one of the two.
+#[dialog_common::test]
+async fn it_writes_of_a_tuple_in_a_set_that_is_read_too() -> Result<()> {
+    let declared = r#"
+        (concept :l/part :the demo.l/part :as any)
+        (concept :l/all :the demo.l/all :as any)
+        (concept :o/met :the demo.o/met :as entity)
+        (concept :l/meet :the demo.l/meet :as {:to entity})
+        (concept :l/all-of :the demo.l/all-of :as {:all any})
+        (concept :l/part-of :the demo.l/part-of :as {:part any :to entity})
+        (assert (l:1 :l/part ["b" "a" "b"])) (assert (l:2 :l/part ["c"]))
+        (assert (u:1 :l/all #{9 "a" "b"})) (assert (u:2 :l/all #{9}))"#;
+    for (rule, command) in [
+        (
+            "(rule (?c :l/meet! {:to ?u}) (?u :l/all ?all) (?l :l/part ?part)
+               (?all = #{9 ... ?part}) (assert (?u :o/met* ?l)))",
+            "(:l/meet! {:to u:1})",
+        ),
+        (
+            "(rule (?c :l/all-of! {:all ?all}) (?u :l/all ?all) (?l :l/part ?part)
+               (?all = #{9 ... ?part}) (assert (?u :o/met* ?l)))",
+            r#"(:l/all-of! {:all #{9 "a" "b"}})"#,
+        ),
+        (
+            "(rule (?c :l/part-of! {:part ?part :to ?l}) (?u :l/all ?all)
+               (?all = #{9 ... ?part}) (assert (?u :o/met* ?l)))",
+            r#"(:l/part-of! {:part ["b" "a"] :to l:1})"#,
+        ),
+    ] {
+        let mut notebook = open().await?;
+        answers(&mut notebook, declared).await?;
+        answers(&mut notebook, rule).await?;
+        answers(&mut notebook, command).await?;
+        assert_eq!(
+            answers(&mut notebook, "(select [?u ?l] (?u :o/met* ?l))").await?,
+            ["[u:1 l:1]"],
+            "{rule}"
         );
     }
     Ok(())
