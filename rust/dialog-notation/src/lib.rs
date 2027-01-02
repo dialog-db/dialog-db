@@ -236,6 +236,7 @@ mod primitive;
 mod print;
 mod relate;
 mod rule;
+mod second;
 mod select;
 #[cfg(feature = "repository")]
 pub mod store;

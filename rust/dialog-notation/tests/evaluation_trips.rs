@@ -2059,6 +2059,40 @@ async fn it_waits_no_longer_to_tell_of_a_count_it_competes_with() -> Result<()> 
     Ok(())
 }
 
+/// Whether the space holds another rule for a name is asked for beside what the
+/// commit waits for too. A save of a rule waits as long with the warning taken
+/// out of the program, which was counted by hand: 3, 4, 3, 4, 5 and 6 for the
+/// first rule for a name, and 5, 6, 5, 6, 7 and 8 for a second for the count of
+/// [`TREE`].
+#[tokio::test(start_paused = true)]
+async fn it_waits_no_longer_to_tell_of_a_second_rule() -> Result<()> {
+    let _alone = simulation::counting().await;
+    let first = "(concept :g/first :the app.g/first :as natural)
+        (rule (deduce (?t :g/first (count ?x))) (_ :g/parent ?t) (?x :g/parent ?t))";
+    let second = "(rule (deduce (?t :g/size (count ?x)))
+        (_ :g/parent ?t) (?x :g/parent ?t) (?x :g/anc ?t))";
+    let mut wrong = Vec::new();
+    let rules = [
+        ("first", first, [[3, 4], [3, 4], [5, 6]]),
+        ("second", second, [[5, 5], [5, 5], [7, 7]]),
+    ];
+    for (rule, text, waits) in rules {
+        for ((layers, ahead), [told, looked_up]) in OVER.into_iter().zip(waits) {
+            for (names, expected) in [(Names::Told, told), (Names::Stored, looked_up)] {
+                let all = Claims::AndTree;
+                let cost = cost_of("k", all, Before::Nothing, text, names, layers, ahead).await?;
+                // Seen with `--nocapture`.
+                println!("{rule}, {layers} layers, ahead {ahead}, {names:?}: {cost:?}");
+                if cost.trips != expected {
+                    wrong.push((rule, layers, ahead, names, cost.trips, expected));
+                }
+            }
+        }
+    }
+    assert_eq!(wrong, []);
+    Ok(())
+}
+
 /// As with [`TREE`], of a record stored whole where a rule puts it together
 /// ([`CARD`]).
 #[tokio::test(start_paused = true)]

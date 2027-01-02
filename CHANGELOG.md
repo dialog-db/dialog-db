@@ -392,6 +392,53 @@ What this changes for you:
 Why: two readers of `(unless A B)` took it for two different rules, and neither
 was told.
 
+### Breaking: two rules for one name both answer, and who writes the second is told
+
+([#2885](https://github.com/dialog-db/dialog-db/pull/2885))
+Rules for one name stay in force side by side until one is uninstalled, whatever
+they build. A rule that built a list, or a record with a list, a set or a count
+in it, took the place of the one before it, in the session that had written both
+and nowhere else: once the space was opened again, and on every other device, a
+second such rule stood beside the first as any other rule does.
+
+A name without a star says that there is one value, so a second rule for it is
+told of, when it is saved:
+
+> `:team/size` already has a rule, and both answer now: a subject that both are
+> for gets its value from one of them. To replace it with this one, `(?team
+> :team/size (count ?p))`: `(uninstall deduce:1:…)`. If they are for different
+> subjects, leave both
+
+What this changes for you:
+
+- To replace a rule that builds a list or a record, uninstall the old one. The
+  warning shows the line. Until then a read of the name finds one of the two
+  values for each subject, and one with a star, `:team/people*`, finds both.
+- Two such rules for one name in one document are taken, with a warning. They were
+  refused as `ShapeError::Redefined`, which now speaks of two views only. Views
+  are as before: the one stored last is drawn.
+- `assert` of a value that a rule builds as a list or a record is taken, with the
+  warning it has beside a count. It was refused in the session that wrote the
+  rule.
+- A view that reads a name with two such rules shows what a read of the name
+  answers. After the space was opened again it showed what the rule stored last
+  says, for every subject.
+- Nothing is said of the same rule written again, of a name with a star, of two
+  rules that give one and the same constant, or of two that each speak of another
+  subject by name. Two rules that exclude each other by their conditions are
+  warned of: Dialog does not work out that they never meet.
+- The warning is asked for beside what a save waits for, so a save waits for no
+  wave of fetches more. Saving a second rule may fetch one block more.
+
+Why: what a space answers follows from the rules it holds, and not from which
+session wrote them.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten, and what is stored is read as before. A space where
+  two such rules were written in different sessions holds both already, and both
+  answer as they did there. One session no longer takes the first back.
+
 ### A page that is opened again reads none of its stored rules anew
 
 [#2858](https://github.com/dialog-db/dialog-db/pull/2858), for [#2856](https://github.com/dialog-db/dialog-db/issues/2856).
