@@ -83,7 +83,7 @@ const DEFINITIONS: &[&str] = &[
      (?top = (max ?r)) (?t :task/next* ?w) (?w :task/rank ?top) (?n = (count ?w)))",
     "(rule (deduce (?t :task/total ?n)) (?t :task/title _) (?t :task/next* ?o) (?o :task/rank ?r) \
      (?top = (max ?r)) (?t :task/next* ?w) (?w :task/rank ?top) (?n = (count ?w)) (?n > 1))",
-    "(rule (deduce (?t :task/best {:rank (max ?r) :title ?x})) (?t :task/next ?o) (?o :task/rank ?r) \
+    "(rule (deduce (?t :task/best {:rank (max ?r) :title ?x})) (?t :task/next* ?o) (?o :task/rank ?r) \
      (?o :task/title ?x))",
     "(rule (deduce (cfg:list :list/first {:rank (min ?r)})) (_ :task/rank ?r))",
     "(rule (deduce (?t :task/kept* {\"title\" ?x})) (?t :task/title ?x))",

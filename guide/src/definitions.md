@@ -275,6 +275,8 @@ The gathering is done for each `?shop`, as the head has no other variable. What 
 
 `...` puts the items of one collection among others: `["Get:" ... (list ?name :by ?at)]`, or `["Get:" ... ?names]` where `?names` holds a tuple or a set, whose items come in the order the set keeps them. In a set, `#{"Milk" ... (distinct ?name)}` is the set of both. In a condition `...` takes the other items: `(?list = ["Get:" ... ?names])` and `(?shop :grocery/list ["Get:" ... ?names])` give the tuple of them, or the set where another condition reads a set as `?names`. What `...` takes of a set is a set. A `?name` that takes several values is not one collection, so `[... ?name]` is refused, and the message shows the set and the list to write.
 
+What is gathered is read with a star, or of many things. `(rule (deduce (?item :grocery/tags (count ?tag))) (?item :grocery/name _) (?item :grocery/tag ?tag))` is refused: `:grocery/tag` has no star, so each item has one tag there and the count could only say 1 or 0. The error shows the line to write, `(?item :grocery/tag* ?tag)`. The same goes for `distinct`, `list`, `max` and `min`, in a rule, a view and a `select`.
+
 A rule that writes gathers only where it reads a command, when the command comes. To keep a fact up with a count, conclude the count by a rule and have the one that writes read it, [under a guard](./commands.md).
 
 The view becomes a rule first. Its markup is a value like any other: a tuple that starts with the element's name. `view/html` puts it under the key `:html`, checks the elements, their attributes and the handlers, and leaves the rest to the rule, with the concept of `:grocery/row` that a view brings with it:

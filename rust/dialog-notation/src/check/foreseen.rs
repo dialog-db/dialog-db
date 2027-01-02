@@ -134,7 +134,7 @@ mod tests {
         (rule (deduce (?l :list/value {:name ?ln :cards [... (distinct ?card)]}))
           (?l :list/name ?ln) (?c :card/list ?l) (?c :card/value ?card))
         (rule (deduce (?c :card/value {:title ?ct :lists [... (distinct ?l)]}))
-          (?c :card/title ?ct) (?c :card/list ?l))
+          (?c :card/title ?ct) (?c :card/list* ?l))
         (rule (deduce (?b :board/loud ?bn)) (?b :board/name ?bn))
         (select (?b :board/name ?n))
         (select (?b :board/loud ?n))
