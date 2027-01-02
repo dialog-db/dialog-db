@@ -451,7 +451,7 @@ async fn it_ranks_by_no_order_where_a_space_holds_two_or_none() -> Result<()> {
         vec![other.value.clone(), one.value.clone()],
         vec![other.value.clone(), set.clone(), one.value.clone()],
     ] {
-        let mut notebook = Notebook::open().await?;
+        let notebook = Notebook::open().await?;
         for value in &held {
             arrives(&notebook, &one, value).await?;
         }
@@ -481,7 +481,7 @@ async fn it_ranks_by_no_order_where_a_space_holds_two_or_none() -> Result<()> {
         assert_eq!(asked(&notebook, GREATEST).await?, ["{:m :done}"]);
     }
     // A set beside an order says nothing against it.
-    let mut notebook = Notebook::open().await?;
+    let notebook = Notebook::open().await?;
     arrives(&notebook, &one, &set).await?;
     arrives(&notebook, &one, &one.value).await?;
     asked(&notebook, "(assert (t:1 :t/state :open))").await?;

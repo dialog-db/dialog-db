@@ -824,7 +824,7 @@ fn with_choices(form: &Syntax) -> Syntax {
         && let ([_], true) = (operand.items.as_slice(), operand.terms.is_empty())
         && phase::labels(items).is_some()
     {
-        *cases = Box::new(phase::variant(items.clone()));
+        **cases = phase::variant(items.clone());
     }
     form
 }
@@ -837,7 +837,7 @@ pub(super) fn bare_word(form: &Syntax) -> Syntax {
     if let Syntax::Application(input, _) = &mut form
         && let Some(tuple @ Syntax::Tuple(_)) = wrapped(input, QUOTE)
     {
-        *input = Box::new(Syntax::Map(vec![(keyword("of"), tuple.clone())]));
+        **input = Syntax::Map(vec![(keyword("of"), tuple.clone())]);
     }
     if let Syntax::Application(_, operand) = &mut form
         && let Some(Syntax::Reference(name)) = operand.items.first_mut()
