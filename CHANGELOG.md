@@ -1085,7 +1085,7 @@ Why: the value says nothing of the row, so what has it is the same for each.
 
 ### What is gathered of another gathered value is gathered of that alone
 
-[#NNNN](https://github.com/dialog-db/dialog-db/pull/NNNN), for [#2873](https://github.com/dialog-db/dialog-db/issues/2873).
+[#2882](https://github.com/dialog-db/dialog-db/pull/2882), for [#2873](https://github.com/dialog-db/dialog-db/issues/2873).
 
 A rule can take the greatest age and then gather of those who are that old:
 
