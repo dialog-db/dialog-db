@@ -236,6 +236,7 @@ mod primitive;
 mod print;
 mod relate;
 mod rule;
+mod second;
 mod select;
 #[cfg(feature = "repository")]
 pub mod store;
@@ -351,7 +352,7 @@ impl Error {
                 "the formulas are {}",
                 phase::primitive::CONSTRAINTS
                     .into_iter()
-                    .filter(|name| *name != compile::PARTITION)
+                    .filter(|name| ![compile::PARTITION, "starts-with"].contains(name))
                     .chain(compile::ENGINE_FORMULAS.iter().map(|(name, _)| *name))
                     .chain(["entity-from"])
                     .chain(compile::KEY_FORMULAS)
@@ -508,7 +509,6 @@ impl Error {
             Error::SeveralWritten(a, b, instead) => Error::SeveralWritten(a, b, instead),
             Error::GathersOne(a, b, c) => Error::GathersOne(a, say(&b), say(&c)),
             Error::TwoWritten(a, b, c) => Error::TwoWritten(a, say(&b), say(&c)),
-            Error::ElectsOne(form, relation, word) => Error::ElectsOne(say(&form), relation, word),
             Error::Unranked(a, b, c) => Error::Unranked(a, b, c),
             Error::NoCase(a, b, c) => Error::NoCase(say(&a), b, c),
             Error::RankedApart(a, b, c) => Error::RankedApart(say(&a), b, c),
@@ -608,7 +608,7 @@ impl Mistyped {
             ),
             false => format!(
                 "no {} is {}, so nothing is concluded from those definitions",
-                self.bound,
+                self.bound_bare(),
                 self.a_declared()
             ),
         };
@@ -700,6 +700,12 @@ impl Mistyped {
         }
     }
 
+    /// What the value is, as `no … is` says it: `list` of `a list`.
+    fn bound_bare(&self) -> &str {
+        let bare = |article| self.bound.strip_prefix(article);
+        bare("a ").or_else(|| bare("an ")).unwrap_or(&self.bound)
+    }
+
     /// Why a value of the type read need not be of the claim's, where some
     /// are: of a listing, a `keyword` and an `entity`, which share values.
     /// Of two listings, the cases the claim does not list. None where no
@@ -744,7 +750,7 @@ impl Mistyped {
             true => format!("a value bound so is not {}", self.a_declared()),
             false => format!(
                 "no {} is {}, so the select would answer nothing",
-                self.bound,
+                self.bound_bare(),
                 self.a_declared()
             ),
         }
@@ -763,7 +769,7 @@ impl Mistyped {
             true => format!("a value read so is not {}", self.a_declared()),
             false => format!(
                 "no {} is {}, so the rule would conclude nothing",
-                self.bound,
+                self.bound_bare(),
                 self.a_declared()
             ),
         }
@@ -1157,7 +1163,13 @@ pub enum Error {
     Beyond(String, String, String),
     /// A fact names a relation, the one given as written, `:grocery/done`,
     /// that no `claim` declares.
-    #[error("{0} is a relation no concept declares: declare it, `{claim}`", claim = declaration(.0))]
+    #[error("{0} is a relation no concept declares: {instead}", instead = match .0.as_str() {
+        ":syntax-form" => "it is what a rule about syntax reads while a text is expanded, \
+                           `(rule … (?form :syntax-form `(app/greet ?who)))`, and nothing of it is \
+                           stored"
+            .to_string(),
+        name => format!("declare it, `{}`", declaration(name)),
+    })]
     Undeclared(String),
     /// `:in` or `:deduced`, the one given, where a relation is read: it
     /// stands after the one relation of a fact, and a fact of several
@@ -1604,21 +1616,6 @@ pub enum Error {
         }
     )]
     TwoWritten(String, String, String),
-    /// A premise that elects, `(?t :todo/rank (max ?r))`, of a relation
-    /// used with no star: the read is of the last value alone, so there
-    /// is nothing to elect among, and the election would count a value a
-    /// concurrent write lost to the relation's own. Read `:in _` it is
-    /// refused alike: the greatest of the layers' values is elected in a
-    /// concept's head. The premise as written, the relation and the
-    /// electing word.
-    #[error(
-        "{0} elects by `{2}` where {1} has no star, and so reads the last value alone: take the \
-         `{2}` away and keep the rest as it is, or read every value, `{claim}*`. \
-         The `{2}` of its values in several layers is elected in a head, `(rule (deduce (?e :my/pick \
-         {{:v ({2} ?v)}})) (?e {claim} ?v :in ?layer))`",
-        claim = .1.trim_end_matches('!')
-    )]
-    ElectsOne(String, String, String),
     /// A choice ranked where no order of its cases is known: the concept is
     /// stored without one, or two orders of it are stored. What ranks, `(max
     /// ?p)` or `(?p > :low)`, the variable and the choice.

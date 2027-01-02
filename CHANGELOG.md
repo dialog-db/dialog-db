@@ -208,6 +208,117 @@ Only a program that uses the Rust API meets these:
 - A premise read as a whole number or a decimal, `uint` with `decimal`, gives a
   stored 1.5 as 1 ([#1844](https://github.com/dialog-db/dialog-db/issues/1844)).
 
+### A count, a set, a `max` or a `min` stands in no fact that is read
+
+[#2892](https://github.com/dialog-db/dialog-db/pull/2892)
+
+`(select (item:2 :grocery/tag* (max ?tag)))` answered the greatest tag, and
+`count` there answered a fact nobody stored, `(item:2 :grocery/tag* 2)`. A rule
+refused the same words unless the fact said two things, where `max` was taken.
+They mean one thing everywhere now: they gather in what a rule concludes or a
+`select` answers, and after `=`.
+
+What this changes for you:
+
+- `(count ?n)`, `(distinct ?n)`, `(max ?n)` and `(min ?n)` in a fact that is
+  read are refused like any other word nobody knows there, in a `select` of one
+  fact and in a fact that says several things too. Write
+  `(select {:tag (max ?tag)} (item:2 :grocery/tag* ?tag))`, or among the
+  conditions of a rule `(?p :post/tag* ?each) (?last = (max ?each))`.
+- The answer of such a `select` is a record, and no longer a fact.
+- In Rust, `Error::ElectsOne` is gone: nothing reaches it.
+
+Nothing stored changes, and a stored rule runs as it did.
+
+Why: a fact says a value, and what is gathered is a value of no fact.
+
+### A refusal is said in the words of the text it refuses
+
+[#2894](https://github.com/dialog-db/dialog-db/pull/2894)
+
+Some refusals quoted a form of the engine nobody had written, named a step of
+our plan, or said that something was missing and not what.
+
+What this changes for you:
+
+- `(unless (?p :person/nick (option ?k)))`, an `unless` in an `unless`, a count
+  in a view's markup, a count of a constant, `(concept … :the :app.todo/x)`,
+  `:in session`, `(?p :person/phone _)` of a keyed collection, `:syntax-form`
+  read as a fact, a fact with `_` or a variable nothing gives a value, and a
+  `select` of a fact that names no subject are each told with what to write.
+- So are a member a record doesn't have, a relation no concept declares in a
+  rule that counts, two kinds of value read into one variable, and a record or a
+  set with `...` right after the tag in a view's markup.
+- `(unless (?p :person/address {:city "Oslo"}))` is refused as before, and no
+  longer told to name the record first, `(?address = {:city "Oslo"})`. That is
+  only the record with no other member, so a person in Oslo with a street was
+  let through. It says to ask for it in a rule of its own.
+- `starts-with` is no longer listed among the formulas, as no rule can say it.
+  The refusal shows `text-like`.
+- What is refused stays the same.
+
+Why: a message is read by who wrote the text, and has to help them.
+
+### Breaking: two rules for one name both answer, and who writes the second is told
+
+([#2885](https://github.com/dialog-db/dialog-db/pull/2885))
+Rules for one name stay in force side by side until one is uninstalled, whatever
+they build. A rule that built a list, or a record with a list, a set or a count
+in it, took the place of the one before it, in the session that had written both
+and nowhere else: once the space was opened again, and on every other device, a
+second such rule stood beside the first as any other rule does.
+
+A name without a star says that there is one value, so a second rule for it is
+told of, when it is saved:
+
+> `:team/size` already has a rule, and both answer now: a subject that both are
+> for gets its value from one of them. To replace it with this one, `(?team
+> :team/size (count ?p))`: `(uninstall deduce:1:…)`. If they are for different
+> subjects, leave both
+
+What this changes for you:
+
+- To replace a rule that builds a list or a record, uninstall the old one. The
+  warning shows the line. Until then a read of the name finds one of the two
+  values for each subject, and one with a star, `:team/people*`, finds both.
+- Two such rules for one name in one document are taken, with a warning. They were
+  refused as `ShapeError::Redefined`, which now speaks of two views only. Views
+  are as before: the one stored last is drawn.
+- `assert` of a value that a rule builds as a list or a record is taken, with the
+  warning it has beside a count. It was refused in the session that wrote the
+  rule.
+- A view that reads a name with two such rules shows what a read of the name
+  answers. After the space was opened again it showed what the rule stored last
+  says, for every subject. Where the device holds nothing of the space yet,
+  such a page of every subject may wait for one wave of fetches more than it
+  did: what the rules count says which of them gives a subject its value, also
+  where the page doesn't show it.
+- The rules of one name are read side by side, where one was read after the
+  other, so a read of a name with several rules waits for fewer waves of fetches.
+  Where such names build on one another, this is so for the first three.
+- A rule that is no view is taken beside a view of the same name, with the
+  warning. The page draws the view, and a select that asks for no `:html` finds
+  what both say. Such a rule took the view's place, or was refused, by what it
+  built.
+- A list or a page that a second rule would have built of its own value is refused
+  where it is written, `ShapeError::Recursive`, as before.
+- Nothing is said of the same rule written again, of a name with a star, of two
+  rules that give one and the same constant, of two that each speak of another
+  subject by name, or of a rule that reads the name it concludes beside the one
+  it starts from. Two rules that exclude each other by their conditions are
+  warned of: Dialog does not work out that they never meet.
+- The warning is asked for beside what a save waits for, so a save waits for no
+  wave of fetches more. Saving a second rule may fetch one block more.
+
+Why: what a space answers follows from the rules it holds, and not from which
+session wrote them.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten, and what is stored is read as before. A space where
+  two such rules were written in different sessions holds both already, and both
+  answer as they did there. One session no longer takes the first back.
+
 ### Breaking: a comparison that can never hold is refused
 
 [#2884](https://github.com/dialog-db/dialog-db/pull/2884).

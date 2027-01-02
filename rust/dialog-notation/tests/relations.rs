@@ -257,7 +257,7 @@ fn it_refuses_what_a_claim_does_not_say() -> Result<()> {
     );
     let refused = refusals("(select (?i :grocery/card {:colour ?c}))")?;
     assert!(
-        matches!(refused.as_slice(), [Error::Refused(message)] if message.contains("the member :colour")),
+        matches!(refused.as_slice(), [Error::Refused(message)] if message.contains("has the member `:colour`")),
         "{refused:?}"
     );
     let refused = refusals("(select (:inbox ?relation ?value))")?;

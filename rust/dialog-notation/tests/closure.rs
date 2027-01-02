@@ -290,11 +290,10 @@ fn it_names_a_reads_layer_as_written_and_keeps_one_identity_whatever_names_it() 
             "(rule (deduce (?t :p/x {{:n ?n}})) (?t :todo/count ?n) (?t :todo/title ?v :in ?l) {body})"
         ));
         // The layer is the title's own value, an entity and a text at
-        // once: Dialog-DB's type inference refuses the rule, naming the
-        // layer `?l` as written, never `?v`.
+        // once: the refusal names the layer `?l` as written, never `?v`.
         assert!(
             matches!(&refused, Err(Error::Refused(said))
-                if said.contains("variable ?l has conflicting kinds")),
+                if said.contains("?l is a") && said.contains("no value is both")),
             "{body}: {refused:?}"
         );
     }

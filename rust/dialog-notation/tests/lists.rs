@@ -935,16 +935,11 @@ const BOARD_LISTS: &str = r#"
   (?b :board/open true) (?l :list/board ?b) (?l :list/name ?ln))
 "#;
 
-/// What a shaped rule cannot read, and two rules of one document that
-/// keep one relation as a shape, are refused where they are checked,
-/// each by its own variant, and nothing of the document that holds one
-/// is written:
+/// A shaped rule that reads its own value is refused where it is checked, by
+/// its own variant, and nothing of the document that holds it is written.
 ///
-/// - a shaped rule that reads its own value;
-/// - a second shaped rule of a relation in the same document.
-///
-/// In a later document, another rule of the relation supersedes the
-/// first and is warned of, and the same rule again is no other rule.
+/// Two shaped rules of one relation are taken, in one document or in two: both
+/// stay in force, and who writes the second is told.
 #[dialog_common::test]
 async fn it_refuses_a_shaped_read_it_cannot_keep_and_writes_nothing() -> Result<()> {
     let own = "(rule (deduce (?b :board/page {:title ?bn :seen [... (distinct {:title ?t})]}))
@@ -953,84 +948,80 @@ async fn it_refuses_a_shaped_read_it_cannot_keep_and_writes_nothing() -> Result<
                   (?b :board/name _) (?l :list/board ?b) (?l :list/name ?ln))";
     let other = "(rule (deduce (?b :board/page {:names [... (distinct ?ln)]}))
                    (?b :board/name _) (?l :list/board ?b) (?l :list/name ?ln))";
-    let refused_as = |text: &str, refused: &[Error]| match text {
-        _ if text == own => matches!(refused,
-            [Error::Shape(ShapeError::Recursive { relation, .. })] if relation == "app.board/page"),
-        _ => matches!(refused,
-            [Error::Shape(ShapeError::Redefined { relation })] if relation == "app.board/page"),
-    };
     let twice = format!("{page}\n{other}");
-    for text in [own, twice.as_str()] {
-        let mut analyzer = Analyzer::new()?;
-        let checked = check(&analyzer, &format!("{BOARD_LISTS}\n{text}"));
-        analyzer.applied(&checked);
-        let refused: Vec<Error> = checked
-            .refusals()
-            .filter_map(|diagnostic| diagnostic.refusal.clone())
-            .collect();
-        assert!(refused_as(text, &refused), "{text}: {refused:?}");
+    let text = own;
+    let mut analyzer = Analyzer::new()?;
+    let checked = check(&analyzer, &format!("{BOARD_LISTS}\n{text}"));
+    analyzer.applied(&checked);
+    let refused: Vec<Error> = checked
+        .refusals()
+        .filter_map(|diagnostic| diagnostic.refusal.clone())
+        .collect();
+    assert!(
+        matches!(refused.as_slice(),
+            [Error::Shape(ShapeError::Recursive { relation, .. })] if relation == "app.board/page"),
+        "{text}: {refused:?}"
+    );
 
-        let (operator, peer) = test_session_with_peer().await;
-        let repo = test_repo(&operator, &peer).await;
-        let branch = repo.branch("main").open().perform(&operator).await?;
-        let mut analyzer = Analyzer::new()?;
-        let applied = submit(
+    let (operator, peer) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &peer).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    let mut analyzer = Analyzer::new()?;
+    let applied = submit(
+        &mut analyzer,
+        &branch,
+        &operator,
+        &format!("{BOARD_LISTS}\n{text}"),
+    )
+    .await;
+    assert!(
+        matches!(&applied, Err(ApplyError::Refused(diagnostic))
+            if matches!(diagnostic.refusal, Some(Error::Shape(_)))),
+        "{text}: {applied:?}"
+    );
+    assert_eq!(
+        submit(
             &mut analyzer,
             &branch,
             &operator,
-            &format!("{BOARD_LISTS}\n{text}"),
+            "(concept :rule/source :the dialog.rule/source :as any) (select (?r :rule/source ?v))"
         )
-        .await;
-        assert!(
-            matches!(&applied, Err(ApplyError::Refused(diagnostic))
-                if matches!(diagnostic.refusal, Some(Error::Shape(_)))),
-            "{text}: {applied:?}"
-        );
-        assert_eq!(
-            submit(
-                &mut analyzer,
-                &branch,
-                &operator,
-                "(concept :rule/source :the dialog.rule/source :as any) (select (?r :rule/source ?v))"
-            )
-            .await?
-            .0,
-            Vec::<String>::new(),
-            "{text}: nothing written"
-        );
-    }
+        .await?
+        .0,
+        Vec::<String>::new(),
+        "{text}: nothing written"
+    );
 
-    // In a later document, the same rule again says nothing, and another
-    // rule supersedes the first, as a document defined again does, with
-    // a warning that says so.
+    let analyzer = Analyzer::new()?;
+    let both = check(&analyzer, &format!("{BOARD_LISTS}\n{twice}"));
+    let said: Vec<&str> = both
+        .diagnostics()
+        .iter()
+        .map(|it| it.message.as_str())
+        .collect();
+    ensure!(
+        both.refusals().next().is_none()
+            && matches!(said.as_slice(), [said] if said.contains("two rules of this text")),
+        "{said:?}"
+    );
+
+    // In a later document the rule takes nothing back either.
     let mut analyzer = Analyzer::new()?;
     let first = check(&analyzer, &format!("{BOARD_LISTS}\n{page}"));
     analyzer.applied(&first);
-    ensure!(
-        first.refusals().next().is_none(),
-        "{:?}",
-        first.diagnostics()
-    );
-    let warned = |checked: &dialog_notation::Checked| {
-        checked
-            .diagnostics()
-            .iter()
-            .filter(|said| said.message.contains("supersedes"))
-            .count()
-    };
-    let again = check(&analyzer, page);
-    analyzer.applied(&again);
-    ensure!(
-        again.refusals().next().is_none() && warned(&again) == 0,
-        "{:?}",
-        again.diagnostics()
-    );
-    let superseding = check(&analyzer, other);
-    ensure!(
-        superseding.refusals().next().is_none() && warned(&superseding) == 1,
-        "{:?}",
-        superseding.diagnostics()
-    );
+    for text in [page, other] {
+        let then = check(&analyzer, text);
+        analyzer.applied(&then);
+        ensure!(
+            then.refusals().next().is_none()
+                && !then
+                    .steps()
+                    .iter()
+                    .any(|step| matches!(step, Step::Unrule(_))),
+            "{text}: {:?}",
+            then.diagnostics()
+        );
+    }
     Ok(())
 }
 
