@@ -208,6 +208,30 @@ Only a program that uses the Rust API meets these:
 - A premise read as a whole number or a decimal, `uint` with `decimal`, gives a
   stored 1.5 as 1 ([#1844](https://github.com/dialog-db/dialog-db/issues/1844)).
 
+### A count, a set, a `max` or a `min` stands in no fact that is read
+
+[#2892](https://github.com/dialog-db/dialog-db/pull/2892)
+
+`(select (item:2 :grocery/tag* (max ?tag)))` answered the greatest tag, and
+`count` there answered a fact nobody stored, `(item:2 :grocery/tag* 2)`. A rule
+refused the same words unless the fact said two things, where `max` was taken.
+They mean one thing everywhere now: they gather in what a rule concludes or a
+`select` answers, and after `=`.
+
+What this changes for you:
+
+- `(count ?n)`, `(distinct ?n)`, `(max ?n)` and `(min ?n)` in a fact that is
+  read are refused like any other word nobody knows there, in a `select` of one
+  fact and in a fact that says several things too. Write
+  `(select {:tag (max ?tag)} (item:2 :grocery/tag* ?tag))`, or among the
+  conditions of a rule `(?p :post/tag* ?each) (?last = (max ?each))`.
+- The answer of such a `select` is a record, and no longer a fact.
+- In Rust, `Error::ElectsOne` is gone: nothing reaches it.
+
+Nothing stored changes, and a stored rule runs as it did.
+
+Why: a fact says a value, and what is gathered is a value of no fact.
+
 ### Breaking: a comparison that can never hold is refused
 
 [#2884](https://github.com/dialog-db/dialog-db/pull/2884).

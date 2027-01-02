@@ -508,7 +508,6 @@ impl Error {
             Error::SeveralWritten(a, b, instead) => Error::SeveralWritten(a, b, instead),
             Error::GathersOne(a, b, c) => Error::GathersOne(a, say(&b), say(&c)),
             Error::TwoWritten(a, b, c) => Error::TwoWritten(a, say(&b), say(&c)),
-            Error::ElectsOne(form, relation, word) => Error::ElectsOne(say(&form), relation, word),
             Error::Unranked(a, b, c) => Error::Unranked(a, b, c),
             Error::NoCase(a, b, c) => Error::NoCase(say(&a), b, c),
             Error::RankedApart(a, b, c) => Error::RankedApart(say(&a), b, c),
@@ -1603,21 +1602,6 @@ pub enum Error {
         }
     )]
     TwoWritten(String, String, String),
-    /// A premise that elects, `(?t :todo/rank (max ?r))`, of a relation
-    /// used with no star: the read is of the last value alone, so there
-    /// is nothing to elect among, and the election would count a value a
-    /// concurrent write lost to the relation's own. Read `:in _` it is
-    /// refused alike: the greatest of the layers' values is elected in a
-    /// concept's head. The premise as written, the relation and the
-    /// electing word.
-    #[error(
-        "{0} elects by `{2}` where {1} has no star, and so reads the last value alone: take the \
-         `{2}` away and keep the rest as it is, or read every value, `{claim}*`. \
-         The `{2}` of its values in several layers is elected in a head, `(rule (deduce (?e :my/pick \
-         {{:v ({2} ?v)}})) (?e {claim} ?v :in ?layer))`",
-        claim = .1.trim_end_matches('!')
-    )]
-    ElectsOne(String, String, String),
     /// A choice ranked where no order of its cases is known: the concept is
     /// stored without one, or two orders of it are stored. What ranks, `(max
     /// ?p)` or `(?p > :low)`, the variable and the choice.

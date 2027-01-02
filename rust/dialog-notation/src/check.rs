@@ -2049,7 +2049,6 @@ mod tests {
             Error::SeveralWritten(..) => "several-written",
             Error::GathersOne(..) => "gathers-one",
             Error::TwoWritten(..) => "two-written",
-            Error::ElectsOne(..) => "elects-one",
             Error::Unranked(..) => "unranked",
             Error::NoCase(..) => "no-case",
             Error::RankedApart(..) => "ranked-apart",
