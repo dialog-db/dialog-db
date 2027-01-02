@@ -243,19 +243,18 @@ async fn it_spreads_an_item_at_each_key_it_stands_at() -> Result<()> {
     Ok(())
 }
 
-/// `list` is no word of a rule: each spelling of it is refused with the spread
-/// that says it.
+/// A list says what it goes by with `:by`: each other spelling of it is refused
+/// with the list to write.
 #[dialog_common::test]
-fn it_refuses_a_list_with_the_spread_that_says_it() -> Result<()> {
-    let spread = "`(list ?t :by ?at)`";
+fn it_refuses_a_list_that_says_its_order_otherwise() -> Result<()> {
+    let list = "`(list ?x :by ?at)`";
     for (value, beside, says) in [
-        ("(list ?t :by ?at)", "", spread),
-        ("(list {?at ?t})", "", spread),
-        ("{:all (list {?at ?t})}", "", spread),
-        ("(list {:of ?t :order ?at})", "", spread),
-        ("(list ?t)", "", spread),
-        ("?xs", "(?xs = (list {?at ?t}))", spread),
-        ("?xs", "(?xs = (list {:of ?t :order ?at}))", spread),
+        ("(list {?at ?t})", "", list),
+        ("{:all (list {?at ?t})}", "", list),
+        ("(list {:of ?t :order ?at})", "", list),
+        ("(list ?t)", "", list),
+        ("?xs", "(?xs = (list {?at ?t}))", list),
+        ("?xs", "(?xs = (list {:of ?t :order ?at}))", list),
     ] {
         let rule = of_entries(value, beside);
         let checked = check(&Analyzer::new()?, &format!("{ENTRIES} {rule}"));

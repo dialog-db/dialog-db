@@ -245,6 +245,20 @@ pub enum ShapeError {
         /// What it goes by.
         key: String,
     },
+    /// A record of one entry after `...` in a tuple a condition reads by,
+    /// `(?s :s/any [?a ... {?k ?v}])`: a condition takes no list apart by rows.
+    #[error(
+        "{0}: `...` takes one collection, and in a condition that is what the tuple holds from \
+         there on: write `... ?rest`, and `(?rest collection-member ?item)` for each of its items"
+    )]
+    KeyedRead(String),
+    /// A list or a set of elements in markup with no `...` before it, as it is
+    /// written: an element holds its rows, and no list of them.
+    #[error(
+        "{0} in an element: an element holds the rows themselves, so write `...` before what \
+         gathers them, `[:ul ... {0}]`"
+    )]
+    Undotted(String),
     /// A list that says no order, or goes by what is no variable.
     #[error(
         "{0}: a list says what is in it and the one variable it goes by, `(list ?x :by ?at)`; what \
@@ -627,6 +641,8 @@ impl ShapeError {
                 row: say(&row),
                 key,
             },
+            ShapeError::KeyedRead(said) => ShapeError::KeyedRead(say(&said)),
+            ShapeError::Undotted(rows) => ShapeError::Undotted(say(&rows)),
             ShapeError::Unlisted(list) => ShapeError::Unlisted(say(&list)),
             ShapeError::ListInSet { said, list, row } => ShapeError::ListInSet {
                 said: say(&said),

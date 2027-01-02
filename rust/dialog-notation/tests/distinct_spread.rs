@@ -1,5 +1,5 @@
 //! The rows of a set are spelled `... (distinct ROW)`, and a keyed spread,
-//! `... {?at ROW}`, stands in the order of any value its rows read.
+//! `... (list ROW :by ?at)`, stands in the order of any value its rows read.
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -276,7 +276,7 @@ async fn it_leaves_out_what_shows_a_missing_value_wherever_the_list_stands() -> 
         let shows = |rows: &str| format!("{before}<ul>{rows}</ul>{after}");
         // A set stands in the order of what its rows show, a keyed list where
         // no row has a key in the order of the things.
-        let keyed = view.contains("{?n");
+        let keyed = view.contains(":by ?n");
         assert_eq!(
             page.poll(&notebook).await?,
             shows(match keyed {
@@ -480,7 +480,7 @@ async fn it_puts_a_row_that_lacks_its_value_first() -> Result<()> {
 fn it_refuses_a_spread_that_says_no_rows_or_no_order() {
     for key in ["m", "a", "zz", "y"] {
         let refused = steps(&format!(
-            "(?p :t/a _) (?p :t/a ?a) (?p :t/log {{?k ?m}}) (unless (?m :t/a ?y)) (?v = [:ul ... {{?{key} [:li {{:of ?m}}]}}])"
+            "(?p :t/a _) (?p :t/a ?a) (?p :t/log {{?k ?m}}) (unless (?m :t/a ?y)) (?v = [:ul ... (list [:li {{:of ?m}}] :by ?{key})])"
         ));
         assert!(
             matches!(&refused, Err(Error::Shape(ShapeError::Unkeyed(_, given))) if given == key),
@@ -528,7 +528,7 @@ fn it_refuses_a_fold_nothing_works_out() -> Result<()> {
         assert_eq!(alone.is_none(), advised, "{fold}: {alone:?}");
         for rows in [
             format!("... (distinct {fold})"),
-            format!("... {{?k {fold}}}"),
+            format!("... (list {fold} :by ?k)"),
             format!("... (distinct [?g {fold} [{fold}]])"),
         ] {
             // A part of a row gathers a count and a set, as a member does.
