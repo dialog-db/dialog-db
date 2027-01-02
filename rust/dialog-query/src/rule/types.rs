@@ -3453,9 +3453,7 @@ mod tests {
             stands
         }
         let mut ctx = Context::new();
-        let vars: Vec<VarId> = (0..12)
-            .map(|_| ctx.fresh(crate::type_system::Primitive::ALL))
-            .collect();
+        let vars: Vec<VarId> = (0..12).map(|_| ctx.fresh(Primitive::ALL)).collect();
         let mut seed = 7usize;
         let mut draw = |below: usize| {
             seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345) & 0x7fff_ffff;

@@ -778,7 +778,7 @@ impl Waits {
                 let narrowing = match rivalled {
                     true => {
                         let found = &suppliers;
-                        narrowing(index, &values, found, premises, needs, open, bound, looks)?
+                        narrowing(&values, found, premises, needs, open, bound, looks)?
                     }
                     false => Vec::new(),
                 };
@@ -910,10 +910,10 @@ fn is_narrowed(premise: &Premise, bound: &Environment) -> bool {
 
 /// The reads that narrow what `suppliers` read, as each is itself of something
 /// known and shares a variable with one of them, or with a read between the
-/// two. None that reads one of `values`, those the premise at `reader` reads,
-/// and none beside a supplier that is of something known already.
+/// two. None that reads one of `values`, those the reader that waits reads,
+/// and none beside a supplier that is of something known already. The reader
+/// reads `values` itself, so it is none of them either.
 fn narrowing(
-    reader: usize,
     values: &[String],
     suppliers: &[usize],
     premises: &[Premise],
@@ -932,8 +932,7 @@ fn narrowing(
         next += 1;
         looks.spend(open.len())?;
         for index in open.iter().copied() {
-            if index == reader
-                || reached.contains(&index)
+            if reached.contains(&index)
                 || narrowing.contains(&index)
                 || members(&premises[index]).is_none()
                 || needs[index]
