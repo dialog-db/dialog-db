@@ -1,5 +1,5 @@
-//! Which layer a premise of a definition reads: the one it names, every
-//! layer where it says `:in _`, the channel for a `!`, and the primary,
+//! Which layer a premise of a definition reads: the one it names, any
+//! where it says `:in _`, the channel for a `!`, and the primary,
 //! `:memory`, where it says nothing, whatever reads the definition (#1261).
 //! What a definition concludes is in the primary where its head names no
 //! layer, and a read `:in` one finds what is concluded there beside what is
@@ -56,6 +56,7 @@ async fn reads_every_layer_where_a_premise_says_so<E: Writer>(
             assert_eq!(
                 answers(&mut notebook, &select).await?,
                 [
+                    format!(r#"(t:1 :c/{concept}* {{:v "memory"}})"#),
                     format!(r#"(t:1 :c/{concept}* {{:v "session"}})"#),
                     format!(r#"(t:2 :c/{concept}* {{:v "alone"}})"#),
                     format!(r#"(t:3 :c/{concept}* {{:v "only"}})"#),

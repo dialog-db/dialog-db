@@ -592,11 +592,22 @@ impl Claims {
 
     /// The parts of a rule or an effect.
     fn rule(&self, shown: &Definition, types: Types) -> Rule {
+        let mut named = Vec::new();
+        shown.form().variables(&mut named);
+        // A layer that nothing else names is any, `_`. An author who named it
+        // has the name back from the map, as of any variable used once.
+        let any = |layer: &Syntax| match layer {
+            Syntax::Variable(name) => named.iter().filter(|other| *other == name).count() == 1,
+            _ => false,
+        };
         let fact = |fact: &Fact, role| Member {
             word: None,
-            written: self
-                .fact(fact, role, types)
-                .map(|said| Written::Fact(Box::new(said))),
+            written: self.fact(fact, role, types).map(|mut said| {
+                if matches!(role, Role::Read) && any(&said.layer) {
+                    said.layer = Syntax::Blank;
+                }
+                Written::Fact(Box::new(said))
+            }),
             primitive: Some(fact.form()),
             together: Vec::new(),
         };
@@ -672,6 +683,16 @@ impl Claims {
     /// where an author writes no such fact.
     fn fact(&self, fact: &Fact, role: Role, types: Types) -> Option<Said> {
         if fact.deduced.is_some() {
+            return None;
+        }
+        // A read of one value in the layer `_` elects it across every layer,
+        // which an author's `:in _` does not: the primitive form alone says it.
+        // Whether there is one is the same of either.
+        if matches!(role, Role::Read)
+            && fact.layer == Syntax::Blank
+            && !matches!(fact.selector, Pick::Many)
+            && crate::phase::written_type(&fact.is).map_or(&fact.is, |(_, is)| is) != &Syntax::Blank
+        {
             return None;
         }
         let (the, is) = match &fact.the {

@@ -33,6 +33,10 @@ use dialog_query::query::Output as _;
 use dialog_query::{Any, AttributeQuery, InductiveRule, Term};
 use dialog_repository::{Branch, CommitError, Download};
 
+#[path = "support/elects.rs"]
+mod elects;
+use elects::elects;
+
 #[path = "support/session.rs"]
 mod session;
 use session::Notebook;
@@ -762,6 +766,7 @@ where
     let claims = "(concept :m/text :the app.m/v :as text)
         (concept :o/any :the app.o/any :as text)
         (rule (deduce (?t :o/any ?v)) (?t :m/text ?v :in _))";
+    let claims = elects("", claims);
     let written = |is: &str| Value::String(is.into());
     for head in ["(?x :m/text ?k :in _)", "(?x :o/any ?k :in _)"] {
         for layer in [None, Some("memory:a"), Some("session:"), Some("session:s")] {
