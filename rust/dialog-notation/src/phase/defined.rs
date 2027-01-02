@@ -198,7 +198,7 @@ impl Making {
                 fact.is = open(&fact.is);
                 self.fact(&fact, fact.layer.clone()).map(Some)
             }
-            Premise::Type { kind, .. } if kind == "any" => Ok(None),
+            Premise::Type { kind, .. } if *kind == Syntax::Reference("any".into()) => Ok(None),
             Premise::Type { .. } => self.shape(&premise.form()).map(Some),
             Premise::Constraint { left, name, right } => {
                 let right = match name.as_str() {

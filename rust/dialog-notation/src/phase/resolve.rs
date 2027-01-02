@@ -582,7 +582,8 @@ fn together(
     at_members(tied_to_what_no_unless_holds(&asked, relations))?;
     at_members(super::view::made_of_no_such_value(&asked, relations))?;
     at_members(read_as_disjoint_types(&premises, relations))?;
-    at_members(super::view::never_ordered(&asked, relations))
+    at_members(super::view::never_ordered(&asked, relations))?;
+    at_members(lists_what_no_read_holds(&asked, relations))
 }
 
 /// What `core` writes that its premises, `when` once resolved, give no
@@ -2071,7 +2072,7 @@ impl Met {
             let names = self.classes.iter().filter(|(_, of)| **of == class);
             for (name, _) in names {
                 if let Some(kind) = narrowing(name, always)? {
-                    let of = Syntax::Variable(name.clone());
+                    let (kind, of) = (Syntax::Reference(kind), Syntax::Variable(name.clone()));
                     typed.push(Premise::Type { kind, of });
                     break;
                 }
@@ -2408,6 +2409,7 @@ impl Guards<'_> {
                 Premise::Constraint { left, name, right } if name == "=" => {
                     Some([listings(left), listings(right)].concat())
                 }
+                Premise::Type { .. } => Some(listings(&premise.form())),
                 _ => None,
             })
             .flatten()
@@ -3953,11 +3955,18 @@ fn unlisted(
     // claims list.
     let typed_by: Vec<(String, Type)> = when
         .iter()
-        .filter_map(|premise| match premise {
-            Premise::Fact(fact) => Some(&fact.is),
-            _ => None,
+        .flat_map(|premise| match premise {
+            Premise::Fact(fact) => listings(&fact.is),
+            Premise::Type { .. } => listings(&premise.form()),
+            _ => Vec::new(),
         })
-        .flat_map(listings)
+        .collect();
+    // One that stands alone, `(#[:open :done] ?v)`, says it of the value
+    // whichever fact reads it.
+    let alone: Vec<(String, Type)> = when
+        .iter()
+        .filter(|premise| matches!(premise, Premise::Type { .. }))
+        .flat_map(|premise| listings(&premise.form()))
         .collect();
     for (name, kind) in &typed_by {
         add(&mut bound, name, Bound::Read(kind));
@@ -3975,7 +3984,8 @@ fn unlisted(
                 for claim in relations.kept_under(attribute) {
                     let mut found = Vec::new();
                     kinds(&fact.is, claim.written(), &mut found);
-                    let typed = listings(&fact.is);
+                    let mut typed = listings(&fact.is);
+                    typed.extend(alone.iter().cloned());
                     found.retain(|(name, _)| !typed.iter().any(|(listed, _)| listed == name));
                     for (name, kind) in found {
                         add(&mut bound, &name, Bound::Read(kind));
@@ -5208,6 +5218,13 @@ pub(crate) fn variable_types(
     for (name, kind, _) in claimed(&written, relations, typed_by) {
         claimed_kinds.entry(name).or_default().push(kind);
     }
+    // A choice that stands alone, `(#[:open :done] ?v)`, says which cases the
+    // value is one of.
+    for form in premises.iter().filter(|form| listing(form).is_some()) {
+        for (name, kind) in listings(form) {
+            claimed_kinds.entry(name).or_default().push(kind);
+        }
+    }
     claimed_kinds
         .into_iter()
         .map(|(name, kinds)| (name, met_types(kinds)))
@@ -5488,6 +5505,55 @@ pub(crate) fn tied_across_number_types(
     refused
 }
 
+/// Each choice that stands alone among `premises`, `(#[:open :done] ?v)`, one
+/// under `unless` too, with a case that what `?v` is read as does not hold: it
+/// is refused as one written where the value is read ([`Type::misfit`]).
+pub(crate) fn lists_what_no_read_holds(
+    premises: &[Syntax],
+    relations: &Relations,
+) -> Vec<(Syntax, Error)> {
+    let alone = |form: &Syntax| listing(form).is_some();
+    let absent = |form: &Syntax| match form {
+        Syntax::Application(_, operand) if form.applies() == Some("unless") => {
+            operand.items.clone()
+        }
+        _ => Vec::new(),
+    };
+    let mut asked: Vec<(&Syntax, Vec<Syntax>, Vec<Syntax>)> = Vec::new();
+    for premise in premises {
+        let within = match alone(premise) {
+            true => vec![premise.clone()],
+            false => absent(premise).into_iter().filter(alone).collect(),
+        };
+        if !within.is_empty() {
+            let beside = [premises, &absent(premise)].concat();
+            let beside = beside.into_iter().filter(|form| !alone(form)).collect();
+            asked.push((premise, within, beside));
+        }
+    }
+    let mut refused = Vec::new();
+    for (premise, within, beside) in asked {
+        let beside: Vec<Syntax> = (beside.iter().flat_map(members_of))
+            .map(|member| member.form)
+            .collect();
+        let types = super::view::types_written(&beside, relations);
+        for form in within {
+            let Some((_, Syntax::Variable(name))) = listing(&form) else {
+                continue;
+            };
+            let kinds = match types.get(name) {
+                Some(super::view::Bound::Typed(kind)) => std::slice::from_ref(kind),
+                Some(super::view::Bound::All(kinds)) => kinds.as_slice(),
+                _ => continue,
+            };
+            if let Some(why) = kinds.iter().find_map(|kind| kind.misfit(&form)) {
+                refused.push((premise.clone(), Error::Refused(why)));
+            }
+        }
+    }
+    refused
+}
+
 /// The first premise of `premises` that must hold and reads one value
 /// through claims of two types no value is of, with the refusal of it:
 /// `(?p :a/n ?x) (?q :a/i ?x)`, or `(?p :a/n ?x) (?q :a/i ?y) (?x = ?y)`,
@@ -5539,6 +5605,13 @@ pub(crate) fn read_as_disjoint_types(
     let mut listed: std::collections::BTreeMap<String, Vec<(Syntax, String, Type, usize)>> =
         Default::default();
     for (at, premise) in premises.iter().enumerate() {
+        if listing(premise).is_some() {
+            for (name, kind) in listings(premise) {
+                let read = (premise.clone(), format!("?{name}"), kind, at);
+                listed.entry(find(&root, &name)).or_default().push(read);
+            }
+            continue;
+        }
         let members = super::read::split(premise, &Vec::new())
             .unwrap_or_else(|_| vec![Member::at(premise.clone(), Vec::new())]);
         for member in &members {

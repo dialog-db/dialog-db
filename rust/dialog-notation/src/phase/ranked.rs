@@ -680,7 +680,8 @@ fn given(premises: &[Syntax]) -> BTreeSet<String> {
     for premise in &premises {
         let known = premise.applies() == Some("unless")
             || formula_parts(premise).is_some()
-            || fact_parts(premise).is_some();
+            || fact_parts(premise).is_some()
+            || listing(premise).is_some();
         if !known {
             given.extend(fold::names(premise));
         }
