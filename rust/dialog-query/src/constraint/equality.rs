@@ -9,9 +9,10 @@
 //! builds. Where the other side is bound instead, the pattern takes that
 //! value apart and binds the variables inside it.
 
+use std::collections::HashSet;
 use std::fmt;
 
-use crate::corpus::Type as ValueType;
+use crate::corpus::{Composite, Type as ValueType};
 use crate::pattern::{Made, Pattern};
 use crate::rule::types::TypeEnv;
 use crate::selection::Match;
@@ -60,6 +61,10 @@ pub struct Equality {
     pub this: Pattern,
     /// The right-hand parameter of the equality constraint
     pub is: Pattern,
+    /// The variables after `...` in a tuple of it that another premise reads
+    /// too ([`Self::meeting`]). Part of a plan, and never of what is stored.
+    #[serde(skip)]
+    meets: Vec<String>,
 }
 
 /// The kind a side of an equality has: a leaf's own, and any composite's
@@ -70,6 +75,16 @@ fn kind_of(side: &Pattern) -> Option<Kind> {
         Pattern::Term(term) => term.kind(),
         _ => Some(Kind::from(ValueType::Composite)),
     }
+}
+
+/// The set whose members, in the order it keeps them, are the items of the
+/// tuple `value`: what a tuple that gathers that set holds of it.
+fn as_set(value: &Value) -> Option<Value> {
+    let Value::Composite(tuple) = value else {
+        return None;
+    };
+    let set = Composite::set(tuple.items()).ok()?;
+    (tuple.is_tuple() && set.items().eq(tuple.items())).then_some(Value::Composite(set))
 }
 
 /// Whether a bind took: `false` for a value the term's type does not
@@ -138,6 +153,7 @@ impl Equality {
         Self {
             this: equal(self.this),
             is: equal(self.is),
+            meets: self.meets,
         }
     }
 
@@ -226,6 +242,7 @@ impl Equality {
         Self {
             this: Pattern::Term(this),
             is: Pattern::Term(is),
+            meets: Vec::new(),
         }
     }
 
@@ -235,7 +252,52 @@ impl Equality {
         Self {
             this: this.into(),
             is: is.into(),
+            meets: Vec::new(),
         }
+    }
+
+    /// This equality, which finds in a tuple it takes apart what each variable
+    /// of `read` stands for after `...`, where other premises read that
+    /// variable: the items there as a tuple, and as a set where they are the
+    /// members of one in its order.
+    ///
+    /// `[9 ... ?rest]` builds one tuple from the tuple `["a" "b"]` and from the
+    /// set `#{"a" "b"}`, so `?list = [9 ... ?rest]` holds of both. Which of
+    /// them `?rest` is, the premise that reads it says, whether it runs before
+    /// or after this. Where no other reads it, it is the tuple.
+    pub(crate) fn meeting(mut self, read: &HashSet<String>) -> Self {
+        let runs = self.tuple_runs().into_iter().map(str::to_string);
+        self.meets = runs.filter(|name| read.contains(name)).collect();
+        self
+    }
+
+    /// The variables that stand after `...` in a tuple of either side.
+    pub(crate) fn tuple_runs(&self) -> Vec<&str> {
+        let mut runs = Vec::new();
+        self.this.tuple_runs(&mut runs);
+        self.is.tuple_runs(&mut runs);
+        runs
+    }
+
+    /// `row`, which `self` extended `base` to, with the others it holds of:
+    /// each where a variable it [meets](Self::meeting) is the set of the items
+    /// that `row` holds as a tuple.
+    fn met(&self, base: &Match, row: Match) -> Vec<Match> {
+        let mut rows = vec![row];
+        for name in &self.meets {
+            if base.get(name).is_some() {
+                continue;
+            }
+            let set = (rows[0].value_of(name)).and_then(as_set);
+            if let Some(set) = set {
+                let others = rows.clone().into_iter().map(|mut row| {
+                    row.rebind(name, set.clone());
+                    row
+                });
+                rows.extend(others.collect::<Vec<_>>());
+            }
+        }
+        rows
     }
 
     /// Returns the schema for this constraint.
@@ -387,8 +449,16 @@ impl Equality {
                         }
                     }
                     (this, is) => {
-                        if let Some(extension) = Self::unify(base, this, is, &outgrown)? {
-                            yield extension;
+                        if self.meets.is_empty() {
+                            if let Some(extension) = Self::unify(base, this, is, &outgrown)? {
+                                yield extension;
+                            }
+                        } else if let Some(extension) =
+                            Self::unify(base.clone(), this, is, &outgrown)?
+                        {
+                            for row in self.met(&base, extension) {
+                                yield row;
+                            }
                         }
                     }
                 }
@@ -471,9 +541,48 @@ impl Display for Equality {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::corpus::Composite;
-    use crate::corpus::Type as ValueType;
     use futures_util::TryStreamExt;
+
+    /// A tuple taken apart gives what its `...` took as a tuple, and where
+    /// another premise reads that variable also as the set of it, if the items
+    /// are the members of one in its order.
+    #[dialog_common::test]
+    async fn it_meets_a_set_with_what_a_tuple_took() -> Result<(), EvaluationError> {
+        let text = |items: &[&str]| -> Vec<Value> {
+            items.iter().map(|it| Value::String((*it).into())).collect()
+        };
+        let tuple = |items: Vec<Value>| Value::from(Composite::tuple(items).expect("a tuple"));
+        let set = |items: Vec<Value>| Value::from(Composite::set(items).expect("a set"));
+        let run = crate::pattern::ListPattern::tuple([]).with_run(Term::var("rest"));
+        let equality = Equality::between(Term::<Any>::var("all"), Pattern::List(run));
+        let read = HashSet::from(["rest".to_string()]);
+        for (items, sorted) in [
+            (vec!["a", "b"], true),
+            (vec![], true),
+            (vec!["b", "a"], false),
+            (vec!["a", "a"], false),
+        ] {
+            let taken = tuple(text(&items));
+            let mut expected = vec![taken.clone()];
+            let mut row = Match::new();
+            row.bind(&Term::var("all"), taken.clone())?;
+            for met in [false, true] {
+                let equality = match met {
+                    true => equality.clone().meeting(&read),
+                    false => equality.clone(),
+                };
+                if met && sorted {
+                    expected.push(set(text(&items)));
+                }
+                let rows: Vec<Match> = equality.evaluate(row.clone().seed()).try_collect().await?;
+                let rests: Vec<Value> = (rows.iter())
+                    .filter_map(|row| row.value_of("rest").cloned())
+                    .collect();
+                assert_eq!(rests, expected, "{items:?}");
+            }
+        }
+        Ok(())
+    }
 
     /// The operand of a quotient reads any whole number, as the float nearest
     /// it (#2154), where a variable that is a float is joined with the exact

@@ -21,11 +21,11 @@ pub(crate) use plan::{apply_types, field_kind};
 use crate::attribute::query::AttributeQuery;
 use crate::attribute::query::all::pushes_interval;
 use crate::concept::query::ConceptQuery;
-use crate::constraint::Constraint;
+use crate::constraint::{Constraint, Equality};
 use crate::error::{Infeasible, TypeError};
 use crate::formula::query::FormulaQuery;
 use crate::negation::Negation;
-use crate::pattern;
+use crate::pattern::{self, Pattern};
 use crate::proposition::Proposition;
 use crate::rule::deductive::rename::{Rename, rename_premises};
 use crate::rule::types::TypeEnv;
@@ -254,6 +254,7 @@ impl Planner {
         // up front, before ordering. Inference is order-independent
         // (per-premise unification).
         let types = self.narrow()?;
+        meet(&mut self.premises);
 
         let conclusions = mem::take(&mut self.conclusions);
         let env = scope.clone();
@@ -513,6 +514,107 @@ fn awaited_layers(premises: &[Premise]) -> Vec<Option<&str>> {
     layers
         .map(|layer| layer.filter(|layer| named.contains(*layer)))
         .collect()
+}
+
+/// Tell each equality of `premises` that takes a tuple apart which variables
+/// after its `...` another premise reads ([`Equality::meeting`]).
+fn meet(premises: &mut [Premise]) {
+    let gathers = |premise: &Premise| {
+        equality(premise).is_some_and(|equality| !equality.tuple_runs().is_empty())
+    };
+    if !premises.iter().any(gathers) {
+        return;
+    }
+    let read = read(premises);
+    for premise in premises {
+        if let Premise::Assert(Proposition::Constraint(Constraint::Equality(equality))) = premise {
+            *equality = equality.clone().meeting(&read);
+        }
+    }
+}
+
+/// The equality `premise` is, where it must hold.
+fn equality(premise: &Premise) -> Option<&Equality> {
+    match premise {
+        Premise::Assert(Proposition::Constraint(Constraint::Equality(equality))) => Some(equality),
+        _ => None,
+    }
+}
+
+/// The variables whose values `premises` read, or work out of what they read:
+/// every one but those only a tuple taken apart gives, after its `...`. An
+/// optional read gives a row whatever its variable is, so it says nothing of
+/// what the variable is.
+fn read(premises: &[Premise]) -> HashSet<String> {
+    let mut read: HashSet<String> = HashSet::new();
+    for premise in premises {
+        let says = match premise {
+            Premise::Assert(
+                Proposition::Attribute(_) | Proposition::Formula(_) | Proposition::Concept(_),
+            ) => true,
+            _ => false,
+        };
+        if says {
+            let (binds, _) = categorize(
+                &premise.schema(),
+                &premise.parameters(),
+                false,
+                &Environment::new(),
+            );
+            let parameters = premise.parameters();
+            let optional: HashSet<&str> = (parameters.iter())
+                .filter(|(_, term)| term.is_optional())
+                .filter_map(|(_, term)| term.name())
+                .collect();
+            let binds = binds.iter().filter(|name| !optional.contains(name));
+            read.extend(binds.map(String::from));
+        }
+    }
+    // What an equality gives of what is read is read too.
+    let equalities = premises.iter().filter_map(equality);
+    let mut sides: Vec<(&Pattern, &Pattern)> = equalities
+        .flat_map(|equality| {
+            [
+                (&equality.this, &equality.is),
+                (&equality.is, &equality.this),
+            ]
+        })
+        .collect();
+    spread(&mut read, &sides);
+    // So is what equals a map or a list, a value of its own kind. What its
+    // parts are that does not say, so only what equals the whole is told.
+    read.extend(sides.iter().filter_map(|(of, is)| {
+        let whole = of.as_term()?.name()?;
+        is.as_term().is_none().then(|| whole.to_string())
+    }));
+    sides.retain(|(_, is)| is.as_term().is_some());
+    spread(&mut read, &sides);
+    read
+}
+
+/// Add to `read` what each of `sides`, a side of an equality and the other,
+/// gives of a side that is read: every variable of the other but those after
+/// the `...` of a tuple.
+fn spread(read: &mut HashSet<String>, sides: &[(&Pattern, &Pattern)]) {
+    loop {
+        let before = read.len();
+        for (of, is) in sides {
+            let said = of.as_term().is_some_and(|term| match term.name() {
+                Some(name) => read.contains(name),
+                None => matches!(term, Term::Constant(_)),
+            });
+            if said {
+                let mut runs = Vec::new();
+                is.tuple_runs(&mut runs);
+                let names = is.terms().into_iter().filter_map(Term::name);
+                let given = names.filter(|name| !runs.contains(name));
+                read.extend(given.map(String::from));
+            }
+        }
+        if read.len() == before {
+            return;
+        }
+    }
 }
 
 /// The sides of the comparison `premise` is, where it is one that must hold.

@@ -20,12 +20,12 @@ const STORED: &str = r#"
 
 async fn open() -> Result<Notebook> {
     let mut notebook = Notebook::open().await?;
-    notebook.submitted(STORED).await?;
+    notebook.submit(STORED).await?;
     Ok(notebook)
 }
 
 async fn answers(notebook: &mut Notebook, text: &str) -> Result<Vec<String>> {
-    let (mut rows, _) = notebook.submitted(text).await.context(text.to_string())?;
+    let (mut rows, _) = notebook.submit(text).await.context(text.to_string())?;
     rows.sort();
     Ok(rows)
 }
@@ -87,6 +87,66 @@ async fn it_takes_the_members_of_a_set_wherever_dots_stand() -> Result<()> {
         assert_eq!(
             answers(&mut notebook, &select).await?,
             [format!("{{:v {one}}}")],
+            "{select}"
+        );
+    }
+    Ok(())
+}
+
+/// `[9 ... ?rest]` is one tuple of the tuple `["a" "b"]` and of the set `#{"a"
+/// "b"}`, so a tuple that is read is equal to it whichever of them another
+/// condition reads, in whatever order the conditions stand. Where none does,
+/// `?rest` is the tuple.
+#[dialog_common::test]
+async fn it_compares_a_tuple_with_the_collection_read_beside_it() -> Result<()> {
+    let mut notebook = open().await?;
+    let facts = r#"
+        (concept :l/all :the demo.l/all :as any)
+        (concept :l/rest :the demo.l/rest :as any)
+        (assert (l:1 :l/all [9 "a" "b"])) (assert (l:2 :l/all [9 "b" "a"])) (assert (l:3 :l/all [9]))
+        (assert (r:1 :l/rest ["a" "b"])) (assert (r:2 :l/rest #{"b" "a"}))
+        (assert (r:3 :l/rest ["b" "a"])) (assert (r:4 :l/rest #{})) (assert (r:5 :l/rest []))"#;
+    answers(&mut notebook, facts).await?;
+    let pairs = [
+        "[l:1 r:1]",
+        "[l:1 r:2]",
+        "[l:2 r:3]",
+        "[l:3 r:4]",
+        "[l:3 r:5]",
+    ];
+    for premises in [
+        "(?l :l/all ?all) (?r :l/rest ?rest) (?all = [9 ... ?rest])",
+        "(?r :l/rest ?rest) (?all = [9 ... ?rest]) (?l :l/all ?all)",
+        "(?all = [9 ... ?rest]) (?l :l/all ?all) (?r :l/rest ?rest)",
+        "(?l :l/all [9 ... ?rest]) (?r :l/rest ?rest)",
+        "(?r :l/rest ?same) (?l :l/all ?all) (?all = [9 ... ?rest]) (?rest = ?same)",
+    ] {
+        let select = format!("(select [?l ?r] {premises})");
+        assert_eq!(answers(&mut notebook, &select).await?, pairs, "{select}");
+    }
+    // Read of the same entity, and of one that is named.
+    answers(&mut notebook, r#"(assert (l:1 :l/rest #{"a" "b"}))"#).await?;
+    for premises in [
+        "(?l :l/rest ?rest) (?l :l/all ?all) (?all = [9 ... ?rest])",
+        "(l:1 :l/rest ?rest) (?l :l/all ?all) (?all = [9 ... ?rest])",
+    ] {
+        let select = format!("(select [?l] {premises})");
+        assert_eq!(
+            answers(&mut notebook, &select).await?,
+            ["[l:1]"],
+            "{select}"
+        );
+    }
+    for premises in [
+        "(?l :l/all ?all) (?all = [9 ... ?rest])",
+        "(?l :l/all [9 ... ?rest])",
+        "(?l :l/all ?all) (?all = [9 ... ?rest]) (?all = [?n ... ?other])",
+        "(?l :l/all ?all) (?all = [9 ... ?rest]) (?rest = ?same)",
+    ] {
+        let select = format!("(select [?l ?rest] {premises})");
+        assert_eq!(
+            answers(&mut notebook, &select).await?,
+            [r#"[l:1 ["a" "b"]]"#, r#"[l:2 ["b" "a"]]"#, "[l:3 []]"],
             "{select}"
         );
     }
