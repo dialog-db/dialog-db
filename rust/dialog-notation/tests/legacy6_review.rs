@@ -412,11 +412,6 @@ async fn it_computes_float_arithmetic_on_operands_as_stored() -> Result<()> {
     ];
     for (_infix, name, op, op64) in ops {
         let (a, c, narrow) = telling(op, op64);
-        let cell = match name {
-            "math-quotient" => ":by",
-            "math-product" => ":times",
-            _ => ":with",
-        };
         let mut notebook = notebook(&[
             ("xyz.a/f2", "x:1", Value::Float(a)),
             ("xyz.r/f2", "x:1", Value::Float(op64(a, c))),
@@ -427,11 +422,8 @@ async fn it_computes_float_arithmetic_on_operands_as_stored() -> Result<()> {
         let c = c as u64;
         let premises = "(?p :a/f2 ?x) (?p :r/f2 ?r)";
         for (formula, expected) in [
-            (format!("({{:of ?x {cell} {c}}} {name} ?r)"), ["x:1"]),
-            (
-                format!("(unless ({{:of ?x {cell} {c}}} {name} ?r))"),
-                ["x:2"],
-            ),
+            (format!("([?x {c}] {name} ?r)"), ["x:1"]),
+            (format!("(unless ([?x {c}] {name} ?r))"), ["x:2"]),
         ] {
             let read = asking(&format!("{premises} {formula}"));
             let expected = set(&expected);

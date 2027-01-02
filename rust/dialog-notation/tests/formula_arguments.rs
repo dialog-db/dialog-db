@@ -27,14 +27,17 @@ const CONCEPTS: &str = "
     (concept :n/kept :the xyz.n/kept :as any)
     (concept :rule/invalid :the dialog.rule/invalid :as text)";
 
-/// Each formula whose two values are not alike: the engine's name, its cells
-/// with what each is given, how it is written, and what it gives.
-fn uneven() -> [(
+/// The engine's name of a formula, its cells with what each is given, how it
+/// is written, and what it gives.
+type Uneven = (
     &'static str,
     [(&'static str, Json); 2],
     &'static str,
     &'static str,
-); 10] {
+);
+
+/// Each formula whose two values are not alike.
+fn uneven() -> [Uneven; 10] {
     let float = |number: f64| json!({ "float:": number });
     let text = |text: &str| json!(text);
     [
