@@ -34,6 +34,10 @@ use dialog_query::rule::canonical::{Label, Trigger};
 use dialog_repository::Branch;
 use std::collections::BTreeSet;
 
+#[path = "support/elects.rs"]
+mod elects;
+use elects::elects;
+
 #[path = "support/driven.rs"]
 mod driven;
 #[path = "support/session.rs"]
@@ -1540,7 +1544,7 @@ async fn an_old_form_rule_loads<S: PeerSpace + 'static>(
 where
     Peer<S, Session>: Writer,
 {
-    let old = one_induced(OLD_FLIP)?;
+    let old = one_induced(&elects(CLAIMS, OLD_FLIP))?;
     assert!(old.label().is_empty());
     let entity = old.this();
     assert_eq!(entity.to_string(), OLD_FLIP_RULE, "the rule stored before");

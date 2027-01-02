@@ -9,7 +9,7 @@
 //! of the key by a relation of its name. What a rule concludes for an entry
 //! is no fact of that relation, so only where no rule concludes one.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Context as _, Result, ensure};
 use dialog_corpus::{Cardinality, Changes, Statement as _, Update as _, Value};
@@ -210,7 +210,12 @@ async fn it_elects_for_one_key_what_the_whole_collection_elects() -> Result<()> 
                 for key in keys {
                     let one = format!("(select (?x :m/{claim} {{{key} ?v}}{within}))");
                     let mut each = BTreeMap::new();
-                    for row in rows(&stacks[1], &author, &one, &operator).await? {
+                    // Two layers that hold one value are one row of the two
+                    // joined, and `5.0` is the number `5` is.
+                    let told = rows(&stacks[1], &author, &one, &operator).await?;
+                    let told: BTreeSet<String> =
+                        told.iter().map(|row| row.replace("5.0", "5")).collect();
+                    for row in told {
                         let of = row.split(' ').next().unwrap_or_default().to_string();
                         *each.entry(of).or_default() += 1;
                     }
@@ -222,7 +227,7 @@ async fn it_elects_for_one_key_what_the_whole_collection_elects() -> Result<()> 
                 let both: usize = both.sum();
                 let [one, other] = keys;
                 let join = format!(
-                    "(select [?x ?v] (?x :m/{claim} {{{one} ?v}}{within}) (?x :m/{claim} {{{other} ?w}}{within}))"
+                    "(select [?x ?v ?w] (?x :m/{claim} {{{one} ?v}}{within}) (?x :m/{claim} {{{other} ?w}}{within}))"
                 );
                 let found = rows(&stacks[1], &author, &join, &operator).await?.len();
                 joined += found;

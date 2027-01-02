@@ -330,8 +330,8 @@ pub enum ShapeError {
     /// ?x)`, and outside markup their set, `(distinct ?x)` (the
     /// maintainer, 2026-12-13: "use either something like (max ?s) or
     /// (distinct ?s) … so you conform to singular relation"). A read `:in`
-    /// a free layer is many however it elects (R45): the layer is bound,
-    /// or read `:in _`.
+    /// a free layer, `_` or a variable nothing else binds, is many however it
+    /// elects (R45): the layer is named, or bound.
     #[error(
         "?{0} can take several values for one subject, and the relation is written as one. To keep \
          each of them, a rule writes the relation with a star, `:my/relation*`. To keep one, \
@@ -341,10 +341,9 @@ pub enum ShapeError {
          relation named with no `*`, for its last value; show each as a row of a spread, in markup an \
          element a row, `[:ul ... (distinct [:li ?{0}])]`, and elsewhere `[... (distinct ?{0})]`; or \
          gather them into one value, how many there are, `(count ?{0})`, or outside markup \
-         their set, `(distinct ?{0})`. Where ?{0} is read `:in` a layer nothing else binds, \
-         it is read in every layer, one value a layer, elected or not: bind the layer by \
-         another premise to read that layer's, or read it `:in _` for one value elected \
-         across every layer"
+         their set, `(distinct ?{0})`. Where ?{0} is read `:in _`, or `:in` a \
+         variable nothing else binds, it is read in every layer, one value a layer: name the \
+         layer, `:in :session`, or bind it by another premise, to read that layer's"
     )]
     Undetermined(String),
     /// An entry of a keyed collection holding one value a key whose value,
@@ -358,9 +357,9 @@ pub enum ShapeError {
          `:my/collection*`. To keep one, read ?{0} of a relation named with no `*`, for its last value, or of a \
          collection named with no `*`, at the key the head writes; or conclude one of them, \
          `(max ?{0})` or `(min ?{0})`, how many there are, `(count ?{0})`, or their set, \
-         `(distinct ?{0})`, in the head of a rule of their own, and read that. Where ?{0} is read `:in` a layer nothing else binds, it is read in every layer, \
-         one value a layer: bind the layer by another premise to read that layer's, or read it \
-         `:in _` for one value elected across every layer"
+         `(distinct ?{0})`, in the head of a rule of their own, and read that. Where ?{0} is read `:in _`, or `:in` a \
+         variable nothing else binds, it is read in every layer, one value a layer: name the \
+         layer, `:in :session`, or bind it by another premise, to read that layer's"
     )]
     UndeterminedEntry(String),
     /// A spread in a view's markup whose row is no element, the spread
@@ -2890,10 +2889,14 @@ pub(crate) fn selected(tree: &Syntax) -> Option<Read<'_>> {
     read_of(read)
 }
 
-/// Whether a read `:in` `layer` finds what is concluded: one of every
-/// layer, or of the primary, which a read naming no layer is.
+/// Whether a read `:in` `layer` finds what is concluded: one of any
+/// layer, `_` under whichever name it has, or of the primary, which a read
+/// naming no layer is.
 fn everywhere(layer: &Syntax) -> bool {
-    *layer == Syntax::Blank || layer.as_label() == Some(crate::primitive::MEMORY)
+    let unwritten = |name: &String| crate::syntax::unwritten(name);
+    *layer == Syntax::Blank
+        || matches!(layer, Syntax::Variable(name) if unwritten(name))
+        || layer.as_label() == Some(crate::primitive::MEMORY)
 }
 
 /// `premise` as an author writes it, `(?t :todo/card ?card)`, and not as
