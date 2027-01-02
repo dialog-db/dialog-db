@@ -210,7 +210,7 @@ Only a program that uses the Rust API meets these:
 
 ### Breaking: an `unless` takes one fact
 
-[#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM).
+[#2870](https://github.com/dialog-db/dialog-db/pull/2870).
 
 `(unless A B)` read as "not both" and meant "neither". It is refused, and the
 error shows both ways to say it:
@@ -27894,7 +27894,7 @@ and names the rule.
   form. A migration may write such a value again, and then stores one fact more,
   `dialog.migration/written-again`, which says so to the other devices. An
   earlier build of 0.6 reads both as any other.
-- **An `unless` of several facts** (#PRNUM) changes no stored rule: one was always
+- **An `unless` of several facts** (#2870) changes no stored rule: one was always
   stored with an `unless` for each, so a rule that is stored, came from a peer
   or was moved from 0.5 answers as it did. The exception is a macro stored by a
   build of 0.6 before its release that writes one: its use is refused, with the
