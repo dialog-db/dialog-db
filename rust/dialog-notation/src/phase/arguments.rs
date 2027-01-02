@@ -8,10 +8,12 @@
 
 use dialog_corpus::Value;
 use dialog_query::formula::arguments::{Arguments, arguments};
+use dialog_query::formula::name::engine;
 
 use crate::Error;
 use crate::syntax::Syntax;
 
+use super::primitive::{CONSTRAINTS, Selector};
 use super::{apply_parts, member, member_key};
 
 /// What `input` gives the formula `name`, each by its cell. `None` where the
@@ -115,10 +117,19 @@ pub(crate) fn of_cells(name: &str, mut cell: impl FnMut(&str) -> Option<Syntax>)
     Some(as_written(&written, [cell(one)?, cell(two)?]))
 }
 
-/// Whether `name` is a formula of two arguments. A list before one is what it
-/// is given, also where it takes them by name and is refused the list.
-pub(crate) fn two(name: &str) -> bool {
-    arguments(name).is_some()
+/// Whether a list before `name` is what a formula is given: one of two
+/// arguments, also where it takes them by name and is refused the list, or one
+/// there is none of, a name mistyped or a newer release's.
+pub(crate) fn takes_list(name: &str) -> bool {
+    let known = || {
+        engine(name).is_some()
+            || CONSTRAINTS.contains(&name)
+            || Selector::of(name).is_some()
+            || crate::compile::cells(name).is_some()
+            || crate::supplied::NAMES.contains(&name)
+            || name == "count"
+    };
+    arguments(name).is_some() || !known()
 }
 
 /// Whether the formula `name` takes its arguments in a list.
