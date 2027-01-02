@@ -35,7 +35,7 @@
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use dialog_corpus::Value;
 use dialog_query::DeductiveRule;
@@ -175,6 +175,37 @@ pub struct Shaped {
     /// Whether a premise of it, or of a rule put in it, reads another
     /// shape's value as it is stored where its rule could not be put in.
     pub(crate) held: bool,
+    /// What was found out of it, once for it and its copies.
+    once: Once,
+}
+
+/// A shape that says this, or that places one that does, cannot be lowered in
+/// the crate's own tests. No form is known that compiles and cannot be.
+#[cfg(test)]
+pub(crate) const UNLOWERED: &str = "a text that cannot be lowered";
+
+/// What is found out of a shape when it is asked. It follows from the rest of
+/// the shape, so two that are the same but for it are equal.
+#[derive(Clone, Default)]
+struct Once(Arc<Found>);
+
+#[derive(Default)]
+struct Found {
+    lowers: OnceLock<Result<(), ShapeError>>,
+    #[cfg(feature = "repository")]
+    weight: OnceLock<usize>,
+}
+
+impl PartialEq for Once {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl std::fmt::Debug for Once {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Once")
+    }
 }
 
 impl Shaped {
@@ -2385,6 +2416,7 @@ impl Shaped {
             replaced: None,
             reads: BTreeSet::new(),
             held: false,
+            once: Once::default(),
         })
     }
 
@@ -2528,8 +2560,30 @@ impl Shaped {
     /// here, so a shape the check keeps is kept when it runs
     /// (`design/views/differential-subscriptions.md`, §2, "Accepted is
     /// kept").
+    ///
+    /// It is found once for a shape and its copies.
     pub(crate) fn lowerable(&self) -> Result<(), ShapeError> {
+        self.once.0.lowers.get_or_init(|| self.lowers()).clone()
+    }
+
+    /// Whether it was found already whether it can be lowered.
+    #[cfg(all(test, feature = "repository"))]
+    pub(crate) fn is_lowered(&self) -> bool {
+        self.once.0.lowers.get().is_some()
+    }
+
+    /// How much it weighs by `weigh`, found once for it and its copies.
+    #[cfg(feature = "repository")]
+    pub(crate) fn weight(&self, weigh: impl Fn(&Self) -> usize) -> usize {
+        *self.once.0.weight.get_or_init(|| weigh(self))
+    }
+
+    fn lowers(&self) -> Result<(), ShapeError> {
         let unlowered = |error: &dyn std::fmt::Display| ShapeError::Unlowered(error.to_string());
+        #[cfg(test)]
+        if format!("{self:?}").contains(UNLOWERED) {
+            return Err(unlowered(&UNLOWERED));
+        }
         let mut subjects = vec![self.constant().cloned()];
         if self.constant().is_none() {
             let probe = "dialog:shape-probe"

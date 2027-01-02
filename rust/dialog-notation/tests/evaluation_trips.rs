@@ -1949,6 +1949,42 @@ async fn it_waits_no_longer_to_follow_a_view_than_to_keep_one() -> Result<()> {
     Ok(())
 }
 
+/// A page over a record with two rules opens, on a replica that holds nothing,
+/// in one round trip more than over one with one rule: no rule can be laid out
+/// in the page for all of them, so it reads what they conclude, as a page over
+/// any other name with two rules does.
+#[tokio::test(start_paused = true)]
+async fn it_opens_a_page_over_a_record_of_two_rules_in_one_trip_more() -> Result<()> {
+    let _alone = simulation::counting().await;
+    let claims = "(concept :k400/card :the app.k400/card :as any)
+        (concept :k400/view :the app.k400/view :as {:html any})";
+    let one = "(rule (deduce (?t :k400/card {:n ?v :all (count ?x)})) (?t :k7/v ?v) (?t :k8/v ?x))";
+    let two = "(rule (deduce (?t :k400/card {:n ?v :all (count ?x)})) (?t :k7/v ?v) (?t :k9/v ?x))";
+    let page = "(view/html (?t :k400/view [:p ?n]) (?t :k400/card {:n ?n}))";
+    let mut waited = Vec::new();
+    for rules in [one.to_string(), format!("{one}\n{two}")] {
+        let text = format!("{claims}\n{rules}\n{page}");
+        let device = device(Before::Evaluated, &text, 1, true).await?;
+        let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+        for told in [device.claims.as_str(), claims] {
+            let told = compiler::check(&analyzer, told);
+            assert_eq!(told.refusals().next(), None);
+            analyzer.applied(&told);
+        }
+        let live = Live::from(&device.branch);
+        simulation::lockstep(true);
+        let started = tokio::time::Instant::now();
+        let shown = "(select (id:7-3 :k400/view {:html ?html}))";
+        let mut followed = live.follow(&analyzer, shown, &device.session).await?;
+        let first = followed.poll(&device.session).await?;
+        assert!(matches!(first, Shown::Drawn { .. }), "{first:?}");
+        waited.push(started.elapsed().as_millis());
+        simulation::lockstep(false);
+    }
+    assert_eq!(waited, [5, 6]);
+    Ok(())
+}
+
 /// The first select of a value a rule builds waits no longer for what it
 /// gathers, by the program that wrote the rule: it knows which rules the select
 /// goes through and what they read, and asks for all of it at once. One that

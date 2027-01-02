@@ -315,7 +315,7 @@ impl Foreseen {
         }
         #[cfg(test)]
         tests::COMPILED.with(|compiled| compiled.set(compiled.get() + 1));
-        crate::compile::compiled_with(tree, analyzer.shapes())
+        crate::compile::compiled_with(tree, analyzer.shapes(), crate::phase::compile::Lowers::Now)
     }
 
     /// Keep `shaped`, which the form at `at` defines, under `analyzer`.
@@ -409,7 +409,11 @@ mod tests {
         assert!((2..=3).contains(&again), "{again} compiled again");
         for (at, tree) in trees.iter().enumerate() {
             let kept = foreseen.steps(at, tree, &analyzer)?;
-            let anew = crate::compile::compiled_with(tree, analyzer.shapes())?;
+            let anew = crate::compile::compiled_with(
+                tree,
+                analyzer.shapes(),
+                crate::phase::compile::Lowers::Now,
+            )?;
             assert_eq!(said(&kept), said(&anew), "{tree}");
         }
         assert_eq!(
