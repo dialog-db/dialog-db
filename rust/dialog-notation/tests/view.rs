@@ -2290,7 +2290,7 @@ async fn it_spreads_what_the_entity_of_an_entry_holds() -> Result<()> {
     for (inner, spread, items) in [
         (
             "(?c :room/log {?k ?m})",
-            "... {?k [:li ?x]}",
+            "... (list [:li ?x] :by ?k)",
             "<li>two</li><li>one</li><li>two</li>",
         ),
         (
@@ -3713,7 +3713,7 @@ async fn asks_a_row_of_a_key_what_is_said_of_its_entry(mut part: Part) -> Result
         for (spread, entry) in [
             ("(distinct ROW)", false),
             ("(distinct ROW)", true),
-            ("{?k ROW}", false),
+            ("(list ROW :by ?k)", false),
         ] {
             for counts in [false, true] {
                 let inner = match counts {
@@ -3958,7 +3958,7 @@ async fn it_finds_the_rows_of_a_list_by_no_order_of_names() -> Result<()> {
             format!("({entry} :s/name {name})"),
             format!("({entry} :s/by {room})"),
             format!("({room} :s/tag* ?t)"),
-            format!("(?view = [:main ... {{{key} [:li {name} ... (distinct [:b ?t])]}}])"),
+            format!("(?view = [:main ... (list [:li {name} ... (distinct [:b ?t])] :by {key})])"),
         ];
         let read: Vec<&str> = read.iter().map(String::as_str).collect();
         // What an entry is by has to be there: it leads from the entry to the

@@ -355,7 +355,7 @@ fn it_refuses_a_repeat_that_is_no_spread() -> Result<()> {
         .next()
         .and_then(|diagnostic| diagnostic.refusal.clone());
     assert!(
-        matches!(&refusal, Some(Error::Refused(why)) if why.contains("?title")),
+        matches!(&refusal, Some(Error::Shape(ShapeError::Undetermined(name))) if name == "title"),
         "[... {{:title ?title}}]: {refusal:?}"
     );
     assert!(refused.steps().is_empty(), "nothing is installed");
@@ -400,7 +400,7 @@ fn it_refuses_a_keyed_spread_whose_key_is_no_entrys() -> Result<()> {
         let refused = check(
             &analyzer,
             &format!(
-                "(rule (deduce (?b :board/titles {{:titles [... {{?{key} {{:title ?title}}}}]}}))
+                "(rule (deduce (?b :board/titles {{:titles (list {{:title ?title}} :by ?{key})}}))
                    (?b :board/name _) (?b :board/name ?name) (?t :todo/board ?b)
                    (?t :todo/title ?title))"
             ),

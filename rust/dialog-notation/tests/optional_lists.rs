@@ -455,7 +455,7 @@ fn it_says_what_to_write() -> Result<()> {
         ),
         (
             "(rule (deduce (?l :list/all (list %note :by ?name))) ROWS)",
-            "`... {?name ?note}`|`... {?name (option ?note)}`",
+            "`... (list ?note :by ?name)`|`... (list (option ?note) :by ?name)`",
         ),
     ] {
         let text = filled(rule, false);

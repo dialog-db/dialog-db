@@ -343,7 +343,7 @@ fn list_page(list: &str, name: &str, todos: &[(&str, &str)]) -> String {
     format!(r#"({list} :list/page {{:html [:section [:h1 "{name}"] [:ul{rows}]]}})"#)
 }
 
-/// The fixture's `:list/page`, as written: its `... {?position [:li …]}` spreads
+/// The fixture's `:list/page`, as written: its `... (list [:li …] :by ?position)` spreads
 /// the item once for each entry of the list's `:list/item`, the premise
 /// only the repeated markup names, in the order of the entries' keys, so
 /// by position. A todo put at a position between the others is shown
