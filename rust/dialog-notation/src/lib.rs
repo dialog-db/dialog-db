@@ -265,6 +265,7 @@ pub use parse::{Parsed, parse, parse_document, parse_written};
 pub use pattern::collected::CollectedError;
 pub use print::print;
 pub use relate::Meta;
+pub use rule::is_question;
 pub use syntax::{Parameters, Said, Syntax};
 #[cfg(feature = "repository")]
 pub use syntax_rules::{StoredRules, check, check_forms, check_trees};
@@ -382,6 +383,7 @@ impl Error {
             Error::SeveralUnless(written, each, both) => {
                 Error::SeveralUnless(say(&written), say(&each), both.map(|both| say(&both)))
             }
+            Error::TestsItself(a) => Error::TestsItself(a),
             Error::Unshown(a, fact) => Error::Unshown(say(&a), fact.map(|fact| say(&fact))),
             Error::Lacking(a, keys) => Error::Lacking(say(&a), keys),
             Error::Beyond(a, keys, wider) => Error::Beyond(say(&a), keys, wider),
@@ -1119,6 +1121,13 @@ pub enum Error {
         }
     )]
     Unshown(String, Option<String>),
+    /// A query that tests, under `unless`, for a fact that it concludes: it
+    /// would take away what it gives, so it answers nothing.
+    #[error(
+        "`{0}` concludes what its own `unless` tests for, and so takes away what it just gave: \
+         conclude it under another name, or test there for a relation the query does not conclude"
+    )]
+    TestsItself(String),
     /// A `select` of a fact with conditions after it, the fact as written,
     /// and the select that says what each answer is in its place.
     #[error(

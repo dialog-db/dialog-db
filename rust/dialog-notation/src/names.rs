@@ -73,7 +73,7 @@ use crate::phase::primitive::{Fact, The};
 use crate::store::Read;
 use crate::supplied::stored::{stored_form, tidy};
 use crate::supplied::ungathered::ungathered;
-use crate::syntax::Syntax;
+use crate::syntax::{ASK, Syntax};
 use crate::syntax_rules::{StoredRules, check, check_forms, is_marked};
 use crate::view::shape::is_view;
 use crate::written::Segment;
@@ -1015,7 +1015,7 @@ fn subjects(trees: &[Syntax]) -> BTreeSet<Entity> {
     let mut found = BTreeSet::new();
     let mut open: Vec<&Syntax> = trees
         .iter()
-        .filter(|tree| matches!(tree.applies(), Some("assert" | "retract" | "select")))
+        .filter(|tree| matches!(tree.applies(), Some("assert" | "retract" | ASK)))
         .collect();
     while let Some(part) = open.pop() {
         if let Syntax::Application(operator, operand) = part {

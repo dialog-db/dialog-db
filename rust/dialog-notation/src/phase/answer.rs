@@ -27,7 +27,7 @@ use std::collections::BTreeSet;
 use dialog_corpus::Value;
 
 use crate::Error;
-use crate::syntax::{Parameters, Syntax};
+use crate::syntax::{ASK, Parameters, Syntax};
 use crate::view::shape::ShapeError;
 use crate::view::shape::branches::{Branches, Names, Premises, rooting};
 use crate::written::Segment;
@@ -45,7 +45,7 @@ const ROW_FIELD: &str = "is";
 /// The head of the select `tree` and its premises, where its first part is a
 /// record or a list.
 pub(crate) fn head(tree: &Syntax) -> Option<(&Syntax, &[Syntax])> {
-    if tree.applies() != Some("select") {
+    if tree.applies() != Some(ASK) {
         return None;
     }
     let (first, premises) = tree.operand()?.items.split_first()?;
@@ -69,7 +69,7 @@ pub(crate) fn gathers(tree: &Syntax) -> bool {
 /// The refusal of the select `tree` whose first part is no head and has
 /// premises after it: it shows the record to write in its place.
 pub(crate) fn headless(tree: &Syntax) -> Option<Error> {
-    if tree.applies() != Some("select") || head(tree).is_some() {
+    if tree.applies() != Some(ASK) || head(tree).is_some() {
         return None;
     }
     let operand = tree.operand()?;
@@ -181,7 +181,7 @@ pub(super) fn untagged(name: &str) -> String {
 /// each answer is a fact, which shows the entity it is of.
 pub(crate) fn of_any(tree: &Syntax) -> Option<Syntax> {
     let fact = match tree.operand()?.items.as_slice() {
-        [fact] if tree.applies() == Some("select") && is_fact(fact) => fact,
+        [fact] if tree.applies() == Some(ASK) && is_fact(fact) => fact,
         _ => return None,
     };
     let Syntax::Application(subject, operand) = fact else {
@@ -193,7 +193,7 @@ pub(crate) fn of_any(tree: &Syntax) -> Option<Syntax> {
         return None;
     }
     let named = Syntax::Application(Box::new(made("of")), operand.clone());
-    (**subject == Syntax::Blank).then(|| apply("select", vec![named]))
+    (**subject == Syntax::Blank).then(|| apply(ASK, vec![named]))
 }
 
 /// Whether `item` is a primitive resolver fact, `(_ claim-one {…})`.
@@ -367,6 +367,17 @@ fn present(tree: &Syntax, over: &str) -> Syntax {
     })
 }
 
+/// The fact that `relation` of `subject` is `value`.
+fn apply_parts_of(subject: Syntax, relation: &Syntax, value: Syntax) -> Syntax {
+    Syntax::Application(
+        Box::new(subject),
+        Parameters {
+            items: vec![relation.clone(), value],
+            ..Parameters::default()
+        },
+    )
+}
+
 /// `(subject :relation value)`.
 fn fact(subject: &Syntax, relation: &str, value: Syntax) -> Syntax {
     Syntax::Application(
@@ -503,7 +514,7 @@ pub(crate) fn saying(tree: &Syntax) -> Option<Syntax> {
     let left = premises.iter().enumerate();
     let left = left.filter(|(at, _)| !shown.iter().any(|(other, _)| other == at));
     let left = left.map(|(_, premise)| premise.clone());
-    Some(apply("select", std::iter::once(head).chain(left).collect()))
+    Some(apply(ASK, std::iter::once(head).chain(left).collect()))
 }
 
 /// Of `premises`, those that have to hold for an answer of the values of
@@ -687,7 +698,7 @@ pub(crate) fn lift(tree: &Syntax, domain: &str, short: &str) -> Result<Option<Li
         reads.push(read(apply("option", vec![found.clone()])));
         reads.push(coalesced(found, none, held));
     }
-    lifted.tree = apply("select", [vec![read], reads].concat());
+    lifted.tree = apply(ASK, [vec![read], reads].concat());
     Ok(Some(lifted))
 }
 
@@ -902,6 +913,12 @@ pub(crate) fn filled(
         held.extend(found.map(|found| (name, found)));
     }
     let nothing = || Error::Refused(format!("a match fills nothing of {head}"));
+    // What a query shows is a fact, of its subject and its value.
+    if let Some((Some(subject), relation, is)) = fact_parts(head) {
+        let of = fill(subject, &held).ok_or_else(nothing)?;
+        let is = fill(&is, &held).ok_or_else(nothing)?;
+        return Ok(apply_parts_of(of, relation, is));
+    }
     fill(head, &held).ok_or_else(nothing)
 }
 

@@ -40,7 +40,7 @@ use crate::phase::claim::APPROVED;
 use crate::phase::expand::{DEEPEST, FORM_WORK, GROWTH, SPARE, STEPS, several};
 use crate::primitive::{FOLDS, QUASIQUOTE, QUOTE, listed};
 use crate::store::LeftOut;
-use crate::syntax::{Parameters, Syntax, numbered, tagged};
+use crate::syntax::{ASK, EACH, Parameters, QUERY, Syntax, WHILE, numbered, tagged};
 use crate::{Analyzer, Error, Path, Segment, Step, data, select};
 
 /// How many characters of what tells a rule from another are said beside
@@ -57,7 +57,7 @@ const ADVICE: &str = "uninstall one of the rules, rename the operator one of the
 const EITHER: usize = 64;
 
 /// The form that asks.
-const SELECT: &str = "select";
+const SELECT: &str = ASK;
 
 /// What a form is given as its one part to find where it comes to stand
 /// ([`Rules::premise`]).
@@ -2870,7 +2870,7 @@ impl Rules {
         named_apart(&mut made, || walk.tag(written, &place, count))?;
         // A select is compiled as it is written, a fact of several relations
         // whole, and no set stands in one for its facts.
-        if walk.forms[within].applies() == Some("select")
+        if walk.forms[within].applies() == Some(ASK)
             && let Some(fact) = phase::read::one_fact(&made)
         {
             made = fact;
@@ -2945,7 +2945,7 @@ impl Rules {
                 _ => Err("one form stands in its place, which is no premise of a select".into()),
             };
         }
-        let mut marked = form.clone();
+        let mut marked = as_kept(form).into_owned();
         let node = part_mut(&mut marked, path).expect("a site is a part of its form");
         let word = node.applies().unwrap_or_default().to_string();
         let marker = phase::apply(&word, vec![Syntax::Constant(Value::String(MARKED.into()))]);
@@ -3047,7 +3047,7 @@ impl Rules {
     /// stands.
     fn standing(&self, form: &Syntax) -> Vec<Syntax> {
         let mut standing = Vec::new();
-        for core in self.cores(form).unwrap_or_default() {
+        for core in self.cores(&as_kept(form)).unwrap_or_default() {
             if !matches!(phase::Core::read(&core), Ok(Some(_))) {
                 continue;
             }
@@ -3699,6 +3699,11 @@ fn in_place(
     }
     let mut given: Vec<Syntax> = Vec::new();
     let mut told: Vec<Either> = Vec::new();
+    for (_, group) in &mut groups {
+        if let Some(one) = one_query(group) {
+            *group = vec![one];
+        }
+    }
     // The places of each select, those of one root together.
     let mut asked: Vec<Vec<usize>> = Vec::new();
     for (root, group) in groups {
@@ -3722,7 +3727,9 @@ fn in_place(
             });
         }
         let mut premises: Vec<_> = either.iter().filter(|(of, ..)| *of == root).collect();
-        if let Some(read) = first.filter(|_| stands.len() > 1 && !premises.is_empty()) {
+        if let Some(read) = first.filter(|read| {
+            (stands.len() > 1 || read.applies() == Some(QUERY)) && !premises.is_empty()
+        }) {
             // A premise inside another's expansion goes with that one.
             premises.sort_by_key(|(_, path, ..)| path.len());
             let mut read = read;
@@ -3750,6 +3757,36 @@ fn in_place(
         }
     }
     (given, told)
+}
+
+/// The rule that `form` is where it is a query, which is read as one that is
+/// kept is.
+fn as_kept(form: &Syntax) -> Cow<'_, Syntax> {
+    match form {
+        Syntax::Application(_, operand) if form.applies() == Some(QUERY) => Cow::Owned(
+            Syntax::Application(Box::new(Syntax::Reference(WHILE.into())), operand.clone()),
+        ),
+        form => Cow::Borrowed(form),
+    }
+}
+
+/// The one query that `group` is, each of them it with another expansion of a
+/// premise: the facts it shows, and the premises of each in a part of its own,
+/// [`EACH`]. `None` where they are no queries, or one alone.
+fn one_query(group: &[Syntax]) -> Option<Syntax> {
+    let [first, _, ..] = group else {
+        return None;
+    };
+    let mut parts = vec![first.operand()?.items.first()?.clone()];
+    for form in group {
+        let (_, premises) = form
+            .operand()
+            .filter(|_| form.applies() == Some(QUERY))?
+            .items
+            .split_first()?;
+        parts.push(phase::apply(EACH, premises.to_vec()));
+    }
+    Some(phase::apply(QUERY, parts))
 }
 
 /// `premise`, the `count`th of its form, as a read of [`EITHER_PREMISE`]: of

@@ -47,7 +47,7 @@ use crate::phase::claim::{Cardinality, Claim, Field, Relations, Type, attribute_
 use crate::phase::view::HTML;
 use crate::phase::{self, core::Core};
 use crate::primitive::{QUASIQUOTE, QUOTE};
-use crate::syntax::{Parameters, Said, Syntax, WHILE};
+use crate::syntax::{ASK, Parameters, QUERY, Said, Syntax, WHILE};
 
 /// The key a rule says its names under.
 pub(super) const NAMES: &str = "names";
@@ -319,7 +319,7 @@ impl Named {
                     body.iter().for_each(|part| self.form(part, false));
                 }
             }
-            Some("rule" | "assert" | "retract" | "uninstall" | "unless" | "select") => {
+            Some("rule" | "assert" | "retract" | "uninstall" | "unless" | ASK | QUERY) => {
                 items.iter().for_each(|part| self.form(part, false));
             }
             Some("deduce" | "induce") => {

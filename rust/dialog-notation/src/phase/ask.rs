@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 use crate::Error;
 use crate::primitive::QUASIQUOTE;
 use crate::supplied;
-use crate::syntax::{Parameters, Syntax};
+use crate::syntax::{ASK, Parameters, Syntax};
 use crate::written::{Path, Segment};
 
 use super::claim::Relations;
@@ -25,6 +25,12 @@ use super::{Refusal, Refusals, apply, formula_parts, is_fact};
 /// Whether `item` is a primitive resolver fact, `(_ claim-one {:the … :of … :is …})`.
 fn is_resolver(item: &Syntax) -> bool {
     matches!(super::primitive::Fact::read(item), Ok(Some(_)))
+}
+
+/// Whether `form`, which stands by itself in a text, asks for the facts it
+/// fits: it is a fact, with a subject, and no command.
+pub(crate) fn stands_alone(form: &Syntax) -> bool {
+    is_fact(form) && !super::subjectless(form) || is_resolver(form)
 }
 
 /// Whether any premise in `items` asks a supplied formula (`syntax-read`,
@@ -150,7 +156,7 @@ fn supplied_formula(
 /// is not a `select`. One with several problems is refused with each of
 /// them ([`Refusals`]).
 pub(crate) fn lower(tree: &Syntax, relations: &Relations) -> Result<Option<Syntax>, Refusals> {
-    if tree.applies() != Some("select") {
+    if tree.applies() != Some(ASK) {
         return Ok(None);
     }
     let items = tree.operand().map_or(&[][..], |operand| &operand.items);

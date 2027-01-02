@@ -23,7 +23,7 @@ use crate::live::Reader;
 use crate::phase;
 use crate::phase::claim::{APPROVED, Claim, Relations, claimed};
 use crate::phase::primitive::Definition;
-use crate::syntax::{Said, WHILE};
+use crate::syntax::{ASK, Said, WHILE};
 use crate::view::policy::UI;
 use crate::view::shape::{ShapeError, is_passed};
 use crate::view::synced;
@@ -1532,7 +1532,7 @@ fn with_either(
     either: Vec<Either>,
     by: By,
 ) -> Checked {
-    let selects = |one: &Either| one.read.applies() == Some("select");
+    let selects = |one: &Either| one.read.applies() == Some(ASK);
     let (selects, parted): (Vec<Either>, Vec<Either>) = either.into_iter().partition(selects);
     let several = as_one_rule(analyzer, &made.trees, &parted);
     let from = |made: usize| origin.get(made).map(|(from, _)| *from);
