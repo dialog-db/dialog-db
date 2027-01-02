@@ -1854,8 +1854,9 @@ Why: a retraction must never be lost, whatever rules conclude.
 ### Breaking: a rule writes a name with no star with one value
 
 [#2744](https://github.com/dialog-db/dialog-db/pull/2744),
-[#2880](https://github.com/dialog-db/dialog-db/pull/2880) and
-[#2904](https://github.com/dialog-db/dialog-db/pull/2904).
+[#2880](https://github.com/dialog-db/dialog-db/pull/2880),
+[#2904](https://github.com/dialog-db/dialog-db/pull/2904) and
+[#2911](https://github.com/dialog-db/dialog-db/pull/2911).
 
 A name with no star says one value and a name with one says every value. A
 `deduce` was held to that and a rule that writes was not:
