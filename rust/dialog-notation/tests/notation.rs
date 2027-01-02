@@ -2663,9 +2663,12 @@ async fn it_keeps_a_struct_and_takes_it_apart_by_a_pattern() -> Result<()> {
     ];
     assert_eq!(
         report(&mut notebook, "(?n :note/about {:author ?who})").await?,
-        both
+        vec![
+            r#"(note:1 :note/about {:author "Ada"})"#,
+            r#"(note:2 :note/about {:author "Grace"})"#,
+        ]
     );
-    // A trailing `...` says the same, and so does a struct with no
+    // `... ?rest` asks for the whole, and so it does of a struct with no
     // variable in it: read, it is not the value but what a record holds.
     assert_eq!(
         report(&mut notebook, "(?n :note/about {:author ?who ... ?rest})").await?,

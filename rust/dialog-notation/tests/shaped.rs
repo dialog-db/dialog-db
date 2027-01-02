@@ -777,11 +777,12 @@ async fn it_keeps_a_record_that_holds_what_another_rule_builds() -> Result<()> {
     Ok(())
 }
 
-/// A select that names some members of a record is answered with the whole
-/// record, as one stored is: by the program that wrote the rule and by another,
-/// whether the rule gathers a member or none (#2278).
+/// A select that names some members of a record is answered with those, and with
+/// the whole record where `... ?rest` asks for it, as of one stored: by the
+/// program that wrote the rule and by another, whether the rule gathers a member
+/// or none (#2278).
 #[dialog_common::test]
-async fn it_answers_a_select_of_one_member_with_the_whole_record() -> Result<()> {
+async fn it_answers_a_select_of_one_member_alike_of_one_built_and_one_stored() -> Result<()> {
     const CLAIMED: &str = "(concept :b/name :the app.b/name :as text)
         (concept :b/x :the app.b/x :as any)
         (concept :b/card :the app.b/card :as any)";
@@ -808,12 +809,20 @@ async fn it_answers_a_select_of_one_member_with_the_whole_record() -> Result<()>
         let stored = format!("(assert (b:2 :b/card {{:name \"N\" :x {held}}}))");
         other.submit(&format!("{CLAIMED} {stored}")).await?;
         author.branch.refresh(&author.operator).await?;
-        for asked in ["{:name ?n}", "{:name _}", "{:x ?x}", "?v"] {
+        let all = format!("{{:name \"N\" :x {held}}}");
+        let (name, x) = (r#"{:name "N"}"#.to_string(), format!("{{:x {held}}}"));
+        for (asked, shown) in [
+            ("{:name ?n}", &name),
+            ("{:name _}", &name),
+            ("{:x ?x}", &x),
+            ("{:name ?n ... ?rest}", &all),
+            ("?v", &all),
+        ] {
             for of in ["b:1", "b:2"] {
                 let select = format!("({of} :b/card {asked})");
-                let whole = [format!("({of} :b/card {{:name \"N\" :x {held}}})")];
-                assert_eq!(author.submit(&select).await?.0, whole, "{built}: {select}");
-                assert_eq!(other.submit(&select).await?.0, whole, "{built}: {select}");
+                let row = [format!("({of} :b/card {shown})")];
+                assert_eq!(author.submit(&select).await?.0, row, "{built}: {select}");
+                assert_eq!(other.submit(&select).await?.0, row, "{built}: {select}");
             }
         }
     }

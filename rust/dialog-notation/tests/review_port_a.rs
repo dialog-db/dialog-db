@@ -106,8 +106,8 @@ async fn a_select_of_several_relations_never_answers_in_the_label_form() -> Resu
     .await?;
     for (select, expected) in [
         (
-            "(?x :t/name ?a :t/rec {:a 1 ...})",
-            r#"(x:1 :t/name "A" :t/rec {:a 1 :b "b"})"#,
+            "(?x :t/name ?a :t/rec {:a 1 ... _})",
+            r#"(x:1 :t/name "A" :t/rec {:a 1})"#,
         ),
         ("(?x :t/name ?a :t/num _)", r#"(x:1 :t/name "A" :t/num 1)"#),
     ] {

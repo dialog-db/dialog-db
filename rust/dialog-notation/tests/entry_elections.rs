@@ -263,7 +263,11 @@ async fn it_elects_for_one_key_what_the_whole_collection_elects() -> Result<()> 
                             let row = row.replace(&from, &to);
                             format!("{}}})", row.trim_end_matches(')'))
                         });
-                        entries.collect()
+                        // Equal in two layers, an entry asked for by its key is said
+                        // once.
+                        let mut entries: Vec<String> = entries.collect();
+                        entries.dedup();
+                        entries
                     } else {
                         // A row says its key as a text, however it was asked for.
                         let at = format!("{{\"{name}\" ");

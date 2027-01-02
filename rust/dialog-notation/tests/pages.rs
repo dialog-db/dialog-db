@@ -169,7 +169,8 @@ async fn it_answers_the_card_with_and_without_a_due_date() -> Result<()> {
 
 /// A read of a concept names the members it wants and the record holds
 /// the others: asked by fewer members than its answer has, a concept
-/// answers every subject, each with its whole record. A member asked
+/// answers every subject, each with its whole record where `... ?rest` asks
+/// for it. A member asked
 /// that an answer leaves out, the due date of a todo with none, is not
 /// in it.
 #[dialog_common::test]
@@ -179,7 +180,7 @@ async fn it_answers_a_concept_asked_by_fewer_members_than_its_record_holds() -> 
         .submit(&format!(r#"(assert ({MILK} :todo/due "monday"))"#))
         .await?;
     assert_eq!(
-        rows(&mut notebook, "(?t :todo/card {:title ?x})").await?,
+        rows(&mut notebook, "(?t :todo/card {:title ?x ... ?rest})").await?,
         [
             format!(
                 r#"({MILK} :todo/card {{:due "monday" :status :todo :tags #{{}} :title "Buy milk"}})"#
@@ -190,7 +191,11 @@ async fn it_answers_a_concept_asked_by_fewer_members_than_its_record_holds() -> 
         ]
     );
     assert_eq!(
-        rows(&mut notebook, "(?t :todo/card {:due (option ?d)})").await?,
+        rows(
+            &mut notebook,
+            "(?t :todo/card {:due (option ?d) ... ?rest})"
+        )
+        .await?,
         [
             format!(
                 r#"({MILK} :todo/card {{:due "monday" :status :todo :tags #{{}} :title "Buy milk"}})"#
@@ -557,7 +562,7 @@ async fn it_reads_an_optional_member_through_the_concept_that_holds_it() -> Resu
     assert_eq!(
         rows(
             &mut notebook,
-            "(?t :todo/card {:title ?title :due (option ?due)})"
+            "(?t :todo/card {:title ?title :due (option ?due) ... ?rest})"
         )
         .await?,
         [

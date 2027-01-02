@@ -153,10 +153,7 @@ async fn it_reads_a_record_stored_with_such_members() -> Result<()> {
     notebook.submit(&format!("{CLAIMS} {stored}")).await?;
     for (select, row) in [
         ("(?i :t/a ?a)", r#"(x:1 :t/a {"Bad" "x" "tags*" "y"})"#),
-        (
-            "(?i :t/a {:Bad ?a})",
-            r#"(x:1 :t/a {"Bad" "x"})"#,
-        ),
+        ("(?i :t/a {:Bad ?a})", r#"(x:1 :t/a {"Bad" "x"})"#),
         ("(?i :t/x ?x)", r#"(x:1 :t/x "beside")"#),
     ] {
         let (rows, _) = notebook.submit(&format!("{CLAIMS} {select}")).await?;

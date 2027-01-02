@@ -2853,7 +2853,7 @@ async fn it_reads_a_gathering_concept_by_fewer_fields_and_an_absent_member() -> 
         ]
     );
     assert_eq!(
-        replica.rows("(?b :board/card {:all ?a})").await?,
+        replica.rows("(?b :board/card {:all ?a ... ?rest})").await?,
         [
             "(b:1 :board/card {:all #{1 3} :motto \"go\" :name \"Home\"})",
             "(b:2 :board/card {:all #{} :name \"Away\"})"

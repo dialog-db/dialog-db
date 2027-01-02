@@ -609,10 +609,14 @@ async fn it_runs_the_haiku_todo_list_on_its_own_data() -> Result<()> {
             ),
         ]
     );
-    // `:todo/card` answers each todo whole, asked by two of its members;
+    // `:todo/card` answers each todo, whole as `... ?rest` asks;
     // neither has a due date (`tests/pages.rs` asks it with one).
     assert_eq!(
-        rows(&mut notebook, "(?t :todo/card {:title ?x :status ?s})").await?,
+        rows(
+            &mut notebook,
+            "(?t :todo/card {:title ?x :status ?s ... ?rest})"
+        )
+        .await?,
         [
             format!(r#"({MILK} :todo/card {{:status :todo :tags #{{}} :title "Buy milk"}})"#),
             format!(
