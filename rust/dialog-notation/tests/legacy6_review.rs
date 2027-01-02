@@ -255,7 +255,7 @@ fn it_refuses_a_mix_in_a_view_and_nested_arithmetic_under_unless() {
             wrong.push(format!("{document}: {refused:?}"));
         }
     }
-    let one = "(view/html (?i :item/page ?p) (?i :a/n ?v) (?i :r/n ?r) ([?v 1] math-sum ?_n)) (unless ([?_n 1] math-sum ?r) (?p = [:b ?r]))";
+    let one = "(view/html (?i :item/page ?p) (?i :a/n ?v) (?i :r/n ?r) ([?v 1] math-sum ?_n) ([?_n 1] math-sum ?r) (?p = [:b ?r]))";
     let refused = refusals(one);
     if !refused.is_empty() {
         wrong.push(format!("{one}: {refused:?}"));

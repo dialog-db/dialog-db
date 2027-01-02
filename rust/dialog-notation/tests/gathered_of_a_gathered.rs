@@ -71,7 +71,7 @@ async fn it_gathers_what_goes_with_the_greatest_alone() -> Result<()> {
         ("distinct", "n", "#{\"Bob\" \"Cyd\"}", "#{\"Dot\"}"),
     ] {
         let named = format!("{OLDEST} (?v = ({word} ?{of}))");
-        let read = format!("{named} ({{:source ?v :fallback 0}} coalesce ?w)");
+        let read = format!("{named} ({{:value ?v :default 0}} coalesce ?w)");
         let gathered = format!("({word} ?{of})");
         for (head, premises) in [
             // In the head, after `=`, and read by another condition.
