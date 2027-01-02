@@ -501,10 +501,6 @@ read row by row.
 
 #### Compatibility and migration
 
-- **A record read out of a set** (#2897). Nothing stored is rewritten. A rule that
-  was stored with `{:a ?x}` in `collection-member` takes the members that hold
-  nothing else, as before, on every release; one saved now says `... _` there, which
-  an earlier build of this release reads the same.
 Nothing stored is rewritten, and no result differs.
 
 ### Breaking: what a recursion concludes from a relation of one value comes from the value a read gives
@@ -28154,6 +28150,10 @@ and names the rule.
 
 ### Compatibility and migration
 
+- **A record read out of a set** (#2897). Nothing stored is rewritten. A rule that
+  was stored with `{:a ?x}` in `collection-member` takes the members that hold
+  nothing else, as before, on every release; one saved now says `... _` there, which
+  an earlier build of this release reads the same.
 - **Move every device of a space together.** 0.5.1 pulls no branch this release
   has written to, and says `NewerFormat`. 0.5.0 has the same rule for what it
   pulls and not for its own disk. A rule this release stored does nothing on
