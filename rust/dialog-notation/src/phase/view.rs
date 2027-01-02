@@ -3937,6 +3937,9 @@ pub(crate) fn events(markup: &Syntax) -> Result<Syntax, Error> {
                             })
                             .collect::<Result<_, Error>>()?,
                     ),
+                    (1.., _) if let Some(rows) = undotted(item) => {
+                        return Err(ShapeError::Undotted(rows).into());
+                    }
                     _ => events(item)?,
                 });
             }
@@ -3944,6 +3947,21 @@ pub(crate) fn events(markup: &Syntax) -> Result<Syntax, Error> {
         }
         other => Ok(other.clone()),
     }
+}
+
+/// The list or the set of elements `part` of an element is, as it is written,
+/// where no `...` stands before it: `(list [:li ?t] :by ?at)`, read as a tuple
+/// of its rows, or `(distinct [:li ?t])`.
+fn undotted(part: &Syntax) -> Option<String> {
+    use crate::view::shape::spread;
+    let list = match part {
+        Syntax::Tuple(items) => match items.as_slice() {
+            [rows] => spread::parts(rows).is_some_and(|(_, key)| key.is_some()),
+            _ => false,
+        },
+        _ => matches!(super::wrapped(part, "distinct"), Some(Syntax::Tuple(_))),
+    };
+    list.then(|| part.to_string())
 }
 
 /// The kind of event a handler under `:{name}` binds, `click` of

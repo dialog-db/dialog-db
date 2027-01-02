@@ -234,6 +234,51 @@ async fn it_refuses_what_is_no_collection_of_that_place() -> Result<()> {
     Ok(())
 }
 
+/// In markup the rows of a list or a set stand after `...`, and the refusal
+/// shows them there.
+#[dialog_common::test]
+async fn it_asks_for_dots_before_the_rows_of_an_element() -> Result<()> {
+    let mut notebook = open().await?;
+    let view =
+        |markup: &str| format!("(view/html (?s :s/view {markup}) (?s :s/has* _) (?s :s/tag* ?t))");
+    for rows in ["(list [:li ?t] :by ?t)", "(distinct [:li ?t])"] {
+        for markup in [
+            format!("[:ul {rows}]"),
+            format!("[:main [:ul {{:class \"all\"}} {rows}]]"),
+        ] {
+            let refused = refusal(&mut notebook, &view(&markup)).await?;
+            assert!(matches!(refused, ShapeError::Undotted(_)), "{refused}");
+            let write = format!("[:ul ... {rows}]");
+            assert!(refused.to_string().contains(&write), "{refused}");
+        }
+        answers(&mut notebook, &view(&format!("[:ul ... {rows}]"))).await?;
+    }
+    Ok(())
+}
+
+/// A condition takes no list apart by a key: it is told of `... ?rest`, which
+/// reads what the record after `...` was meant to.
+#[dialog_common::test]
+async fn it_says_how_a_condition_takes_a_list_apart() -> Result<()> {
+    let mut notebook = open().await?;
+    let conditions = [
+        "(rule (deduce (?s :o/a ?a)) (?s :s/any [?a ... {?k ?v}]))",
+        "(select [?a ?v] (?s :s/any [?a ... {?k ?v}]))",
+        "(view/html (?s :s/view [:p ?a]) (?s :s/any [?a ... {?k ?v}]))",
+    ];
+    for text in conditions {
+        let refused = refusal(&mut notebook, text).await?;
+        assert!(matches!(refused, ShapeError::KeyedRead(_)), "{refused}");
+    }
+    let read = "(select [?a ?item] (s:1 :s/any [?a ... ?rest]) (?rest collection-member ?item))";
+    assert_eq!(answers(&mut notebook, read).await?, ["[1 2]"]);
+    // What is concluded beside such a condition is told of the list.
+    let head = "(select [... {?v [?v]}] (?s :s/any [?v ... ?rest]))";
+    let refused = refusal(&mut notebook, head).await?;
+    assert!(matches!(refused, ShapeError::Keyed { .. }), "{refused}");
+    Ok(())
+}
+
 /// The way the refusal of `#{9 ... (distinct ?t)}` names.
 #[dialog_common::test]
 async fn it_adds_to_a_set_another_rule_gathers() -> Result<()> {

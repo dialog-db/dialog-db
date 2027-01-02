@@ -1115,6 +1115,9 @@ What this changes for you:
 - `#{... (distinct ?t)}` is the set `(distinct ?t)`. It was refused. Beside other
   members it is refused, `ShapeError::SetAmong`, and a rule of its own gathers
   the set. A list in a set is refused, `ShapeError::ListInSet`.
+- In markup a list stands after `...`, `[:ul ... (list [:li ?t] :by ?at)]`. One
+  without it is refused, `ShapeError::Undotted`. In a condition `... {?k ?v}` is
+  refused too, `ShapeError::KeyedRead`, which shows `... ?rest`.
 - `{:a 1 ... (distinct ?t)}` and the same with a list are refused,
   `ShapeError::ListInRecord`: a record takes the entries of a record. A rule
   with one was taken and concluded nothing.
