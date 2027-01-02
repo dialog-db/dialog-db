@@ -7,7 +7,7 @@ use anyhow::{Context as _, Result};
 use dialog_common::helpers::entropy;
 use dialog_effects::credential::prelude::*;
 use dialog_effects::storage::{Directory, Location};
-use dialog_notation::{Analyzer, apply, check, check_on};
+use dialog_notation::{Analyzer, Checked, apply, check, check_on};
 use dialog_peer::helpers::{Seed, test_session_with_peer, unique_name};
 use dialog_remote_fs::{FsAddress, simulation};
 use dialog_repository::helpers::Counting;
@@ -46,7 +46,7 @@ fn select(at: usize) -> String {
 
 /// What checking `text` costs a replica that pulled a branch of [`HELD`]
 /// claims and holds none of its tree, and how many claims it took.
-async fn cost(text: &str) -> Result<(Cost, usize)> {
+async fn checked(text: &str) -> Result<(Cost, Checked)> {
     let seed = Seed::new(1484);
     let _entropy: entropy::Seeded = seed.entropy();
     let (operator, profile) = seed.session_with_peer().await;
@@ -143,6 +143,13 @@ async fn cost(text: &str) -> Result<(Cost, usize)> {
         serial: env.longest_serial_fetch_run(),
         together: env.peak_forks_in_flight(),
     };
+    Ok((cost, checked))
+}
+
+/// What [`checked`] costs, and how many names it took, of a text that is
+/// accepted.
+async fn cost(text: &str) -> Result<(Cost, usize)> {
+    let (cost, checked) = checked(text).await?;
     assert_eq!(checked.refusals().next(), None);
     Ok((cost, checked.taken().len()))
 }
@@ -176,6 +183,30 @@ async fn it_asks_for_every_name_together() -> Result<()> {
     assert!(
         many.fetched <= one.fetched + 15 * 2,
         "a further name is two fetches, down to the claim: {many:?} against {one:?}"
+    );
+    Ok(())
+}
+
+/// A text refused for a name nothing declares reads the names the database
+/// holds, all at once, to ask which is meant. An accepted one reads none of
+/// them: the tests above hold what it costs.
+#[dialog_common::test]
+async fn it_reads_every_name_for_a_refused_one() -> Result<()> {
+    let _alone = simulation::counting().await;
+    let (one, _) = cost(&select(7)).await?;
+    let (refused, checked) = checked("(select (?t :k7/size ?x))").await?;
+    let said: Vec<_> = checked.refusals().map(|it| it.message.as_str()).collect();
+    assert_eq!(
+        said,
+        [
+            ":k7/size is a relation no concept declares: declare it, `(concept :k7/size :the \
+             app.k7/size :as text)`"
+        ],
+        "its domain is the stored `:k7/v`'s"
+    );
+    assert!(
+        refused.serial <= one.serial && refused.fetched <= one.fetched + 4,
+        "the names are fetched side by side: {refused:?} against {one:?}"
     );
     Ok(())
 }

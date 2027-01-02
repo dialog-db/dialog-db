@@ -216,6 +216,22 @@ where
             .diagnostics
             .push(Diagnostic::warned(None, Vec::new(), message));
     }
+    if checked.diagnostics.iter().any(crate::meant::undeclared) {
+        // All the names the database holds, read at once, and only now that
+        // the document is refused: an accepted one waits for none of them.
+        // Where they can't be read, the refusal stands as it is.
+        if let Ok(every) = every(store, env).await {
+            let mut known = supplied.as_ref().unwrap_or(analyzer).relations().clone();
+            for claim in trees.iter().filter_map(declared) {
+                let name = bare(&claim.name).to_string();
+                known.supply(&name, vec![claim]);
+            }
+            for (name, claims) in every {
+                known.supply(&name, claims);
+            }
+            crate::meant::advise_names(&mut checked.diagnostics, &trees, &known, true);
+        }
+    }
     for aside in held.set_aside.iter().take(WARNED) {
         // Both read the forms after the reader's were taken out.
         let at = wanted.get(&aside.name).or(relations.get(&aside.name));
@@ -267,6 +283,62 @@ fn supply(
     taken
 }
 
+/// The claim `tree` makes, where it is a `concept`.
+fn declared(tree: &Syntax) -> Option<Claim> {
+    match tree.applies() {
+        Some("concept") => Some(Claim::marked(tree).ok()?.0),
+        _ => None,
+    }
+}
+
+/// The claims the primary of `store` holds, by the short names it holds them
+/// under. What is no claim is left out.
+async fn every<S: Read<E>, E: Reader>(
+    store: &S,
+    env: &E,
+) -> Result<BTreeMap<String, Vec<Claim>>, EvaluationError> {
+    let (Some(primary), Ok(relation)) = (primary(), CLAIM_VALUE.parse::<dialog_query::Relation>())
+    else {
+        return Ok(BTreeMap::new());
+    };
+    let query = AttributeQueryAll::new(
+        Term::from(relation),
+        Term::var("of"),
+        Term::var("is"),
+        Term::var("cause"),
+    );
+    let query = query.with_layer(Term::from(primary));
+    let mut named: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+    for row in store.read(query, &[], env).await?.rows {
+        let of = Syntax::Constant(Value::Entity(row.of));
+        // A claim is stored on its relation too, which is no name of it.
+        if let Some(name) = of.as_label().filter(|name| !attribute_shape(name)) {
+            named.entry(name.to_string()).or_default().push(row.is);
+        }
+    }
+    let claims = named.into_iter().map(|(name, values)| {
+        let values = by_claim(values).into_iter();
+        let claims = values.filter_map(|(this, value)| claimed::read(&name, &this, &value).ok());
+        let claims = claims.collect();
+        (name, claims)
+    });
+    Ok(claims.collect())
+}
+
+/// The one value of each claim among `values`, all stored under one name, in
+/// the order of the claims' entities, whichever came first.
+fn by_claim(values: Vec<Value>) -> BTreeMap<Entity, Value> {
+    let mut each: BTreeMap<Entity, Vec<Value>> = BTreeMap::new();
+    for value in values {
+        if let Ok(this) = claimed::entity(&value) {
+            each.entry(this).or_default().push(value);
+        }
+    }
+    each.into_iter()
+        .filter_map(|(this, values)| Some((this, claimed::settled(values)?)))
+        .collect()
+}
+
 /// What a store holds under some names.
 #[derive(Default)]
 struct Held {
@@ -302,17 +374,7 @@ async fn held<S: Read<E>, E: Reader>(
     let mut held = Held::default();
     let named = try_join_all(named).await;
     for (name, relation, values) in named.map_err(|error| Error::Read(error.to_string()))? {
-        // In the order of the claims' entities, whichever came first.
-        let mut each: BTreeMap<Entity, Vec<Value>> = BTreeMap::new();
-        for value in values {
-            if let Ok(this) = claimed::entity(&value) {
-                each.entry(this).or_default().push(value);
-            }
-        }
-        let values: BTreeMap<Entity, Value> = each
-            .into_iter()
-            .filter_map(|(this, values)| Some((this, claimed::settled(values)?)))
-            .collect();
+        let values = by_claim(values);
         for (this, value) in &values {
             let read = match relation {
                 true => claimed::read_of(name, this, value),

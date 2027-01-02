@@ -237,13 +237,42 @@ pub(crate) fn advise(
             None => {}
         }
     }
-    let undeclared = |said: &&mut Diagnostic| {
-        matches!(
-            said.refusal,
-            Some(Error::Undeclared(_) | Error::ClaimlessConcept(..))
-        )
+    advise_names(said, trees, relations, false);
+}
+
+/// Whether `said` refuses a name as one no concept declares.
+pub(crate) fn undeclared(said: &Diagnostic) -> bool {
+    matches!(
+        said.refusal,
+        Some(Error::Undeclared(_) | Error::ClaimlessConcept(..))
+    )
+}
+
+/// Whether a fact in `tree` is of the name `refusal` is of: a rule about
+/// syntax may have written it, where the text does not.
+fn names(tree: &Syntax, refusal: &Option<Error>) -> bool {
+    let (Some(Error::Undeclared(name)) | Some(Error::ClaimlessConcept(_, name, _))) = refusal
+    else {
+        return false;
     };
-    let mut said = said.iter_mut().filter(undeclared).peekable();
+    let mut named = false;
+    each(tree, |node| {
+        let of = fact_parts(node);
+        let of = of.as_ref().and_then(|(_, relation, _)| relation.as_label());
+        named |= of.is_some_and(|of| own(of) == own(name));
+    });
+    named
+}
+
+/// [`advise`] of the refusals of a relation alone. Said `again`, with more
+/// `relations` than were known, it is of what the text writes itself.
+pub(crate) fn advise_names(
+    said: &mut [Diagnostic],
+    trees: &[Syntax],
+    relations: &Relations,
+    again: bool,
+) {
+    let mut said = said.iter_mut().filter(|said| undeclared(said)).peekable();
     if said.peek().is_none() {
         return;
     }
@@ -260,6 +289,7 @@ pub(crate) fn advise(
             continue;
         };
         if let Some(tree) = trees.get(*at)
+            && (!again || names(tree, &said.refusal))
             && let Some(message) = known.advice(&said.refusal, tree)
         {
             said.message = message;
