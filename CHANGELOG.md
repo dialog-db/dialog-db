@@ -208,6 +208,29 @@ Only a program that uses the Rust API meets these:
 - A premise read as a whole number or a decimal, `uint` with `decimal`, gives a
   stored 1.5 as 1 ([#1844](https://github.com/dialog-db/dialog-db/issues/1844)).
 
+### A large rule is prepared in time that grows with its size
+
+[#2862](https://github.com/dialog-db/dialog-db/pull/2862)
+
+Lowering a rule and planning it took time that grew with the square of its
+premises. A select plans each rule it uses, so one rule of 307 KB, which a
+peer may have written, cost every select that used it 3.7 seconds. It costs
+0.11 now, in a release build.
+
+What this changes for you:
+
+- A rule with hundreds of premises, comparisons or computed values no longer
+  holds up what reads through it.
+- Stored rules, their names, and plans stay as they are, with one exception:
+  a rule with so many comparisons and windows over lists that telling which
+  narrows which takes more than four million looks may have its steps in
+  another order. It answers the same, and still reads no list whole that it can
+  read a range of.
+- There is no bound on the size of a rule.
+
+Why: each step of a plan looked at every premise again, where it had changed
+what a few of them wait for.
+
 ### A page that is opened again reads none of its stored rules anew
 
 [#2858](https://github.com/dialog-db/dialog-db/pull/2858), for [#2856](https://github.com/dialog-db/dialog-db/issues/2856).
