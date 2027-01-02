@@ -223,6 +223,7 @@ mod data;
 mod declare;
 mod diagnostic;
 mod form;
+mod layout;
 #[cfg(feature = "repository")]
 pub mod live;
 #[cfg(feature = "repository")]

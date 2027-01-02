@@ -1722,6 +1722,26 @@ impl Syntax {
         check(self)?;
         Ok(self.to_string())
     }
+
+    /// [`Syntax::printed`] on lines, for a person to read or edit: in a rule,
+    /// `(rule` alone on its line and each premise and conclusion on a line of
+    /// its own below it. It reads back as the same tree.
+    ///
+    /// ```
+    /// # fn main() -> Result<(), dialog_notation::Error> {
+    /// let text = "(rule (deduce (?o :my/info {:name ?n})) (?o :person/name ?n))";
+    /// let rule = &dialog_notation::parse(text)?[0];
+    /// assert_eq!(
+    ///     rule.laid_out()?,
+    ///     "(rule\n  (deduce (?o :my/info {:name ?n}))\n  (?o :person/name ?n))"
+    /// );
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn laid_out(&self) -> Result<String, Error> {
+        self.printed()
+            .map(|printed| crate::layout::laid_out(&printed))
+    }
 }
 
 /// The tree as a person reads it, for messages and for what a view
