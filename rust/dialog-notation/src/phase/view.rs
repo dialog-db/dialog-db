@@ -3888,7 +3888,8 @@ pub(crate) const EVENT_READS: &str = "`.target.value`, `.currentTarget.value`, \
 /// attribute is refused: a page would run it. A repeat is looked
 /// through.
 pub(crate) fn events(markup: &Syntax) -> Result<Syntax, Error> {
-    // The row a spread holds, `(distinct ROW)` and `{?at ROW}`.
+    // The row a spread holds, `(distinct ROW)`, `(list ROW :by ?at)`, and
+    // `{?at ROW}` as a list is read.
     let row = |held: &Syntax| match held {
         Syntax::Map(entries) => {
             let entries = entries.iter();
@@ -3897,6 +3898,14 @@ pub(crate) fn events(markup: &Syntax) -> Result<Syntax, Error> {
         }
         _ if let Some(row) = super::wrapped(held, "distinct") => {
             Ok(super::apply("distinct", vec![events(row)?]))
+        }
+        Syntax::Application(operator, operand)
+            if held.applies() == Some(crate::primitive::LIST)
+                && crate::primitive::by(held).is_some() =>
+        {
+            let mut operand = operand.clone();
+            operand.items[0] = events(&operand.items[0])?;
+            Ok(Syntax::Application(operator.clone(), operand))
         }
         _ => events(held),
     };

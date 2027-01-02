@@ -38,19 +38,19 @@ const FACTS: &str = r#"
 async fn open() -> Result<Notebook> {
     let analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
     let mut notebook = Notebook::open_analyzed(analyzer).await?;
-    notebook.submitted(CLAIMED).await?;
-    notebook.submitted(FACTS).await?;
+    notebook.submit(CLAIMED).await?;
+    notebook.submit(FACTS).await?;
     Ok(notebook)
 }
 
 async fn answers(notebook: &mut Notebook, text: &str) -> Result<Vec<String>> {
-    let (rows, _) = notebook.submitted(text).await.context(text.to_string())?;
+    let (rows, _) = notebook.submit(text).await.context(text.to_string())?;
     Ok(rows)
 }
 
 /// What the shape refuses `text` for.
 async fn refusal(notebook: &mut Notebook, text: &str) -> Result<ShapeError> {
-    let refused = match notebook.submitted(text).await {
+    let refused = match notebook.submit(text).await {
         Ok(_) => anyhow::bail!("{text} is taken"),
         Err(refused) => refused,
     };
@@ -363,5 +363,41 @@ async fn it_lists_in_what_a_macro_makes() -> Result<()> {
         shown,
         [r#"(s:1 :o/a ["a" "b"])"#, r#"(s:1 :o/b [0 "a" "b"])"#]
     );
+    Ok(())
+}
+
+/// A program that never read a view's text draws it with its buttons, wherever
+/// in a list one stands, and says nothing against the view.
+#[dialog_common::test]
+async fn it_draws_a_stored_list_with_its_buttons() -> Result<()> {
+    let mut notebook = open().await?;
+    let sent = "(concept :i/buy :the demo.i/buy :as {:item entity})";
+    answers(&mut notebook, sent).await?;
+    answers(
+        &mut notebook,
+        "(view/html (?s :s/view [:ul ... (list [:li ?n [:ol ... (list
+             [:li [:button {:onclick (:i/buy! {:item ?i})} ?t]
+                  [:a {:onclick {:assert (:i/buy! {:item ?i}) :prevent-default true}} ?t]]
+             :by ?t)]] :by ?n)])
+           (?s :s/any _) (?s :s/has* ?i) (?i :i/name ?n) (?s :s/tag* ?t))",
+    )
+    .await?;
+    let select = "(select (?s :s/view ?v))";
+    let drawn = answers(&mut notebook, select).await?;
+    let item = |name: &str, item: &str| {
+        let row = |tag: &str| {
+            let sent = format!("(:i/buy! {{:item {item}}})");
+            format!(
+                r#"[:li [:button {{:onclick {sent}}} "{tag}"] [:a {{:onclick {{:assert {sent} :prevent-default true}}}} "{tag}"]]"#
+            )
+        };
+        format!(r#"[:li "{name}" [:ol {} {}]]"#, row("a"), row("b"))
+    };
+    let list = format!("[:ul {} {}]", item("Eggs", "i:2"), item("Milk", "i:1"));
+    assert_eq!(drawn, [format!("(s:1 :s/view {{:html {list}}})")]);
+    notebook.reopen(&[CLAIMED, sent])?;
+    let (again, warned) = notebook.submit(select).await?;
+    assert_eq!(again, drawn);
+    assert!(warned.is_empty(), "{warned:?}");
     Ok(())
 }
