@@ -441,12 +441,7 @@ fn node(
             }
             Node::Element(element)
         }
-        Syntax::Application(..)
-            if matches!(
-                tree.applies(),
-                Some("count" | "count-distinct" | "sum" | "avg" | "min" | "max")
-            ) =>
-        {
+        Syntax::Application(..) if matches!(tree.applies(), Some("count" | "min" | "max")) => {
             return Err(Error::Unsupported(format!(
                 "{tree} stands in a view's markup, which shows values: give it a name among the \
                  conditions, `(?all = {tree})`, and show `?all`"

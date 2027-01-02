@@ -547,10 +547,14 @@ fn it_refuses_a_fold_nothing_works_out() -> Result<()> {
                 view(&format!("[:main [:ul {rows}]]")),
             ] {
                 let refused = refused(&text)?.with_context(|| text.clone())?;
-                assert!(
-                    refused.to_string().contains("stands in a view's markup"),
-                    "{refused}"
-                );
+                // A condition takes a count, and the variable it names is
+                // shown: said of no fold that nothing takes.
+                let named = !rows.contains("[?g") && ["count", "min", "max"].contains(&word);
+                let said = match named {
+                    true => format!("`(?all = {fold})`, and show `?all`"),
+                    false => " in a template: ".into(),
+                };
+                assert!(refused.to_string().contains(&said), "{refused}");
             }
         }
     }
