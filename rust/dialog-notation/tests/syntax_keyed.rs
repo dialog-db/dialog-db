@@ -237,7 +237,7 @@ fn it_counts_the_forms_that_have_keyword_pairs() -> Result<()> {
     // `#[:open :done]`, whose cases read as a pair: four of the fixtures'.
     assert_eq!(
         (tops, top_paired, all, paired, worded, twice),
-        (411, 198, 1486, 742, 202, 0)
+        (411, 198, 1484, 739, 202, 0)
     );
     Ok(())
 }

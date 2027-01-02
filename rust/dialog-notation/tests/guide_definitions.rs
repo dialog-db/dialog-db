@@ -221,6 +221,24 @@ async fn it_writes_with_a_star_what_it_reads_with_one() -> Result<()> {
         matches!(&error, Error::SeveralWritten(name, ..) if name == ":grocery/tag"),
         "{error:?}"
     );
+    // Each item of the shop has a name.
+    let claims = "(concept :shop/list :the demo.shop/list :as {:shop entity})
+        (concept :shop/stock :the demo.shop/stock :as text)
+        (concept :grocery/shop :the demo.grocery/shop :as entity)
+        (concept :grocery/name :the demo.grocery/name :as text)";
+    notebook.submit(claims).await?;
+    let stock = "(rule (_ :shop/list! {:shop ?shop})
+  (?item :grocery/shop ?shop)
+  (?item :grocery/name ?name)
+  (assert (?shop :shop/stock ?name)))";
+    let error = refusal(&mut notebook, stock).await?;
+    assert!(
+        matches!(&error, Error::SeveralWritten(name, ..) if name == ":shop/stock"),
+        "{error:?}"
+    );
+    notebook
+        .submit(&stock.replace("?shop :shop/stock ", "?shop :shop/stock* "))
+        .await?;
     for word in ["assert", "deduce"] {
         let two = format!(
             "(rule ({word} (?item :grocery/label \"new\" :grocery/label \"sale\"))
