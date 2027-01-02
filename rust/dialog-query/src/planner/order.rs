@@ -34,11 +34,13 @@ const ALTOGETHER: usize = 4 * AHEAD;
 
 /// How many premises the plan of a body looks at together to tell what waits
 /// for a range ([`Waits`]). Each turn tells it anew, for each read a range
-/// moves, so a body of a hundred windows over lists would take a second to
-/// plan. Past this each such read is taken after every other that can run while
-/// it waits for a bound ([`Windows`]). One window in a body of some four hundred
-/// premises stays below it.
-const WAITED: usize = 1 << 19;
+/// moves, so without an end a body of some hundred windows over lists would take
+/// many seconds to plan. Past this each such read is taken after every other
+/// that can run while it waits for a bound ([`Windows`]), which may wait for a
+/// few more fetches one after another. Random bodies of up to
+/// thirty windows are planned as without it, and one of three hundred takes a
+/// second.
+const WAITED: usize = 1 << 22;
 
 fn waited() -> usize {
     #[cfg(test)]

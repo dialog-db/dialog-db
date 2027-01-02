@@ -223,7 +223,7 @@ What this changes for you:
   holds up what reads through it.
 - Stored rules, their names, and plans stay as they are, with one exception:
   a rule with so many comparisons and windows over lists that telling which
-  narrows which takes more than half a million looks may have its steps in
+  narrows which takes more than four million looks may have its steps in
   another order. It answers the same, and still reads no list whole that it can
   read a range of.
 - There is no bound on the size of a rule.
