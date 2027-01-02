@@ -639,6 +639,27 @@ impl Pattern {
         }
     }
 
+    /// The variables that stand after `...` in a tuple of this pattern, each
+    /// of which is one tuple where the pattern takes a value apart.
+    pub(crate) fn tuple_runs<'a>(&'a self, runs: &mut Vec<&'a str>) {
+        match self {
+            Pattern::Map(map) => {
+                for (_, pattern) in &map.0.entries {
+                    pattern.tuple_runs(runs);
+                }
+            }
+            Pattern::List(list) => {
+                for pattern in list.0.items.iter().chain(list.after()) {
+                    pattern.tuple_runs(runs);
+                }
+                if list.is_tuple() && list.each().is_none() {
+                    runs.extend(list.run().and_then(Term::name));
+                }
+            }
+            Pattern::Term(_) | Pattern::Set(_) => {}
+        }
+    }
+
     /// Every leaf of this pattern beside its place: what tells one place
     /// of the pattern from another, whatever its variables are called.
     ///
@@ -1148,10 +1169,15 @@ impl Pattern {
                     let Value::Composite(others) = Self::leaf_within(term, row, room)? else {
                         return Err(Unmade::NoValue);
                     };
-                    if others.kind() != list.kind() {
+                    // A tuple takes the members of a set in the order the
+                    // set keeps them.
+                    if others.is_set() && list.is_tuple() {
+                        items.extend(others.items().map(CompositePart::Value));
+                    } else if others.kind() != list.kind() {
                         return Err(Unmade::NoValue);
+                    } else {
+                        run = Some(drafted(take(&mut items))?.followed_by(&others)?);
                     }
-                    run = Some(drafted(take(&mut items))?.followed_by(&others)?);
                 }
                 for pattern in list.after() {
                     items.push(pattern.draft(row, room)?);

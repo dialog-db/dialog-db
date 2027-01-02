@@ -371,6 +371,12 @@ fn ungathered(value: &Syntax) -> Syntax {
     if let Some(Syntax::Application(_, held)) = spread::Gather::node(value) {
         return held.items[0].clone();
     }
+    // A set gathered among other members is one member of it here.
+    if let Some(set) =
+        crate::pattern::rest_of(value).filter(|set| spread::Gather::node(set).is_some())
+    {
+        return ungathered(set);
+    }
     match value {
         Syntax::Map(entries) => Syntax::Map(
             (entries.iter())

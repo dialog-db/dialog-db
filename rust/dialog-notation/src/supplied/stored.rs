@@ -1010,7 +1010,7 @@ fn with_bare_sets(term: &Syntax) -> Syntax {
 
 /// `form`, a part of what stands after a backtick, as it is written where none
 /// stands before it: a list and a name are data there only after one.
-fn outside_backtick(form: &Syntax) -> Syntax {
+pub(super) fn outside_backtick(form: &Syntax) -> Syntax {
     match form {
         Syntax::Map(entries) => Syntax::Map(
             (entries.iter())
