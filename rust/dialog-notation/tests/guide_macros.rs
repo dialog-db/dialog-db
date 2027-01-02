@@ -574,3 +574,32 @@ async fn it_reads_a_struct_by_its_keys() -> Result<()> {
     );
     Ok(())
 }
+
+/// A use of another shape, with no word of the author's about it, is told the
+/// shape: in the text of the rule, and by a session that reads the rule from
+/// the store. A word the store's rules take is not said to be undefined.
+#[dialog_common::test]
+async fn it_tells_a_use_of_another_shape_the_shape() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    let short = "(app/toggle :grocery/toggle!)";
+    for text in [format!("{LIST} {TOGGLE} {short}"), short.to_string()] {
+        let (branch, operator) = (&notebook.branch, &notebook.operator);
+        let checked = dialog_notation::check_on(&Analyzer::new()?, branch, &text, operator).await?;
+        let refused: Vec<_> = checked.refusals().collect();
+        let [refused] = refused.as_slice() else {
+            anyhow::bail!("{refused:?}");
+        };
+        assert!(
+            matches!(&refused.refusal, Some(Error::Unknown(said)) if said == short),
+            "{refused:?}"
+        );
+        assert_eq!(
+            refused.message,
+            format!("nothing says what {short} is: it is written `(app/toggle _ _)`")
+        );
+        let span = refused.span.context("said where it is written")?;
+        assert_eq!(span.text(&text), Some(short));
+        run(&mut notebook, &format!("{LIST} {TOGGLE}")).await?;
+    }
+    Ok(())
+}

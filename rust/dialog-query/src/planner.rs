@@ -279,7 +279,7 @@ impl Planner {
         // (per-premise unification).
         let types = self.narrow()?;
         meet(&mut self.premises);
-        gather(&mut self.premises);
+        gather(&mut self.premises, scope);
 
         let conclusions = mem::take(&mut self.conclusions);
         let env = scope.clone();
@@ -567,7 +567,12 @@ fn meet(premises: &mut [Premise]) {
     if !premises.iter().any(gathers) {
         return;
     }
-    let read = read(premises);
+    // A set takes the items of a tuple as it does the members of a set
+    // ([`gather`]), so it says nothing of which the variable is.
+    let read = read(premises, |side, runs| {
+        side.tuple_runs(runs);
+        side.set_runs(runs);
+    });
     for premise in premises {
         if let Premise::Assert(Proposition::Constraint(Constraint::Equality(equality))) = premise {
             *equality = equality.clone().meeting(&read);
@@ -575,44 +580,100 @@ fn meet(premises: &mut [Premise]) {
     }
 }
 
-/// Make each set an equality of `premises` gathers after `...` the set of what
-/// its parts are, where that is what gives its other side a value: every
-/// variable of it is read by another premise, and the other side by none.
+/// Make each set of `premises` that takes members after `...` the set of what
+/// its parts are, where other premises read every variable of it
+/// ([`Equality::making`]).
 ///
 /// `?all = #{9 ... ?list}` is then the set a head `#{9 ... ?list}` is, of a
-/// tuple as of a set. Where the other side is read, it is a set that is taken
-/// apart, and what is taken of a set is a set.
-fn gather(premises: &mut [Premise]) {
+/// tuple as of a set, whether or not another premise reads `?all`. Taken apart
+/// by it, `?all` would give a set, and lose the row whose `?list` is a tuple.
+/// Where nothing else reads `?list`, it is the set of the other members.
+fn gather(premises: &mut Vec<Premise>, scope: &Environment) {
     for at in 0..premises.len() {
-        let Some(said) = equality(&premises[at]) else {
-            continue;
-        };
-        if !said.this.gathers_sets() && !said.is.gathers_sets() {
-            continue;
+        match &premises[at] {
+            Premise::Assert(Proposition::Constraint(Constraint::Equality(equality))) => {
+                let (said, beside) = (equality.clone(), equality.beside_sets());
+                if beside.is_none() && !said.this.gathers_sets() && !said.is.gathers_sets() {
+                    continue;
+                }
+                let others = premises.iter().enumerate();
+                let others = others.filter(|(other, _)| *other != at);
+                let mut others: Vec<Premise> = others.map(|(_, other)| other.clone()).collect();
+                let beside = beside.map(|beside| {
+                    Premise::Assert(Proposition::Constraint(Constraint::Equality(beside)))
+                });
+                others.extend(beside.clone());
+                let Some(made) = said.making(&told(&others, scope)) else {
+                    continue;
+                };
+                premises[at] = Premise::Assert(Proposition::Constraint(Constraint::Equality(made)));
+                premises.extend(beside);
+            }
+            Premise::Unless(Negation(Proposition::Constraint(Constraint::Equality(equality))))
+                if equality.this.gathers_sets() || equality.is.gathers_sets() =>
+            {
+                if let Some(made) = equality.making(&told(premises, scope)) {
+                    premises[at] = Premise::Unless(Negation(Proposition::Constraint(
+                        Constraint::Equality(made),
+                    )));
+                }
+            }
+            Premise::Unless(Negation(Proposition::Concept(query)))
+                if query.terms.shapes().any(|(_, shape)| shape.gathers_sets()) =>
+            {
+                let told = told(premises, scope);
+                let mut query = query.clone();
+                for (name, shape) in query.terms.clone().shapes() {
+                    let made = shape.of_known_parts(&told, &mut Vec::new());
+                    query.terms.set(name.clone(), made);
+                }
+                premises[at] = Premise::Unless(Negation(Proposition::Concept(query)));
+            }
+            _ => {}
         }
-        let mut made = said.clone();
-        let others: Vec<Premise> = (premises.iter().enumerate())
-            .filter(|(other, _)| *other != at)
-            .map(|(_, premise)| premise.clone())
-            .collect();
-        let read = read(&others);
-        let known = |side: &Pattern| side.variables().into_iter().all(|name| read.contains(name));
-        let gathers = |side: &Pattern, other: &Pattern| {
-            let unread = other.as_term().and_then(Term::name);
-            unread.is_some_and(|name| !read.contains(name))
-                && side.gathers_sets()
-                && !side.has_blank()
-                && known(side)
-        };
-        if gathers(&made.this, &made.is) {
-            made.this = made.this.of_parts();
-        } else if gathers(&made.is, &made.this) {
-            made.is = made.is.of_parts();
-        } else {
-            continue;
-        }
-        premises[at] = Premise::Assert(Proposition::Constraint(Constraint::Equality(made)));
     }
+}
+
+/// The variables whose values `premises` say by themselves where `scope` is
+/// bound: those they [read](read), each of which they come to bind with no
+/// other premise. What a set gives after its `...` is not among them: its
+/// other members are a set there, and may be those of a tuple.
+fn told(premises: &[Premise], scope: &Environment) -> HashSet<String> {
+    let mut read = read(premises, Pattern::set_runs);
+    let gathered = |premise: &Premise| {
+        let mut runs = Vec::new();
+        if let Some(equality) = equality(premise) {
+            equality.this.set_runs(&mut runs);
+            equality.is.set_runs(&mut runs);
+        }
+        runs.into_iter().map(String::from).collect::<Vec<_>>()
+    };
+    let positive = premises
+        .iter()
+        .filter(|it| matches!(it, Premise::Assert(_)));
+    let mut waiting: Vec<_> = positive.map(|it| (Needs::of(it), gathered(it))).collect();
+    let mut bound = scope.clone();
+    loop {
+        let before = waiting.len();
+        waiting.retain(|(needs, runs)| match needs.feasible(&bound) {
+            Ok(binds) => {
+                let said = binds
+                    .iter()
+                    .filter(|name| !runs.iter().any(|run| run == name));
+                let said: Vec<String> = said.map(String::from).collect();
+                for name in said {
+                    bound.add(name);
+                }
+                false
+            }
+            Err(_) => true,
+        });
+        if waiting.len() == before {
+            break;
+        }
+    }
+    read.retain(|name| bound.contains(name));
+    read
 }
 
 /// The equality `premise` is, where it must hold.
@@ -624,10 +685,13 @@ fn equality(premise: &Premise) -> Option<&Equality> {
 }
 
 /// The variables whose values `premises` read, or work out of what they read:
-/// every one but those only a tuple taken apart gives, after its `...`. An
+/// every one but the `runs` of a value taken apart, those after its `...`. An
 /// optional read gives a row whatever its variable is, so it says nothing of
 /// what the variable is.
-fn read(premises: &[Premise]) -> HashSet<String> {
+fn read(
+    premises: &[Premise],
+    runs: impl for<'a> Fn(&'a Pattern, &mut Vec<&'a str>),
+) -> HashSet<String> {
     let mut read: HashSet<String> = HashSet::new();
     for premise in premises {
         let says = matches!(
@@ -662,7 +726,7 @@ fn read(premises: &[Premise]) -> HashSet<String> {
             ]
         })
         .collect();
-    spread(&mut read, &sides);
+    spread(&mut read, &sides, &runs);
     // So is what equals a map or a list, a value of its own kind. What its
     // parts are that does not say, so only what equals the whole is told.
     read.extend(sides.iter().filter_map(|(of, is)| {
@@ -670,14 +734,17 @@ fn read(premises: &[Premise]) -> HashSet<String> {
         is.as_term().is_none().then(|| whole.to_string())
     }));
     sides.retain(|(_, is)| is.as_term().is_some());
-    spread(&mut read, &sides);
+    spread(&mut read, &sides, &runs);
     read
 }
 
 /// Add to `read` what each of `sides`, a side of an equality and the other,
-/// gives of a side that is read: every variable of the other but those after
-/// the `...` of a tuple.
-fn spread(read: &mut HashSet<String>, sides: &[(&Pattern, &Pattern)]) {
+/// gives of a side that is read: every variable of the other but its `runs`.
+fn spread(
+    read: &mut HashSet<String>,
+    sides: &[(&Pattern, &Pattern)],
+    runs: &impl for<'a> Fn(&'a Pattern, &mut Vec<&'a str>),
+) {
     loop {
         let before = read.len();
         for (of, is) in sides {
@@ -686,10 +753,10 @@ fn spread(read: &mut HashSet<String>, sides: &[(&Pattern, &Pattern)]) {
                 None => matches!(term, Term::Constant(_)),
             });
             if said {
-                let mut runs = Vec::new();
-                is.tuple_runs(&mut runs);
+                let mut taken = Vec::new();
+                runs(is, &mut taken);
                 let names = is.terms().into_iter().filter_map(Term::name);
-                let given = names.filter(|name| !runs.contains(name));
+                let given = names.filter(|name| !taken.contains(name));
                 read.extend(given.map(String::from));
             }
         }

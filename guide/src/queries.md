@@ -29,7 +29,8 @@ It matches every fact of the relation `demo.grocery/name` and fills `?item` and 
 A question of several patterns is a `query`. It says first the fact that an answer is, in `(deduce …)`, and the patterns follow. This asks for what is bought at the bakery:
 
 ```clj
-(query (deduce (?item :my/at-bakery ?name))
+(query
+  (deduce (?item :my/at-bakery ?name))
   (?item :grocery/name ?name)
   (?item :grocery/shop shop:bakery))
 ```
@@ -44,7 +45,8 @@ Both patterns say `?item`, so a name counts only where the same entity has the b
 A pattern can also follow a value. Where the value of one fact is an entity, the same blank can stand as the value in one pattern and as the entity in the next:
 
 ```clj
-(query (deduce (?item :my/bought {:name ?name :shop ?where}))
+(query
+  (deduce (?item :my/bought {:name ?name :shop ?where}))
   (?item :grocery/name ?name :grocery/shop ?shop)
   (?shop :shop/name ?where))
 ```
@@ -67,7 +69,8 @@ Nothing of a query is stored. The relation it answers with, `:my/at-bakery`, is 
 Every answer is a fact, so it is about an entity, and a plain name says one value of it, as everywhere. A star says every one. A shop sells several things:
 
 ```clj
-(query (deduce (?shop :my/sells* ?name))
+(query
+  (deduce (?shop :my/sells* ?name))
   (?item :grocery/shop ?shop)
   (?item :grocery/name ?name))
 ```
@@ -84,7 +87,8 @@ Without the star this query is refused, and the message says to write it. Equal 
 A query gathers as a rule does. `(count ?item)` is how many there are for the entity in front, here for each shop:
 
 ```clj
-(query (deduce (?shop :my/items (count ?item)))
+(query
+  (deduce (?shop :my/items (count ?item)))
   (?shop :shop/name _)
   (?item :grocery/shop ?shop))
 ```
@@ -120,7 +124,8 @@ A star asks for every value:
 Between one and all, a question can pick by rank. `(max ?x)` in what it concludes takes the greatest of the values its conditions find and `(min ?x)` the least:
 
 ```clj
-(query (deduce (my:row :my/row* {:tag (max ?tag)}))
+(query
+  (deduce (my:row :my/row* {:tag (max ?tag)}))
   (item:2 :grocery/tag* ?tag))
 ```
 
@@ -139,7 +144,9 @@ A value can be a set itself, and a pattern takes it apart by its members. `#{?a 
 ```clj
 (concept :grocery/pair :the demo.grocery/pair :as any)
 (assert (item:2 :grocery/pair #{"flour" "yeast"}))
-(query (deduce (item:2 :grocery/either* [?a ?b])) (item:2 :grocery/pair #{?a ?b}))
+(query
+  (deduce (item:2 :grocery/either* [?a ?b]))
+  (item:2 :grocery/pair #{?a ?b}))
 ```
 
 ```clj
@@ -180,7 +187,8 @@ Storage never records that a relation has no value (see [Facts](./facts.md#nothi
 `(unless …)` asks for the opposite, that nothing matches:
 
 ```clj
-(query (deduce (?item :my/missing ?name))
+(query
+  (deduce (?item :my/missing ?name))
   (?item :grocery/name ?name)
   (unless (?item :grocery/done true)))
 ```

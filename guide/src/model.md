@@ -106,7 +106,8 @@ So the question has to say what it means about a value that may be missing. `(op
 A question can also ask for something *not* to be there. That takes more than one condition, and a `query` holds them: first the fact to answer with, in `(deduce …)`, and then the conditions. `(unless …)` around a condition holds when nothing matches it. This asks for what is not in the basket yet:
 
 ```clj
-(query (deduce (?item :my/missing ?name))
+(query
+  (deduce (?item :my/missing ?name))
   (?item :grocery/name ?name)
   (unless (?item :grocery/done true)))
 ```
@@ -175,7 +176,8 @@ A shop is a thing of its own, so it gets an entity of its own, and an item point
 The value of `:grocery/shop` is an entity. A question follows it by using one blank in two places, once as a value and once as an entity:
 
 ```clj
-(query (deduce (?item :my/bought {:name ?name :shop ?where}))
+(query
+  (deduce (?item :my/bought {:name ?name :shop ?where}))
   (?item :grocery/name ?name :grocery/shop ?shop)
   (?shop :shop/name ?where))
 ```

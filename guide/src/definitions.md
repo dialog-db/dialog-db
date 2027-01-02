@@ -325,14 +325,23 @@ An optional premise never leaves an item out. It gives a row with the quantity o
 To ask only for items that have a quantity, say so with a premise that a missing value does not meet. The type is one:
 
 ```clj
-(query (deduce (?item :my/quantity ?n)) (?item :grocery/name _ :grocery/quantity (option ?n)) (natural ?n))
+(query
+  (deduce (?item :my/quantity ?n))
+  (?item :grocery/name _ :grocery/quantity (option ?n))
+  (natural ?n))
 ```
 
 A rule needs the same premise before it can conclude `?n`, since it cannot conclude a value that is not there. When the value itself does not matter, `_` asks that there is one, and `unless` asks that there is none:
 
 ```clj
-(query (deduce (?item :my/counted true)) (?item :grocery/name _) (?item :grocery/quantity _))
-(query (deduce (?item :my/uncounted true)) (?item :grocery/name _) (unless (?item :grocery/quantity _)))
+(query
+  (deduce (?item :my/counted true))
+  (?item :grocery/name _)
+  (?item :grocery/quantity _))
+(query
+  (deduce (?item :my/uncounted true))
+  (?item :grocery/name _)
+  (unless (?item :grocery/quantity _)))
 ```
 
 Neither needs the mark, and nor does a value written out, `(?item :grocery/quantity 2)`. They bind no variable, so there is none that could turn out to be empty.

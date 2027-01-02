@@ -945,11 +945,16 @@ pub struct Claim {
 /// one: `(concept :k/w :the demo.k/w :as text)`. A star is of the use it was
 /// written at, and no claim has one.
 pub(crate) fn to_declare(name: &str, kind: &str) -> String {
+    to_declare_in(name, kind, "domain.name")
+}
+
+/// [`to_declare`], of a short name whose facts are kept in `kept`.
+pub(crate) fn to_declare_in(name: &str, kind: &str, kept: &str) -> String {
     let name = name.trim_end_matches('*');
     let (domain, own) = name.split_once('/').unwrap_or(("", name));
     match domain.rsplit_once('.') {
         Some((_, last)) => format!("(concept :{last}/{own} :the {domain}/{own} :as {kind})"),
-        None => format!("(concept :{name} :the domain.name/{own} :as {kind})"),
+        None => format!("(concept :{name} :the {kept}/{own} :as {kind})"),
     }
 }
 
@@ -3518,6 +3523,11 @@ impl Relations {
     pub(crate) fn contested(&self, name: &str) -> Option<Error> {
         let lines = self.contested.get(bare(name))?;
         Some(Error::Contested(format!(":{name}"), lines.clone()))
+    }
+
+    /// Every claim held, by name.
+    pub(crate) fn every(&self) -> impl Iterator<Item = &Claim> {
+        self.claims.values().flat_map(|claims| claims.iter())
     }
 
     /// The claims of the short name `name`, every signature: none where

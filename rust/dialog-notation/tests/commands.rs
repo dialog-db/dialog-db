@@ -477,7 +477,7 @@ async fn it_says_the_concept_an_undeclared_command_needs() -> Result<()> {
         panic!("{refused:?}");
     };
     assert_eq!(name, ":todo/archive!");
-    let concept = "(concept :todo/archive :the domain.name/name :as {…})";
+    let concept = "(concept :todo/archive :the domain.name/archive :as {…})";
     let said = undeclared.to_string();
     assert!(said.contains(&format!("`{concept}`")), "{said}");
 

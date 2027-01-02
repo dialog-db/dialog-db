@@ -1736,6 +1736,45 @@ impl Syntax {
         check(self)?;
         Ok(self.to_string())
     }
+
+    /// [`Syntax::printed`] on lines of 80 columns, for a person to read or
+    /// edit: a form that fits stays on one line, and one that doesn't has each
+    /// of its parts on a line of its own. In a rule every premise and
+    /// conclusion is always below `(rule`. It reads back as the same tree.
+    ///
+    /// ```
+    /// # fn main() -> Result<(), dialog_notation::Error> {
+    /// let text = "(rule (deduce (?o :my/info {:name ?n})) (?o :person/name ?n))";
+    /// let rule = &dialog_notation::parse(text)?[0];
+    /// assert_eq!(
+    ///     rule.laid_out()?,
+    ///     "(rule\n  (deduce (?o :my/info {:name ?n}))\n  (?o :person/name ?n))"
+    /// );
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn laid_out(&self) -> Result<String, Error> {
+        self.laid_out_within(crate::layout::WIDTH)
+    }
+
+    /// [`Syntax::laid_out`] on lines of `width` columns. A name or a text
+    /// longer than a line is written whole.
+    ///
+    /// ```
+    /// # fn main() -> Result<(), dialog_notation::Error> {
+    /// let text = "(ada: :person/card {:name \"Ada\" :born 1815})";
+    /// let fact = &dialog_notation::parse(text)?[0];
+    /// assert_eq!(
+    ///     fact.laid_out_within(24)?,
+    ///     "(:ada\n :person/card\n {:name \"Ada\"\n  :born 1815})"
+    /// );
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn laid_out_within(&self, width: usize) -> Result<String, Error> {
+        self.printed()?;
+        Ok(crate::layout::laid_out(&self.form(), width))
+    }
 }
 
 /// The tree as a person reads it, for messages and for what a view

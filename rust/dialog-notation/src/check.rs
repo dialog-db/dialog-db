@@ -2401,12 +2401,12 @@ mod tests {
             panic!("one refusal: {:?}", unknown.diagnostics);
         };
         assert!(matches!(&refused.refusal, Some(Error::Unknown(_))));
-        assert_eq!(started(refused), (2, 2));
+        assert_eq!(started(refused), (2, 3));
         assert_eq!(
             refused.span.map(|span| span.end),
             Some(Point {
                 line: 2,
-                column: 17
+                column: 13
             })
         );
 

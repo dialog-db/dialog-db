@@ -178,7 +178,8 @@ A pattern that leaves `:in` out reads `:memory` and nothing else. To read in any
 Use a variable to know which layer a value is in:
 
 ```clj
-(query (deduce (my:row :my/row* {:shop ?shop :layer ?layer}))
+(query
+  (deduce (my:row :my/row* {:shop ?shop :layer ?layer}))
   (app:grocery :grocery/here ?shop :in ?layer))
 ```
 

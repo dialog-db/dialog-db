@@ -37,7 +37,8 @@ stores and syncs them as data. The examples build on one another; the
   (concept :grocery/done :the demo.grocery/done :as boolean)
   (assert (item:1 :grocery/name "Milk" :grocery/done false))
   (?item :grocery/name ?name)
-  (query (deduce (?item :my/missing ?name))
+  (query
+    (deduce (?item :my/missing ?name))
     (?item :grocery/name ?name :grocery/done false))
   ```
 
@@ -209,6 +210,123 @@ Only a program that uses the Rust API meets these:
 - A premise read as a whole number or a decimal, `uint` with `decimal`, gives a
   stored 1.5 as 1 ([#1844](https://github.com/dialog-db/dialog-db/issues/1844)).
 
+### `(?all = #{9 ... ?names})` finds a tuple whatever else is read
+
+[#2917](https://github.com/dialog-db/dialog-db/pull/2917)
+
+`#{9 ... ?names}` is one set for the tuple `["b" "a"]`, for `["a" "b" "a"]` and for
+the set `#{"a" "b"}`. Where one condition reads `?names` and another reads `?all`, the
+equality holds of each of them now, in whatever order the conditions stand.
+
+What this changes for you:
+
+- `(?s :s/all ?all) (?r :s/part ?names) (?all = #{9 ... ?names})` lost the rows
+  whose `?names` is a tuple, though each condition is true of them, and found them
+  where no condition read `?all`. It finds them now. So does a set written in the
+  fact, `(?s :s/all #{9 ... ?names})`, one inside another value, and rules already
+  stored.
+- It also finds the set that holds the `9` itself, `#{9 "a"}` as `?names` and as
+  `?all`.
+- Under `unless` the same rows are left out, where they were kept.
+- Where nothing else reads `?names`, it is the set of the other members, as before.
+- Such a query reads every `?names` and looks up the set each one makes, where it
+  took each `?all` apart and looked up what was left. Of 1,000 of each, half of them
+  tuples, on an empty device, that is 13 waves of fetches for 1,000 rows, where it
+  was 9 for 500.
+
+Why: adding a condition that is true should never take a row away.
+
+### A form can be laid out on lines
+
+[#2912](https://github.com/dialog-db/dialog-db/pull/2912) and
+[#2914](https://github.com/dialog-db/dialog-db/pull/2914)
+
+`Syntax::laid_out` gives the text of a form as a person would write it, over lines
+of 80 columns, and `Syntax::laid_out_within(width)` over lines of another width. A
+form that fits stays on one line. In one that doesn't, each part of a fact and each
+entry of a record has a line of its own:
+
+```clj
+(db:session
+ :db/session
+ {:branch did:key:z6Mk72kaUnFfR7dh1JnEQeeZVLwk6RCUZwm6sKRmhtokdrW9
+  :operator did:key:z6MkfYn1SqVpapsNaBmkgCoqhxxvKw5GaP3xkc2goWz1XNi7})
+```
+
+A rule always has each condition and each conclusion on a line of its own, and
+`(rule` stands alone above them:
+
+```clj
+(rule
+  (deduce (?person :person/label ?name))
+  (?person :person/name ?name))
+```
+
+What this changes for you:
+
+- Use it where a person reads or edits an answer or a stored rule. The text reads
+  back as the same form.
+- `Syntax::printed` and `Display` still give one line, and errors show forms in one.
+
+Why: a condition on the line of `(rule` looks like something other than a condition,
+and a record of long values on one line can't be read.
+
+### A view that reads a record a rule concludes says nothing of that rule
+
+([#2919](https://github.com/dialog-db/dialog-db/pull/2919))
+
+A view may read a record that a plain rule concludes, `{:name ?name :age ?age}`
+of two facts say. In a space that was opened again, a read of such a view said
+"the view the branch holds of … is read whole, not drawn: no form of a view is
+the rule deduce:1:…". The rule is no view: it builds nothing in parts, and it is
+read as any rule is.
+
+What this changes for you:
+
+- That warning is gone for a rule whose stored text compiles to the rule
+  itself. The answers were right before and are the same.
+- It is still said of a stored view whose text comes to another rule than the
+  one it is stored beside.
+
+Why: the warning named a rule by its id and asked for nothing a person could
+do.
+
+### A name nothing defines is refused with the name that may be meant
+
+[#2916](https://github.com/dialog-db/dialog-db/pull/2916)
+
+A refusal of a relation no concept declares asks whether a declared one is
+meant, where one alone is near, and shows a concept to declare that fits the
+use:
+
+```
+:gozala/age is a relation no concept declares: did you mean `:person/age`? If
+not, declare it, `(concept :gozala/age :the io.gozala/age :as natural)`
+```
+
+A name is near where a letter or two differ, or where it is alike after the
+slash and takes the value written. One of the same text goes before the others.
+
+What this changes for you:
+
+- The type shown is the one the use asks for: that of the value written, or of
+  the variable where another fact reads it. It was always `text`.
+- The attribute shown ends in the word of the name, and is in the domain of the
+  concepts that begin alike, or of the text's others. It was always
+  `domain.name/name`.
+- `(html/view …)` is refused as ``nothing defines `html/view`: did you mean
+  `view/html`?``, at the word alone. It was the whole form, quoted in full. The
+  words are the notation's own, those of the host's macros and those of the
+  macros the text uses.
+- `Error::Undeclared` and `Error::Unknown` are as they were. What is new is in
+  the `message` of the `Diagnostic`, which says more than its `refusal` printed.
+- Only what the check has read is asked. A concept of an earlier text that this
+  one doesn't name is not suggested, since a check doesn't read all the names a
+  store holds.
+
+Why: the refusal showed a declaration of the wrong type for a name that was only
+misremembered, and quoted a whole view for one wrong word.
+
 ### Breaking: a question is a fact, or a rule that is not kept
 
 [#2746](https://github.com/dialog-db/dialog-db/pull/2746) and [#2895](https://github.com/dialog-db/dialog-db/pull/2895).
@@ -220,7 +338,8 @@ conclude, and keeps nothing:
 ```clj
 (?item :grocery/name ?name)
 
-(query (deduce (?shop :my/items (count ?item)))
+(query
+  (deduce (?shop :my/items (count ?item)))
   (?shop :shop/name _)
   (?item :grocery/shop ?shop))
 ; (shop:bakery :my/items 2)

@@ -63,7 +63,8 @@ After the sync both replicas hold both:
 A question can pick from them by rank. `(max ?n)` in what it concludes takes the greatest, and `(min ?n)` the least:
 
 ```clj
-(query (deduce (my:row :my/row* {:want (max ?n)}))
+(query
+  (deduce (my:row :my/row* {:want (max ?n)}))
   (item:3 :grocery/want* ?n))
 ```
 
