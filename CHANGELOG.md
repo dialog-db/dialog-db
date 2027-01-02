@@ -211,7 +211,7 @@ Only a program that uses the Rust API meets these:
 
 ### Breaking: a question is a fact, or a rule that is not kept
 
-[#2746](https://github.com/dialog-db/dialog-db/pull/2746) and PRLINK.
+[#2746](https://github.com/dialog-db/dialog-db/pull/2746) and [#2895](https://github.com/dialog-db/dialog-db/pull/2895).
 
 `(select …)` is gone. A fact by itself asks for the facts that fit it, and
 `(query (deduce FACT) condition…)` answers what the rule written so would
@@ -249,6 +249,9 @@ What this changes for you:
 - A condition that is no fact, `(?x > 3)`, is refused by itself,
   `Error::Unshown`.
 - `(assert …)` and `(retract …)` in a query are refused for now.
+- Under `unless` a query takes what a rule takes. A select took a value apart
+  there, `(unless (?p :x/r {:a 1}))`; a query is refused showing the line,
+  `(?r = {:a 1}) (unless (?p :x/r ?r))`.
 - `_` as the entity of a fact asks for any, and each answer shows the one it is
   of: `(_ :g/tag* "a")` answers the facts `(retract (_ :g/tag* "a"))` takes.
 - In Rust, `dialog_notation::is_question` says whether a form asks.
