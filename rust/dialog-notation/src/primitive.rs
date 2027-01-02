@@ -426,6 +426,12 @@ pub(crate) fn term(node: &Syntax) -> Result<Term, Error> {
                      ?rank)` and `(min ?t :by ?rank)`, the one of the greatest or the least"
                 )));
             };
+            if matches!(of, Syntax::Constant(_) | Syntax::Blank) {
+                return Err(Error::Refused(format!(
+                    "{node} gathers {of}, which is the same each time: `{apply}` takes what the \
+                     conditions find, a variable, `({apply} ?x)`"
+                )));
+            }
             Term::Fold {
                 apply: apply.to_string(),
                 of: Box::new(term(of)?),

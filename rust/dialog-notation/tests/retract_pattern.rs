@@ -131,7 +131,7 @@ async fn it_still_refuses_a_variable_no_premise_binds() -> Result<()> {
         .map_err(|error| error.downcast::<Error>());
     assert!(
         matches!(&refused, Err(Ok(Error::Refused(said))) if said.contains("bound")
-            || said.contains("needs a value")),
+            || said.contains("nothing says what ?x is")),
         "{refused:?}"
     );
     let mut rows = notebook
