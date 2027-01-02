@@ -208,6 +208,35 @@ Only a program that uses the Rust API meets these:
 - A premise read as a whole number or a decimal, `uint` with `decimal`, gives a
   stored 1.5 as 1 ([#1844](https://github.com/dialog-db/dialog-db/issues/1844)).
 
+### A newcomer's mistake is refused with the line to write
+
+[#2926](https://github.com/dialog-db/dialog-db/pull/2926)
+
+About fifty texts with a mistake a newcomer may make were checked. Where a
+refusal said only what is wrong, it now says what to write too.
+
+What this changes for you:
+
+- Words of an older release or of another language are told the notation's own:
+  `claim`, `effect`, `view`, `not`, `and`, `or`, and a comparison written in
+  front, `(> ?n 18)`. `:as string` and other types are asked whether `text` is
+  meant.
+- A relation without its colon, `(person:1 person/name "Ann")`, and a plain word
+  where an entity stands, `(alice :person/name "Ann")`, are named, with the
+  spelling they need.
+- A word misspelled in a rule, `(deduc …)`, is named. The rule was said to
+  conclude nothing.
+- A variable a rule concludes that none of its conditions gives a value is
+  refused as bound by nothing. It was said to have several values, with advice
+  to write a star, which was refused in turn: it is an `Error::Refused` now, and
+  was a `ShapeError::Undetermined`.
+- A concept without `:the` is shown one to write, and a `:the` that is no
+  attribute is shown one without a colon, since a colon there is refused.
+- No text is accepted that was refused, and none is refused that was accepted.
+
+Why: a message that names the mistake and not its cure leaves who is new to the
+notation with a guess.
+
 ### A name nothing defines is refused with the name that may be meant
 
 [#2916](https://github.com/dialog-db/dialog-db/pull/2916)

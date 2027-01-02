@@ -349,6 +349,9 @@ impl Error {
             .filter(|pick| phase::primitive::Selector::of(pick).is_some());
         let instead = match pick.or_else(|| renamed(name).map(str::to_string)) {
             Some(short) => format!("it is written `{short}`, short for `dialog/{short}`"),
+            None if name.contains('/') && !name.starts_with("dialog/") => {
+                format!("a relation is written with a colon, `:{name}`")
+            }
             None => format!(
                 "the formulas are {}",
                 phase::primitive::CONSTRAINTS

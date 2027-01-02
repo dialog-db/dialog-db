@@ -647,6 +647,17 @@ fn dialog_owned(definition: &Definition) -> Result<(), Error> {
     Ok(())
 }
 
+/// Whether the variable `name` stands in the premise `tree`, where it may be
+/// given a value: under `unless` it is not.
+fn holds(tree: &Syntax, name: &str) -> bool {
+    if tree.applies() == Some("unless") {
+        return false;
+    }
+    let mut names = Vec::new();
+    tree.variables(&mut names);
+    names.iter().any(|held| held == name)
+}
+
 /// Refuse a deduction of a relation holding one value a subject whose
 /// one definition would give a subject several candidates: a head field
 /// its premises do not determine from the subject and its layer is
@@ -682,6 +693,9 @@ fn singular(definition: &Definition) -> Result<(), Error> {
             Some(hole) if spread::taken(&fact.is).contains(&hole.as_str()) => {
                 return Err(ShapeError::Scattered(hole).into());
             }
+            // One no condition gives a value has none, not several, which the
+            // engine refuses.
+            Some(hole) if !premises.iter().any(|premise| holds(premise, &hole)) => {}
             Some(hole) => return Err(ShapeError::Undetermined(hole).into()),
             None => {}
         }
