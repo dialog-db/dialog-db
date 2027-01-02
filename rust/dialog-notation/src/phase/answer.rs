@@ -15,6 +15,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use dialog_corpus::Value;
 
 use crate::Error;
+use crate::pattern::REST;
+use crate::primitive::QUASIQUOTE;
 use crate::syntax::{ASK, Parameters, Syntax};
 
 use super::claim::Relations;
@@ -106,7 +108,7 @@ fn parts(tree: &Syntax) -> Vec<&Syntax> {
 }
 
 fn quotes(tree: &Syntax) -> bool {
-    use crate::primitive::{QUASIQUOTE, QUOTE};
+    use crate::primitive::QUOTE;
     matches!(tree.applies(), Some(QUOTE | QUASIQUOTE))
 }
 
@@ -329,6 +331,66 @@ pub(crate) fn filled(
             ..Parameters::default()
         },
     ))
+}
+
+/// What an answer shows of `value`, which a fact's `pattern` found: of a
+/// record, the members the pattern names, at any depth, `_` among them, and of
+/// any other value all of it. `... ?rest` names every member. `... _` asks
+/// nothing, and names none. An entry of a collection, whose key may be a
+/// variable, is its key and the value shown so.
+pub(crate) fn asked(pattern: &Syntax, value: Syntax) -> Syntax {
+    if let Some(inner) = option(pattern).or_else(|| super::wrapped(pattern, QUASIQUOTE)) {
+        return asked(inner, value);
+    }
+    match (pattern, value) {
+        (Syntax::Map(named), Syntax::Map(held)) if !crate::select::is_set(pattern) => {
+            let dots = |key: &Syntax| matches!(key, Syntax::Reference(word) if word == REST);
+            let open = |(key, rest): &(Syntax, Syntax)| dots(key) && *rest != Syntax::Blank;
+            let all = named.iter().any(open);
+            let member = |(key, value): (Syntax, Syntax)| {
+                let named_by = |(written, _): &&(Syntax, Syntax)| {
+                    let (said, held) = (crate::syntax::key(written), crate::syntax::key(&key));
+                    super::core::open(written)
+                        || !dots(written)
+                            && matches!((said, held), (Ok(said), Ok(held)) if said == held)
+                };
+                match named.iter().find(named_by) {
+                    Some((_, pattern)) => Some((key, asked(pattern, value))),
+                    None => all.then_some((key, value)),
+                }
+            };
+            Syntax::Map(held.into_iter().filter_map(member).collect())
+        }
+        (Syntax::Tuple(named), Syntax::Tuple(held)) => {
+            // The items before `... run` are the first, those after it the last.
+            let run = named
+                .iter()
+                .position(|item| crate::pattern::rest_of(item).is_some());
+            let before = run.unwrap_or(named.len());
+            let after = named.len() - run.map_or(before, |at| at + 1);
+            let last = held.len().saturating_sub(after);
+            let item = |(at, value): (usize, Syntax)| match at {
+                at if at < before => asked(&named[at], value),
+                at if at >= last => asked(&named[named.len() - after + at - last], value),
+                _ => value,
+            };
+            Syntax::Tuple(held.into_iter().enumerate().map(item).collect())
+        }
+        (_, value) => value,
+    }
+}
+
+/// Whether an answer may show less of a value than `pattern` found
+/// ([`asked`]), so that two values may be shown alike.
+#[cfg(feature = "repository")]
+pub(crate) fn asks_in_part(pattern: &Syntax) -> bool {
+    match pattern {
+        Syntax::Map(_) => !crate::select::is_set(pattern),
+        Syntax::Tuple(items) => items.iter().any(asks_in_part),
+        _ => option(pattern)
+            .or_else(|| super::wrapped(pattern, QUASIQUOTE))
+            .is_some_and(asks_in_part),
+    }
 }
 
 /// The key `written` in a head, filled. A text or a type word that names a

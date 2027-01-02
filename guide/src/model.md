@@ -220,7 +220,17 @@ The rule's relation is asked for like any other:
 (item:3 :grocery/item {:done false :name "Bread" :shop "Bakery"})
 ```
 
-A question can name the members it cares about and leave the rest. `(?item :grocery/item {:shop "Market" :done false})` answers with the eggs. Only a read is open like this. `(retract …)` takes the record it writes out, member for member, and `(?line = {…})` holds for that record alone.
+A question can name the members it cares about and leave the rest. This asks what is not in the basket yet at the market, and the answer holds the members the question named:
+
+```clj
+(?item :grocery/item {:shop "Market" :done false :name ?name})
+```
+
+```clj
+(item:2 :grocery/item {:done false :name "Eggs" :shop "Market"})
+```
+
+With `{:name ?name}` alone it is `{:name "Eggs"}`, and so on for each item. A blank for the value, `?line`, asks for the whole record. Only a read is open like this. `(retract …)` takes the record it writes out, member for member, and `(?line = {…})` holds for that record alone.
 
 An asserted fact is stored, and holds until it is retracted. A deduced fact holds *while its conditions are met*, and is stored nowhere. It is worked out from the stored facts when someone asks. Bob puts the eggs in the basket:
 
