@@ -1,8 +1,7 @@
 //! R45 (the maintainer, 2026-12-19): a read `:in ?layer`, with `?layer`
 //! bound by nothing else, reads one value a layer, so it is many values a
 //! subject though its relation has no `*`; with the layer bound, or
-//! `:in :session`, it is one. `:in _` elects one value across every
-//! layer. Every form the check accepts answers on a real branch, and a
+//! `:in :session`, it is one. `:in _` reads as such a `?layer` does. Every form the check accepts answers on a real branch, and a
 //! single-valued place fed by the many-valued read is refused at the
 //! check with R11's `ShapeError::Undetermined`, naming the remedies.
 
@@ -86,13 +85,9 @@ async fn it_reads_one_value_a_layer_where_the_layer_is_free() -> Result<()> {
     )
     .await?;
     assert_eq!(joined.len(), 2, "a row a layer beside a join: {joined:?}");
-    let elected =
+    let any =
         answered("(select {:t ?t :x ?x} (?t :todo/title ?x :in _) (?t :todo/title _))").await?;
-    assert_eq!(
-        elected.len(),
-        1,
-        "one row elected beside a join: {elected:?}"
-    );
+    assert_eq!(any.len(), 2, "and so does `_`: {any:?}");
     Ok(())
 }
 
@@ -112,18 +107,19 @@ async fn it_reads_one_value_where_the_layer_is_bound() -> Result<()> {
     Ok(())
 }
 
-/// `:in _` elects one value across every layer, the newest write: a
-/// select of it answers the session's title, and so does an unstarred
-/// concept of it, read `:in _` or naming no layer: a member written `:in
-/// _` reads every layer wherever the concept is read (#1139).
+/// One value of those of every layer is elected in a head, `(max ?x)`, over a
+/// read `:in _`, whichever layer the concept is read in (#1139).
 #[dialog_common::test]
-async fn it_elects_one_value_across_every_layer() -> Result<()> {
+async fn it_elects_one_value_across_every_layer_in_a_head() -> Result<()> {
     assert_eq!(
         answered("(select (?t :todo/title ?x :in _))").await?,
-        [r#"(todo:1 :todo/title "session")"#]
+        [
+            r#"(todo:1 :todo/title "memory")"#,
+            r#"(todo:1 :todo/title "session")"#
+        ]
     );
     let any = "(concept :todo/any-title :the app.todo/any-title :as {:title text})
-               (rule (deduce (?t :todo/any-title {:title ?x})) (?t :todo/title ?x :in _))";
+               (rule (deduce (?t :todo/any-title {:title (max ?x)})) (?t :todo/title ?x :in _))";
     assert_eq!(
         answered(&format!(
             "{any} (select (?t :todo/any-title {{:title ?x}} :in _))"
@@ -141,14 +137,14 @@ async fn it_elects_one_value_across_every_layer() -> Result<()> {
     Ok(())
 }
 
-/// A write names one layer: `:in _` on an assert or a retract is refused,
+/// A write names one layer: `:in _` on an assert is refused,
 /// `Error::Unplaced`, at the check and when submitted, and nothing of the
 /// document is written.
 #[dialog_common::test]
 async fn it_refuses_a_write_into_every_layer() -> Result<()> {
     for write in [
         r#"(assert (todo:2 :todo/title "x" :in _))"#,
-        r#"(retract (todo:1 :todo/title "memory" :in _))"#,
+        r#"(rule (?t :todo/title ?x) (retract (?t :todo/title ?x :in _)))"#,
     ] {
         let document = format!(
             r#"(concept :todo/title :the app.todo/title :as text) {write} (assert (todo:3 :todo/title "beside"))"#
@@ -230,12 +226,14 @@ async fn it_elects_within_each_layer_where_the_layer_is_free() -> Result<()> {
     Ok(())
 }
 
-/// An optional read in a free layer is not built: refused at the check with
-/// `Error::Unsupported`, so no accepted document reads one, and a rule and a
-/// select cannot answer it differently.
+/// An optional read in a free layer is not built where the layer is shown:
+/// refused at the check with `Error::Unsupported`, so no accepted document
+/// reads one, and a rule and a select cannot answer it differently. In a
+/// layer nothing else names it is read in any (`any_layer.rs`).
 #[dialog_common::test]
-fn it_refuses_an_optional_read_in_a_free_layer() -> Result<()> {
-    let text = "(select {:t ?t} (?t :todo/done _) (?t :todo/title (option ?x) :in ?layer))";
+fn it_refuses_an_optional_read_in_a_free_layer_that_is_shown() -> Result<()> {
+    let text = "(select {:t ?t :at ?layer} (?t :todo/done _) \
+                (?t :todo/title (option ?x) :in ?layer))";
     let checked = dialog_notation::compiler::check(
         &dialog_notation::Analyzer::new()?,
         &format!(
@@ -282,11 +280,12 @@ async fn it_holds_an_element_a_layer_in_a_views_set() -> Result<()> {
     Ok(())
 }
 
-/// `:in ?layer` used nowhere else and `:in _` are two rules of two
-/// identities: one binds each layer's value, the other elects across them.
-/// One naming no layer, which reads the primary, is a third (#1261).
+/// `:in ?layer` used nowhere else and `:in _` are one rule of one identity.
+/// The read that elects one value across every layer, which a rule stored
+/// before says and the primitive form alone writes, is another. One naming no
+/// layer, which reads the primary, is a third (#1261).
 #[dialog_common::test]
-fn it_tells_a_read_of_every_layer_from_one_elected_across_them() -> Result<()> {
+fn it_tells_a_read_of_any_layer_from_one_elected_across_them() -> Result<()> {
     let identity = |text: &str| -> Result<String> {
         let checked = dialog_notation::compiler::check(
             &dialog_notation::Analyzer::new()?,
@@ -301,15 +300,24 @@ fn it_tells_a_read_of_every_layer_from_one_elected_across_them() -> Result<()> {
             })
             .ok_or_else(|| anyhow::anyhow!("{text}: no rule: {:?}", checked.diagnostics()))
     };
-    assert_ne!(
+    let any = identity(
+        "(concept :todo/t :the app.todo/t :as {:title text})
+                  (rule (deduce (?t :todo/t* {:title ?x})) (?t :todo/title ?x :in _))",
+    )?;
+    assert_eq!(
         identity(
             "(concept :todo/t :the app.todo/t :as {:title text})
                   (rule (deduce (?t :todo/t* {:title ?x})) (?t :todo/title ?x :in ?layer))"
         )?,
+        any
+    );
+    assert_ne!(
         identity(
             "(concept :todo/t :the app.todo/t :as {:title text})
-                  (rule (deduce (?t :todo/t* {:title ?x})) (?t :todo/title ?x :in _))"
-        )?
+                  (rule (deduce (?t :todo/t* {:title ?x}))
+                    (_ claim-one {:the :app.todo/title :of ?t :is ?x}))"
+        )?,
+        any
     );
     assert_ne!(
         identity(
@@ -378,10 +386,10 @@ async fn it_refuses_one_place_fed_by_every_layers_value() -> Result<()> {
 }
 
 /// The refusal of a single place fed by a read in a free layer names the
-/// remedies a layer has, binding it or `:in _`; and each named remedy
+/// remedies a layer has, naming it or binding it; and each
 /// is accepted and answers one record.
 #[dialog_common::test]
-async fn it_names_binding_the_layer_or_every_layer_as_the_remedies() -> Result<()> {
+async fn it_names_the_layer_or_binding_it_as_the_remedies() -> Result<()> {
     let refused = dialog_notation::compiler::check(
         &dialog_notation::Analyzer::new()?,
         "(concept :todo/label :the app.todo/label :as text)
@@ -391,11 +399,11 @@ async fn it_names_binding_the_layer_or_every_layer_as_the_remedies() -> Result<(
     let said: Vec<String> = refused.refusals().map(|r| r.message.clone()).collect();
     assert!(
         matches!(said.as_slice(), [said]
-            if said.contains("bind the layer by another premise") && said.contains("`:in _`")),
+            if said.contains("bind it by another premise") && said.contains("`:in :session`")),
         "{said:?}"
     );
     for body in [
-        "(?t :todo/title ?x :in _)",
+        "(?t :todo/title ?x :in ?l) (?l = :session)",
         "(?t :todo/title ?x :in :session)",
     ] {
         let rows = answered(&format!(
@@ -408,7 +416,7 @@ async fn it_names_binding_the_layer_or_every_layer_as_the_remedies() -> Result<(
     Ok(())
 }
 
-/// `:in _` names every layer, so it is refused, by the layer's
+/// `:in _` names no one layer, so it is refused, by the layer's
 /// declaration, where one layer is all a form can name: a deduction's
 /// head, which concludes in one. (A command's `!` fact naming a layer is
 /// `Error::Sent`, `channel_shorthand.rs`.)

@@ -18,16 +18,27 @@ use super::{Match, READ};
 #[derive(Default)]
 pub(crate) struct Run {
     kept: Option<Match>,
+    unread: Unread,
 }
 
+/// The variables of a body that nothing reads, by which two of its rows are
+/// not told apart: the layers it reads in and names nowhere else
+/// ([`TypeEnv::unread`](crate::rule::types::TypeEnv::unread)).
+pub(crate) type Unread = Arc<[String]>;
+
 impl Run {
+    /// A run of rows that bind the same but for the variables `unread` names.
+    pub(crate) fn but_for(unread: Unread) -> Self {
+        Run { kept: None, unread }
+    }
+
     /// Takes `row` in, and gives the row of the run it ends, if it binds
     /// something else than that does.
     pub(crate) fn add(&mut self, row: Match) -> Option<Match> {
         #[cfg(feature = "count-rows")]
         BUILT.with(|built| built.set(built.get() + 1));
         match &mut self.kept {
-            Some(kept) if kept.binds_as(&row) => {
+            Some(kept) if kept.binds_as(&row, &self.unread) => {
                 kept.take_in(row);
                 None
             }
@@ -41,9 +52,9 @@ impl Run {
     }
 }
 
-/// One row for each binding among `rows`, in the order they came, each kept
-/// as [`Run`] keeps it.
-pub(crate) fn one_each(rows: Vec<Match>) -> Vec<Match> {
+/// One row for each binding among `rows`, whatever they bind the variables
+/// `unread` names to, in the order they came, each kept as [`Run`] keeps it.
+pub(crate) fn one_each(rows: Vec<Match>, unread: &[String]) -> Vec<Match> {
     #[cfg(feature = "count-rows")]
     BUILT.with(|built| built.set(built.get() + rows.len()));
     if rows.len() < 2 {
@@ -53,8 +64,8 @@ pub(crate) fn one_each(rows: Vec<Match>) -> Vec<Match> {
     let mut kept: Vec<Match> = Vec::new();
     let key = RandomState::new();
     for row in rows {
-        let alike = held.entry(row.bound_hash(&key)).or_default();
-        match alike.iter().find(|at| kept[**at].binds_as(&row)) {
+        let alike = held.entry(row.bound_hash(&key, unread)).or_default();
+        match alike.iter().find(|at| kept[**at].binds_as(&row, unread)) {
             Some(&at) => kept[at].take_in(row),
             None => {
                 alike.push(kept.len());
@@ -79,24 +90,32 @@ pub fn rows_built() -> usize {
     BUILT.with(Cell::get)
 }
 
+/// Whether `unread` names `name`.
+fn among(unread: &[String], name: &str) -> bool {
+    unread.iter().any(|unread| unread == name)
+}
+
 impl Match {
     /// A hash of what this row binds, whatever order it was bound in, under
     /// `key`: a peer that knew the key could choose values whose rows all hash
     /// alike.
-    fn bound_hash(&self, key: &RandomState) -> u64 {
-        self.all_bindings().fold(0, |sum, (name, slot)| {
+    fn bound_hash(&self, key: &RandomState, unread: &[String]) -> u64 {
+        let read = self.all_bindings().filter(|(name, _)| !among(unread, name));
+        read.fold(0, |sum, (name, slot)| {
             sum.wrapping_add(key.hash_one((name, slot.binding())))
         })
     }
 
-    /// Whether this row binds what `other` does, for the same caller.
-    pub(crate) fn binds_as(&self, other: &Match) -> bool {
+    /// Whether this row binds what `other` does, for the same caller: the same
+    /// variables, and each to the same but those `unread` names.
+    pub(crate) fn binds_as(&self, other: &Match, unread: &[String]) -> bool {
         let caller = |row: &Match| row.caller.as_ref().map(Arc::as_ptr);
         caller(self) == caller(other)
             && self.all_bindings().count() == other.all_bindings().count()
-            && self
-                .all_bindings()
-                .all(|(name, slot)| other.get(name) == Some(slot.binding()))
+            && self.all_bindings().all(|(name, slot)| {
+                let bound = other.get(name);
+                bound == Some(slot.binding()) || (bound.is_some() && among(unread, name))
+            })
     }
 
     /// Make `row`, which binds the same, one with this one. What is kept is

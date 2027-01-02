@@ -18,9 +18,11 @@
 //! constraint ::= (term name term)
 //! ```
 //!
-//! A read's layer `_` is every layer, one value elected across them: a
-//! premise an author writes `:in _`. One written with no layer reads the
-//! primary, `:memory`.
+//! A read's layer `_` is every layer, one value elected across them, which
+//! rules stored by 0.5 and by builds before 0.6 hold. No premise an author
+//! writes by a relation's name says it: one written `:in _` reads each
+//! layer's value, as `?name` does where nothing else names the variable, and
+//! one written with no layer reads the primary, `:memory`.
 //!
 //! `{:domain :app.list.item :name ?k}` is an entry of a keyed
 //! collection (the first of the two spellings the chapter proposes;

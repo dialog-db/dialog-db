@@ -57,7 +57,7 @@ enum Read {
     Relation,
     /// The first kind of all of them, and no more.
     First,
-    /// The kind of one document, `:in _`.
+    /// The kind of one document, elected across the layers.
     AnyLayer,
     /// The kind of one document in each layer, `:in ?layer`.
     EachLayer,
