@@ -224,7 +224,7 @@ fn row(repeat: &Repeat, name: &str, text: &str, children: Vec<LevelRow>) -> Leve
 /// gives one page; a removal's ids are all forgotten.
 #[dialog_common::test]
 fn it_draws_through_the_wire_the_page_it_draws_directly() -> Result<()> {
-    let places = places(NOTEBOOKS, "(select (?n :notebook/cards {:html ?view}))")?;
+    let places = places(NOTEBOOKS, "(?n :notebook/cards {:html ?view})")?;
     let [chain] = places.chains() else {
         anyhow::bail!("one chain: {:?}", places.chains());
     };
@@ -424,7 +424,7 @@ fn it_sends_an_attribute_that_is_not_there_as_none() -> Result<()> {
         (view/html (?t :todo/item ?item)
           (?t :todo/done ?done)
           (?item = [:input {:type "checkbox" :checked ?done :aria-checked ?done}]))"#;
-    let places = places(DONE, "(select (?t :todo/item {:html ?item}))")?;
+    let places = places(DONE, "(?t :todo/item {:html ?item})")?;
     let [chain] = places.chains() else {
         anyhow::bail!("one chain: {:?}", places.chains());
     };

@@ -235,10 +235,10 @@ fn it_counts_the_forms_that_have_keyword_pairs() -> Result<()> {
     // `@name :app/flip`, is no part of the call, and not counted. The `(option …)` around
     // a key a form may leave out is a call too, and so is the type
     // `#[:open :done]`, whose cases read as a pair: four of the fixtures', and
-    // `(list ?x :by ?at)`: eight.
+    // `(list ?x :by ?at)` and `(max ?x :by ?at)`: fourteen.
     assert_eq!(
         (tops, top_paired, all, paired, worded, twice),
-        (411, 198, 1492, 747, 210, 0)
+        (411, 200, 1490, 753, 216, 0)
     );
     Ok(())
 }

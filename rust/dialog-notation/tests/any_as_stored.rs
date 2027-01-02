@@ -169,14 +169,14 @@ async fn it_meets_an_any_read_by_the_number_stored() -> Result<()> {
             (format!("(?p {typed} ?x) (?p :c/u {{:v ?x}})"), &met),
             (format!("(?p :c/u {{:v ?x}}) (?p {typed} ?x)"), &met),
             (
-                format!("(?p {typed} ?x) (unless (?p :c/u {{:v ?x}}))"),
+                format!("(?p {typed} ?x) (?u = {{:v ?x}}) (unless (?p :c/u ?u))"),
                 &left,
             ),
             (format!("(?p :a/u ?x) (unless (?p {typed} ?x))"), &rest),
             (format!("(?p {typed} ?x) (?p :a/m {{:m ?x}})"), &met),
             (format!("(?p :a/m {{:m ?x}}) (?p {typed} ?x)"), &met),
             (
-                format!("(?p {typed} ?x) (unless (?p :a/m {{:m ?x}}))"),
+                format!("(?p {typed} ?x) (?u = {{:m ?x}}) (unless (?p :a/m ?u))"),
                 &left,
             ),
             (
@@ -200,8 +200,8 @@ async fn it_meets_an_any_read_by_the_number_stored() -> Result<()> {
                     wrong.push(format!("{body}: {refused:?}"));
                     continue;
                 }
-                reads.push(format!("(select (?p :r{at}/x ?x))"));
-                reads.push(format!("(select (?p :c{at}/k {{:x ?x}}))"));
+                reads.push(format!("(?p :r{at}/x ?x)"));
+                reads.push(format!("(?p :c{at}/k {{:x ?x}})"));
             }
             for read in reads {
                 let (found, said) = notebook.submit(&read).await?;
@@ -256,8 +256,8 @@ async fn it_asks_a_type_of_the_number_whichever_read_binds_it() -> Result<()> {
                         }
                         for read in [
                             asking(&body),
-                            "(select (?p :o/r* ?v))".to_string(),
-                            "(select (?p :o/d* ?v))".to_string(),
+                            "(?p :o/r* ?v)".to_string(),
+                            "(?p :o/d* ?v)".to_string(),
                         ] {
                             let (found, _) = notebook.submit(&read).await?;
                             if found.is_empty() == holds {
@@ -367,7 +367,7 @@ async fn it_takes_a_written_number_and_arithmetic_beside_a_float() -> Result<()>
         let rule = |body: &str| {
             [
                 format!("(rule (deduce (?p :o/r {made})) {body})"),
-                "(select (?p :o/r ?r))".to_string(),
+                "(?p :o/r ?r)".to_string(),
             ]
         };
         let mut alone = notebook(claims, &facts).await?;
@@ -395,7 +395,7 @@ async fn it_takes_a_written_number_and_arithmetic_beside_a_float() -> Result<()>
                     "deduce" => rule(&body).to_vec(),
                     _ => vec![
                         format!("(rule (deduce (?p :c/z {{:r {made}}})) {body})"),
-                        "(select (?p :c/z ?r))".to_string(),
+                        "(?p :c/z ?r)".to_string(),
                     ],
                 };
                 let mut notebook = notebook(claims, &facts).await?;
@@ -496,7 +496,7 @@ async fn it_meets_two_reads_that_round_by_the_number_each_reads() -> Result<()> 
                     wrong.push(format!("{body}: {refused:?}"));
                     continue;
                 }
-                for read in [asking(&body), format!("(select (?p :r{at}/x ?x))")] {
+                for read in [asking(&body), format!("(?p :r{at}/x ?x)")] {
                     let (found, said) = notebook.submit(&read).await?;
                     if said.iter().any(|said| said.refusal.is_some())
                         || subjects(&found) != expected

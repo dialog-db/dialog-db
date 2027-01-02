@@ -43,14 +43,12 @@ const SPLITS: [&[usize]; 4] = [&[3], &[1, 2], &[2, 1], &[1, 1, 1]];
 
 async fn answers<E: Writer>(notebook: &mut Notebook<E>, arrival: &str) -> Result<()> {
     for (name, expected) in [("k/r", "(x:1 :k/r {:m :a})"), ("k/b", "(x:1 :k/b {:m :a})")] {
-        let select = format!("(select (?x :{name} {{:m ?v}}))");
+        let select = format!("(?x :{name} {{:m ?v}})");
         let (rows, _) = notebook.submit(&select).await?;
         assert_eq!(rows, [expected], "{arrival}");
     }
     for name in ["rule/quarantined*", "rule/error*"] {
-        let (aside, _) = notebook
-            .submit(&format!("(select (?r :{name} ?of))"))
-            .await?;
+        let (aside, _) = notebook.submit(&format!("(?r :{name} ?of)")).await?;
         assert!(aside.is_empty(), "{arrival}: {aside:?}");
     }
     Ok(())

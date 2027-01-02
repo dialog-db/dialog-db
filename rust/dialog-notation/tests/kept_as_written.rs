@@ -36,7 +36,7 @@ const CLAIMS: &str = "
 /// What `select` answers on `replica`, where no rule is set aside.
 async fn answers(replica: &mut Notebook<Env>, select: &str) -> Result<Vec<String>> {
     for aside in ["error", "invalid", "quarantined"] {
-        let select = format!("(select (?r :rule/{aside}* ?why))");
+        let select = format!("(?r :rule/{aside}* ?why)");
         let said = replica.submit(&select).await?.0;
         assert_eq!(said, Vec::<String>::new(), "{aside}");
     }
@@ -62,7 +62,7 @@ async fn it_keeps_a_rule_whose_variable_has_a_slash_in_its_name() -> Result<()> 
         .submit("(rule (deduce (?e :o/i ?a/b)) (?e :c/v ?a/b)) (assert (e:1 :c/v 7))")
         .await?;
     let mut replica = pulled(&origin).await?;
-    let read = "(select (?e :o/i ?v))";
+    let read = "(?e :o/i ?v)";
     assert_eq!(answers(&mut replica, read).await?, ["(e:1 :o/i 7)"]);
     // What is written after is concluded too.
     replica.submit("(assert (e:2 :c/v 8))").await?;
@@ -89,7 +89,7 @@ async fn it_keeps_a_rule_that_writes_one_constant_to_two_number_types() -> Resul
     replica.submit(r#"(assert (e:2 :c/t "b"))"#).await?;
     for relation in ["o/n", "o/i"] {
         assert_eq!(
-            answers(&mut replica, &format!("(select (?e :{relation} ?v))")).await?,
+            answers(&mut replica, &format!("(?e :{relation} ?v)")).await?,
             [
                 format!("(e:1 :{relation} 2)"),
                 format!("(e:2 :{relation} 2)")
@@ -125,7 +125,7 @@ async fn it_keeps_a_rule_that_may_write_the_relation_it_reads() -> Result<()> {
         .await?;
     let mut replica = pulled(&origin).await?;
     assert_eq!(
-        answers(&mut replica, "(select (?e :o/b ?v))").await?,
+        answers(&mut replica, "(?e :o/b ?v)").await?,
         [r#"(e:1 :o/b "g")"#]
     );
     Ok(())

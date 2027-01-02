@@ -150,14 +150,14 @@ async fn it_answers_a_window_of_fifty_in_key_order_at_512_and_10_000() -> Result
         let from = length / 2;
         scroll(&mut notebook, page, from, from + WIDTH).await?;
         let mut rows = notebook
-            .submit(&format!("(select ({page} :chat/visible* ?v))"))
+            .submit(&format!("({page} :chat/visible* ?v)"))
             .await?
             .0;
         rows.sort_by_key(|row| key_of(row));
         let expected: Vec<String> = (from..from + WIDTH).map(|n| visible(page, n)).collect();
         assert_eq!(rows, expected, "{page}");
         let [transcript] = notebook
-            .submit(&format!("(select ({page} :chat/transcript {{:html ?h}}))"))
+            .submit(&format!("({page} :chat/transcript {{:html ?h}})"))
             .await?
             .0
             .try_into()
@@ -168,10 +168,7 @@ async fn it_answers_a_window_of_fifty_in_key_order_at_512_and_10_000() -> Result
 
     scroll(&mut notebook, "page:empty", 0, 99_999).await?;
     assert_eq!(
-        notebook
-            .submit("(select (page:empty :chat/visible* ?v))")
-            .await?
-            .0,
+        notebook.submit("(page:empty :chat/visible* ?v)").await?.0,
         Vec::<String>::new()
     );
     let (_, said) = notebook
@@ -182,10 +179,7 @@ async fn it_answers_a_window_of_fifty_in_key_order_at_512_and_10_000() -> Result
         .await?;
     ensure!(said.is_empty(), "{said:?}");
     assert_eq!(
-        notebook
-            .submit("(select (page:empty :chat/visible* ?v))")
-            .await?
-            .0,
+        notebook.submit("(page:empty :chat/visible* ?v)").await?.0,
         [r#"(page:empty :chat/visible* {:author "ada" :key "n00000" :text "first"})"#]
     );
     Ok(())
@@ -238,7 +232,7 @@ async fn paged(notebook: &mut Notebook, page: &str) -> Result<[Step; 4]> {
     let start = 200;
     scroll(notebook, page, start, start + WIDTH).await?;
     let (query, _standing, mut subscription) =
-        notebook.counted(&format!("(select ({page} :chat/visible* ?v))"))?;
+        notebook.counted(&format!("({page} :chat/visible* ?v)"))?;
     let (opened, rows) = step(notebook, &mut subscription).await?;
     let mut answered: Vec<String> = rows
         .iter()
@@ -297,7 +291,7 @@ async fn drawn_paged(notebook: &mut Notebook, page: &str) -> Result<[Drawn; 4]> 
     scroll(notebook, page, start, start + WIDTH).await?;
     let mut view = notebook
         .page(
-            &format!("(select ({page} :chat/transcript {{:html ?h}}))"),
+            &format!("({page} :chat/transcript {{:html ?h}})"),
             WireHost::new(),
         )
         .await?;

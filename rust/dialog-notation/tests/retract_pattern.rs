@@ -36,9 +36,7 @@ async fn after(retract: &str) -> Result<Vec<String>> {
     let mut notebook = seeded().await?;
     notebook.submit(&format!("{CLAIMS} {retract}")).await?;
     let mut rows = notebook
-        .submit(&format!(
-            "{CLAIMS} (select (?t :todo/tag* ?x)) (select (?t :todo/title ?x))"
-        ))
+        .submit(&format!("{CLAIMS} (?t :todo/tag* ?x) (?t :todo/title ?x)"))
         .await?
         .0;
     rows.sort();
@@ -135,7 +133,7 @@ async fn it_still_refuses_a_variable_no_premise_binds() -> Result<()> {
         "{refused:?}"
     );
     let mut rows = notebook
-        .submit(&format!("{CLAIMS} (select (?t :todo/tag* ?x))"))
+        .submit(&format!("{CLAIMS} (?t :todo/tag* ?x)"))
         .await?
         .0;
     rows.sort();
@@ -157,7 +155,7 @@ async fn refused(document: &str) -> Result<(Result<(), Error>, Vec<String>)> {
     let mut rows = notebook
         .submit(&format!(
             "{CLAIMS} (concept :todo/pt :the app.todo/pt :as {{:x integer :y integer}})
-             (select (?t :todo/tag* ?x)) (select (?t :todo/title ?x)) (select (?t :todo/pt ?p))"
+             (?t :todo/tag* ?x) (?t :todo/title ?x) (?t :todo/pt ?p)"
         ))
         .await?
         .0;

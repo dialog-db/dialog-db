@@ -80,12 +80,7 @@ async fn rows(notebook: &mut Notebook, select: &str) -> Result<Vec<String>> {
 #[dialog_common::test]
 async fn it_refuses_what_is_not_written_so_and_writes_nothing() -> Result<()> {
     type Refused = fn(&Error) -> bool;
-    let cases: [(&str, Refused, &str); 27] = [
-        (
-            r#"(n:1 :n/a "x")"#,
-            |error| matches!(error, Error::Bare(..)),
-            r#"say `(assert (n:1 :n/a "x"))`"#,
-        ),
+    let cases: [(&str, Refused, &str); 24] = [
         (
             r#"(:n/note {:x "x"})"#,
             |error| matches!(error, Error::PlaceUnsaid(..)),
@@ -144,18 +139,8 @@ async fn it_refuses_what_is_not_written_so_and_writes_nothing() -> Result<()> {
             |error| matches!(error, Error::Refused(_)),
             "(:n/go! {:x ?x}) is written once",
         ),
-        // Nothing binds a variable of a write made once, however its
-        // fact is written, and no refusal says to write one so.
-        (
-            r#"(?n :n/go! {:x "x"})"#,
-            |error| matches!(error, Error::Bare(..)),
-            "say `(assert FACT)` of it with its entity and its values written out",
-        ),
-        (
-            r#"(_ :n/a "x")"#,
-            |error| matches!(error, Error::Bare(..)),
-            "say `(assert FACT)` of it with its entity and its values written out",
-        ),
+        // Nothing binds a variable of a write made once, and no refusal says to
+        // write one so.
         (
             r#"(assert (?n :n/go! {:x "x"}))"#,
             |error| matches!(error, Error::Refused(_)),
@@ -248,11 +233,11 @@ async fn it_refuses_what_is_not_written_so_and_writes_nothing() -> Result<()> {
             "{text}: {submitted:?}"
         );
         for select in [
-            "(select (?n :n/a ?x))",
-            "(select (?n :n/b ?x))",
-            "(select (?n :n/note {:x ?x}))",
-            "(select (?n :n/tag* ?x))",
-            "(select (?n :n/went* {:to ?x}))",
+            "(?n :n/a ?x)",
+            "(?n :n/b ?x)",
+            "(?n :n/note {:x ?x})",
+            "(?n :n/tag* ?x)",
+            "(?n :n/went* {:to ?x})",
         ] {
             assert_eq!(
                 rows(&mut notebook, select).await?,
@@ -276,11 +261,11 @@ async fn it_derives_one_entity_whichever_form_writes_the_fact() -> Result<()> {
     notebook
         .submit(r#"(assert (:n/note {:x "v"} :in :memory))"#)
         .await?;
-    let notes = "(select (?e :n/note {:x ?x}))";
+    let notes = "(?e :n/note {:x ?x})";
     // The entity is the one the engine's own formula derives.
     let expected = rows(
         &mut notebook,
-        "(select [?e :n/note {:x ?x}] (?e :n/note {:x ?x})
+        "(query (deduce (my:row :my/row* [?e :n/note {:x ?x}])) (?e :n/note {:x ?x})
            ({:relation :xyz.n/note :payload {:x ?x}} entity-from ?e))",
     )
     .await?;
@@ -316,7 +301,7 @@ async fn it_derives_one_entity_whichever_form_writes_the_fact() -> Result<()> {
         notebook.submit(rule).await?;
         let (_, said) = notebook.submit(sent).await?;
         assert!(said.is_empty(), "{sent}: {said:?}");
-        let went = rows(&mut notebook, "(select (?n :n/went* {:to ?e}))").await?;
+        let went = rows(&mut notebook, "(?n :n/went* {:to ?e})").await?;
         assert_eq!(went.len(), 1, "{sent}: {went:?}");
         heard.push(went);
     }
@@ -367,7 +352,7 @@ async fn it_takes_one_command_to_one_entity() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     notebook.submit(HEAR).await?;
     notebook.submit(r#"(:n/say! "a")"#).await?;
-    let heard = rows(&mut notebook, "(select (?t :n/heard* ?x))").await?;
+    let heard = rows(&mut notebook, "(?t :n/heard* ?x)").await?;
     let derived = heard
         .first()
         .and_then(|row| row.strip_prefix('(')?.split(' ').next())
@@ -391,7 +376,7 @@ async fn it_takes_one_command_to_one_entity() -> Result<()> {
         notebook.submit(HEAR).await?;
         let text = sent.join(" ");
         let submitted = notebook.submit(&text).await;
-        let heard = rows(&mut notebook, "(select (?t :n/heard* ?x))").await?;
+        let heard = rows(&mut notebook, "(?t :n/heard* ?x)").await?;
         match submitted {
             Ok((_, said)) => {
                 assert!(taken && said.is_empty(), "{text}: {said:?}");
@@ -470,7 +455,7 @@ async fn it_reads_what_must_not_hold_among_the_premises() -> Result<()> {
         )
         .await?;
     assert_eq!(
-        rows(&mut notebook, "(select (?n :n/b ?x))").await?,
+        rows(&mut notebook, "(?n :n/b ?x)").await?,
         [r#"(n:1 :n/b "one")"#]
     );
 

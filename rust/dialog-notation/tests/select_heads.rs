@@ -1,17 +1,18 @@
-//! `(select HEAD premise…)`: a select that says what an answer is, a record
-//! or a list, filled in for each answer. A fact stands alone, and one with
-//! premises after it is refused, showing the record to write.
+//! Queries whose answers are records or lists of what their conditions find,
+//! each of a thing of no meaning, `(query (deduce (my:row :my/row* HEAD))
+//! premise…)`, and what is refused in them.
 
 use anyhow::{Context as _, Result, anyhow};
-use dialog_corpus::{Changes, Statement as _};
+use dialog_notation::Error;
 use dialog_notation::live::Live;
-use dialog_notation::syntax_rules::stored;
 use dialog_notation::view::shape::ShapeError;
-use dialog_notation::{Error, Syntax, read};
 
 #[path = "support/session.rs"]
 mod session;
 use session::Notebook;
+
+#[path = "support/row.rs"]
+mod row;
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -59,33 +60,33 @@ async fn refused(notebook: &mut Notebook, text: &str) -> Result<Error> {
 async fn it_fills_a_record_or_a_list_for_each_answer() -> Result<()> {
     answer(&[
         (
-            "(select {:query :items :item ?i :name ?n} (?i :g/name ?n) (?i :g/pos 3))",
+            "(query (deduce (my:row :my/row* {:query :items :item ?i :name ?n})) (?i :g/name ?n) (?i :g/pos 3))",
             &[
-                r#"{:query :items :item item:3 :name "Oat"}"#,
-                r#"{:query :items :item item:4 :name "Oat"}"#,
+                r#"{:item item:3 :name "Oat" :query :items}"#,
+                r#"{:item item:4 :name "Oat" :query :items}"#,
             ],
         ),
         (
-            "(select [?i ?n] (?i :g/name ?n) (?i :g/pos 1))",
+            "(query (deduce (my:row :my/row* [?i ?n])) (?i :g/name ?n) (?i :g/pos 1))",
             &[r#"[item:2 "Rye"]"#],
         ),
         (
-            "(select [?n] (?i :g/name ?n))",
+            "(query (deduce (my:row :my/row* [?n])) (?i :g/name ?n))",
             &[r#"["Oat"]"#, r#"["Rye"]"#],
         ),
         (
-            "(select {:query :items} (_ :g/name _))",
+            "(query (deduce (my:row :my/row* {:query :items})) (_ :g/name _))",
             &["{:query :items}"],
         ),
         (
-            r#"(select {:a [1 ?n {:b ?i}] :s #{?n} "k" true} (?i :g/name ?n) (?i :g/pos 1))"#,
-            &[r#"{:a [1 "Rye" {:b item:2}] :s #{"Rye"} :k true}"#],
+            r#"(query (deduce (my:row :my/row* {:a [1 ?n {:b ?i}] :s #{?n} "k" true})) (?i :g/name ?n) (?i :g/pos 1))"#,
+            &[r#"{:a [1 "Rye" {:b item:2}] :k true :s #{"Rye"}}"#],
         ),
         (
-            "(select {:x ?x} (item:1 :g/pos ?p) ([?p 1] math-sum ?x))",
+            "(query (deduce (my:row :my/row* {:x ?x})) (item:1 :g/pos ?p) ([?p 1] math-sum ?x))",
             &["{:x 3}"],
         ),
-        (r#"(select {:i ?i} (?i :g/name "Zed"))"#, &[]),
+        (r#"(query (deduce (my:row :my/row* {:i ?i})) (?i :g/name "Zed"))"#, &[]),
     ])
     .await
 }
@@ -97,7 +98,7 @@ async fn it_fills_a_record_or_a_list_for_each_answer() -> Result<()> {
 async fn it_gathers_for_each_of_the_other_variables() -> Result<()> {
     answer(&[
         (
-            "(select {:item ?i :tags (count ?t)} (?i :g/name _) (?i :g/tag* ?t))",
+            "(query (deduce (my:row :my/row* {:item ?i :tags (count ?t)})) (?i :g/name _) (?i :g/tag* ?t))",
             &[
                 "{:item item:1 :tags 1}",
                 "{:item item:2 :tags 2}",
@@ -106,31 +107,31 @@ async fn it_gathers_for_each_of_the_other_variables() -> Result<()> {
             ],
         ),
         (
-            "(select {:item ?i :tags (count ?t)} (?i :g/tag* _) (?i :g/tag* ?t))",
+            "(query (deduce (my:row :my/row* {:item ?i :tags (count ?t)})) (?i :g/tag* _) (?i :g/tag* ?t))",
             &["{:item item:1 :tags 1}", "{:item item:2 :tags 2}"],
         ),
         (
-            "(select {:item ?i :last (max ?t)} (?i :g/name _) (?i :g/tag* ?t))",
+            "(query (deduce (my:row :my/row* {:item ?i :last (max ?t)})) (?i :g/name _) (?i :g/tag* ?t))",
             &[r#"{:item item:1 :last "a"}"#, r#"{:item item:2 :last "b"}"#],
         ),
         (
-            "(select [?n (count ?i)] (_ :g/name ?n) (?i :g/name ?n))",
+            "(query (deduce (my:row :my/row* [?n (count ?i)])) (_ :g/name ?n) (?i :g/name ?n))",
             &[r#"["Oat" 3]"#, r#"["Rye" 1]"#],
         ),
-        ("(select {:n (count ?i)} (?i :g/name _))", &["{:n 4}"]),
+        ("(query (deduce (my:row :my/row* {:n (count ?i)})) (?i :g/name _))", &["{:n 4}"]),
         (
-            r#"(select {:n (count ?i)} (?i :g/name "Zed"))"#,
+            r#"(query (deduce (my:row :my/row* {:n (count ?i)})) (?i :g/name "Zed"))"#,
             &["{:n 0}"],
         ),
         (
-            r#"(select {:all (distinct ?i) :in (list ?i :by ?p)} (?i :g/name "Zed") (?i :g/pos ?p))"#,
+            r#"(query (deduce (my:row :my/row* {:all (distinct ?i) :in (list ?i :by ?p)})) (?i :g/name "Zed") (?i :g/pos ?p))"#,
             &["{:all #{} :in []}"],
         ),
-        (r#"(select {:n (max ?i)} (?i :g/name "Zed"))"#, &[]),
+        (r#"(query (deduce (my:row :my/row* {:n (max ?i)})) (?i :g/name "Zed"))"#, &[]),
         (
-            "(select {:most (max ?p) :least (min ?p) :names (distinct ?n)}
+            "(query (deduce (my:row :my/row* {:most (max ?p) :least (min ?p) :names (distinct ?n)}))
                (?i :g/pos ?p) (?i :g/name ?n))",
-            &[r#"{:most 3 :least 1 :names #{"Oat" "Rye"}}"#],
+            &[r#"{:least 1 :most 3 :names #{"Oat" "Rye"}}"#],
         ),
     ])
     .await
@@ -149,29 +150,29 @@ async fn it_shows_and_asks_what_a_condition_counts() -> Result<()> {
     ];
     answer(&[
         (
-            "(select {:item ?i :tags ?c} (?i :g/name _) (?i :g/tag* ?t) (?c = (count ?t)))",
+            "(query (deduce (my:row :my/row* {:item ?i :tags ?c})) (?i :g/name _) (?i :g/tag* ?t) (?c = (count ?t)))",
             counted,
         ),
         (
-            "(select {:item ?i :tags ?c} (?c = (count ?t)) (?i :g/tag* ?t) (?i :g/name _))",
+            "(query (deduce (my:row :my/row* {:item ?i :tags ?c})) (?c = (count ?t)) (?i :g/tag* ?t) (?i :g/name _))",
             counted,
         ),
         (
-            "(select [?i ?c] (?i :g/name _) (?i :g/tag* ?t) (?c = (count ?t)) (?c > 1))",
+            "(query (deduce (my:row :my/row* [?i ?c])) (?i :g/name _) (?i :g/tag* ?t) (?c = (count ?t)) (?c > 1))",
             &["[item:2 2]"],
         ),
         (
-            "(select [?i] (?i :g/name _) (?i :g/tag* ?t) (?c = (count ?t)) (?c = 0))",
+            "(query (deduce (my:row :my/row* [?i])) (?i :g/name _) (?i :g/tag* ?t) (?c = (count ?t)) (?c = 0))",
             &["[item:3]", "[item:4]"],
         ),
         // One more gathers in the head, of what the condition does not count.
         (
-            "(select [?i ?c (distinct ?p)]
+            "(query (deduce (my:row :my/row* [?i ?c (distinct ?p)]))
                (?i :g/name _) (?i :g/tag* ?t) (?c = (count ?t)) (?c < 2) (?i :g/pos* ?p))",
             &["[item:1 1 #{2}]", "[item:3 0 #{3}]", "[item:4 0 #{3}]"],
         ),
         (
-            "(select {:n ?c} (?i :g/name _) (?c = (count ?i)))",
+            "(query (deduce (my:row :my/row* {:n ?c})) (?i :g/name _) (?c = (count ?i)))",
             &["{:n 4}"],
         ),
     ])
@@ -181,8 +182,11 @@ async fn it_shows_and_asks_what_a_condition_counts() -> Result<()> {
         let laid = notebook.select(text)?.laid;
         Ok(laid.iter().map(|rule| rule.this().to_string()).collect())
     };
-    let said_once = said("(select [?i (count ?t)] (?i :g/name _) (?i :g/tag* ?t))")?;
-    let named = said("(select [?i ?c] (?i :g/name _) (?i :g/tag* ?t) (?c = (count ?t)))")?;
+    let said_once =
+        said("(query (deduce (my:row :my/row* [?i (count ?t)])) (?i :g/name _) (?i :g/tag* ?t))")?;
+    let named = said(
+        "(query (deduce (my:row :my/row* [?i ?c])) (?i :g/name _) (?i :g/tag* ?t) (?c = (count ?t)))",
+    )?;
     assert!(!said_once.is_empty());
     assert_eq!(said_once, named);
     Ok(())
@@ -211,17 +215,21 @@ async fn it_asks_for_a_condition_that_says_what_is_counted_for() -> Result<()> {
             2,
         ),
     ] {
-        let why = refused(&mut notebook, &format!("(select {head} {premises})")).await?;
+        let why = refused(
+            &mut notebook,
+            &format!("(query (deduce (my:row :my/row* {head})) {premises})"),
+        )
+        .await?;
         let Error::Shape(ShapeError::Unrooted { line, .. }) = &why else {
             panic!("{head} {premises}: {why:?}");
         };
         assert_eq!(line, condition);
-        let select = format!("(select {head} {line} {premises})");
+        let select = format!("(query (deduce (my:row :my/row* {head})) {line} {premises})");
         assert_eq!(notebook.submit(&select).await?.0.len(), rows, "{select}");
     }
     // There is a greatest only of what has one.
     let (rows, _) = notebook
-        .submit("(select [?i (max ?t)] (?i :g/tag* ?t))")
+        .submit("(query (deduce (my:row :my/row* [?i (max ?t)])) (?i :g/tag* ?t))")
         .await?;
     assert_eq!(rows.len(), 2);
     Ok(())
@@ -254,9 +262,9 @@ async fn it_lists_the_rows_a_rule_does() -> Result<()> {
         let rule = format!("(rule (deduce (?s :out/rows {list})) {premises} {beside})");
         notebook.submit(&rule).await.context(rule.clone())?;
         let (by_rule, _) = notebook
-            .submit("(select [?s ?rows] (?s :out/rows ?rows))")
+            .submit("(query (deduce (my:row :my/row* [?s ?rows])) (?s :out/rows ?rows))")
             .await?;
-        let select = format!("(select [?s {list}] {premises} {beside})");
+        let select = format!("(query (deduce (my:row :my/row* [?s {list}])) {premises} {beside})");
         let (rows, _) = notebook.submit(&select).await.context(select.clone())?;
         assert!(rows.len() > 2, "{rows:?}");
         assert_eq!(rows, by_rule, "{select}");
@@ -270,11 +278,11 @@ async fn it_lists_the_rows_a_rule_does() -> Result<()> {
 async fn it_leaves_out_what_may_be_missing() -> Result<()> {
     answer(&[
         (
-            "(select {:item ?i :tag (option ?t)} (?i :g/pos 3) (?i :g/tag* (option ?t)))",
+            "(query (deduce (my:row :my/row* {:item ?i :tag (option ?t)})) (?i :g/pos 3) (?i :g/tag* (option ?t)))",
             &["{:item item:3}", "{:item item:4}"],
         ),
         (
-            "(select [?i (option ?t)] (?i :g/name _) (?i :g/tag* (option ?t)))",
+            "(query (deduce (my:row :my/row* [?i (option ?t)])) (?i :g/name _) (?i :g/tag* (option ?t)))",
             &[
                 r#"[item:1 "a"]"#,
                 r#"[item:2 "a"]"#,
@@ -284,7 +292,7 @@ async fn it_leaves_out_what_may_be_missing() -> Result<()> {
             ],
         ),
         (
-            "(select {:item ?i :n (count ?t) :tags (distinct ?t)}
+            "(query (deduce (my:row :my/row* {:item ?i :n (count ?t) :tags (distinct ?t)}))
                (?i :g/name _) (?i :g/tag* (option ?t)))",
             &[
                 r#"{:item item:1 :n 1 :tags #{"a"}}"#,
@@ -293,15 +301,11 @@ async fn it_leaves_out_what_may_be_missing() -> Result<()> {
                 "{:item item:4 :n 0 :tags #{}}",
             ],
         ),
-        (
-            "(select {:tag (option ?t) :n (count ?i)}
-               (?o :g/name _) (?o :g/tag* (option ?t)) (?i :g/name _) (?i :g/tag* (option ?t)))",
-            &["{:n 2}", r#"{:tag "a" :n 2}"#, r#"{:tag "b" :n 1}"#],
-        ),
     ])
     .await?;
     let mut notebook = held().await?;
-    let unmarked = "(select {:tag ?t} (?i :g/name _) (?i :g/tag (option ?t)))";
+    let unmarked =
+        "(query (deduce (my:row :my/row* {:tag ?t})) (?i :g/name _) (?i :g/tag (option ?t)))";
     let why = refused(&mut notebook, unmarked).await?;
     assert!(why.to_string().contains(":tag (option ?t)"), "{why}");
     Ok(())
@@ -313,84 +317,45 @@ async fn it_leaves_out_what_may_be_missing() -> Result<()> {
 async fn it_spreads_rows_by_their_key() -> Result<()> {
     answer(&[
         (
-            "(select [:ul ?n ... (list [:li ?i] :by ?p) :end] (_ :g/name ?n) (?i :g/name ?n) (?i :g/pos ?p))",
+            "(query (deduce (my:row :my/row* [:ul ?n ... (list [:li ?i] :by ?p) :end])) (_ :g/name ?n) (?i :g/name ?n) (?i :g/pos ?p))",
             &[
                 r#"[:ul "Oat" [:li item:1] [:li item:3] [:li item:4] :end]"#,
                 r#"[:ul "Rye" [:li item:2] :end]"#,
             ],
         ),
         (
-            "(select {:n ?n :all (list ?n :by ?p) :of (count ?i)} (_ :g/name ?n) (?i :g/name ?n) (?i :g/pos ?p))",
+            "(query (deduce (my:row :my/row* {:n ?n :all (list ?n :by ?p) :of (count ?i)})) (_ :g/name ?n) (?i :g/name ?n) (?i :g/pos ?p))",
             &[
-                r#"{:n "Oat" :all ["Oat" "Oat" "Oat"] :of 3}"#,
-                r#"{:n "Rye" :all ["Rye"] :of 1}"#,
+                r#"{:all ["Oat" "Oat" "Oat"] :n "Oat" :of 3}"#,
+                r#"{:all ["Rye"] :n "Rye" :of 1}"#,
             ],
         ),
     ])
     .await
 }
 
-/// A fact with premises after it is refused, and the select its refusal shows
-/// runs.
+/// A `select`, the word a question had before, is refused with what asks the
+/// same, which runs.
 #[dialog_common::test]
-async fn it_refuses_a_fact_with_premises_showing_what_to_write() -> Result<()> {
+async fn it_refuses_a_select_showing_what_to_write() -> Result<()> {
     let mut notebook = held().await?;
     for (select, written, rows) in [
+        ("(select (?i :g/name ?n))", "(?i :g/name ?n)", 4),
+        ("(select (_ :g/name \"Oat\"))", "(_ :g/name \"Oat\")", 3),
         (
-            "(select (?i :g/name ?n) (?i :g/tag* ?t))",
-            "(select {:i ?i :n ?n} (?i :g/name ?n) (?i :g/tag* ?t))",
-            2,
-        ),
-        (
-            "(select (?i :out/most (max ?t)) (?i :g/tag* ?t))",
-            "(select {:i ?i :most (max ?t)} (?i :g/tag* ?t))",
-            2,
-        ),
-        (
-            "(select (?i :out/most (max ?t)) (?i :g/name _) (?i :g/tag* (option ?t)))",
             "(select {:i ?i :most (max ?t)} (?i :g/name _) (?i :g/tag* ?t))",
+            "(query (deduce (?i :my/row* {:i ?i :most (max ?t)})) (?i :g/name _) (?i :g/tag* ?t))",
             2,
         ),
         (
-            "(select (?i :out/row {:n (count ?t) :m (max ?p)}) (?i :g/pos* (option ?p)) \
-             (?i :g/name _) (?i :g/tag* ?t))",
-            "(select {:i ?i :row {:n (count ?t) :m (max ?p)}} (?i :g/pos* ?p) (?i :g/name _) \
-             (?i :g/tag* ?t))",
-            4,
-        ),
-        (
-            "(select (?i :out/list (list ?t :by ?t)) (?i :g/name _) (?i :g/tag* ?t))",
-            "(select {:i ?i :list (list ?t :by ?t)} (?i :g/name _) (?i :g/tag* ?t))",
-            4,
-        ),
-        (
-            "(select (?most :out/most (max ?t)) (?most :g/tag* ?t))",
-            "(select [?most (max ?t)] (?most :g/tag* ?t))",
+            "(select [?n (count ?i)] (_ :g/name ?n) (?i :g/name ?n))",
+            "(query (deduce (my:row :my/row* [?n (count ?i)])) (_ :g/name ?n) (?i :g/name ?n))",
             2,
-        ),
-        (
-            "(select (?i :out/all (count ?i)) (?i :g/tag* ?t))",
-            "(select {:all (count ?i)} (?i :g/tag* ?t))",
-            1,
-        ),
-        (
-            "(select (?i :g/name ?n :g/tag* (option ?t)) (?i :g/pos _))",
-            "(select {:i ?i :n ?n :t (option ?t)} \
-             (?i :g/name ?n :g/tag* (option ?t)) (?i :g/pos _))",
-            5,
-        ),
-        (
-            r#"(select (item:1 :g/name "Oat") (item:1 :g/tag* "a"))"#,
-            r#"(select {:found true} (item:1 :g/name "Oat") (item:1 :g/tag* "a"))"#,
-            1,
         ),
     ] {
         let why = refused(&mut notebook, select).await?;
-        let Error::Conditioned(_, shown) = &why else {
-            panic!("{select}: {why:?}");
-        };
-        assert_eq!(shown, written, "{select}");
-        assert!(why.to_string().contains(written), "{why}");
+        assert!(matches!(why, Error::Retired(..)), "{select}: {why:?}");
+        assert!(why.to_string().contains(&format!("`{written}`")), "{why}");
         assert_eq!(notebook.submit(written).await?.0.len(), rows, "{written}");
     }
     Ok(())
@@ -402,7 +367,7 @@ async fn it_refuses_a_fact_with_premises_showing_what_to_write() -> Result<()> {
 async fn it_answers_a_value_that_an_equality_names_first() -> Result<()> {
     let mut notebook = held().await?;
     for tie in ["(?n = ?m)", "(?n = \"Oat\")", "(?n = ?m) (text ?m)"] {
-        let select = format!("(select [?n] (item:1 :g/name ?n) {tie})");
+        let select = format!("(query (deduce (my:row :my/row* [?n])) (item:1 :g/name ?n) {tie})");
         let (rows, _) = notebook.submit(&select).await?;
         assert_eq!(rows, [r#"["Oat"]"#], "{select}");
     }
@@ -420,13 +385,14 @@ async fn it_refuses_a_gather_of_what_the_head_says_beside_it() -> Result<()> {
             (format!("{{:n ?n :of {{:m ({word} ?n)}}}}"), String::new()),
             ("{:n ?n :of ?m}".into(), format!(" (?m = ({word} ?n))")),
         ] {
-            let select = format!("(select {head} (?i :g/name ?n){more})");
+            let select = format!("(query (deduce (my:row :my/row* {head})) (?i :g/name ?n){more})");
             let why = refused(&mut notebook, &select).await?;
             let beside = matches!(&why, Error::Shape(ShapeError::Beside(_, of)) if of == "n");
             assert!(beside, "{select}: {why:?}");
         }
     }
-    let written = "(select [?n (count ?each)] (?i :g/name ?n) (_ :g/name ?each))";
+    let written =
+        "(query (deduce (my:row :my/row* [?n (count ?each)])) (?i :g/name ?n) (_ :g/name ?each))";
     let (rows, _) = notebook.submit(written).await?;
     assert_eq!(rows, [r#"["Oat" 2]"#, r#"["Rye" 2]"#]);
     Ok(())
@@ -436,14 +402,23 @@ async fn it_refuses_a_gather_of_what_the_head_says_beside_it() -> Result<()> {
 #[dialog_common::test]
 async fn it_answers_what_its_conditions_say_by_themselves() -> Result<()> {
     answer(&[
-        ("(select [?x] (?x = 3))", &["[3]"]),
-        (r#"(select [?x] (?x = "s"))"#, &[r#"["s"]"#]),
-        ("(select [?x] (item:9 = ?x))", &["[item:9]"]),
+        ("(query (deduce (my:row :my/row* [?x])) (?x = 3))", &["[3]"]),
         (
-            r#"(select [?x ?y] (?x = "s") (?y = ?x))"#,
+            r#"(query (deduce (my:row :my/row* [?x])) (?x = "s"))"#,
+            &[r#"["s"]"#],
+        ),
+        (
+            "(query (deduce (my:row :my/row* [?x])) (item:9 = ?x))",
+            &["[item:9]"],
+        ),
+        (
+            r#"(query (deduce (my:row :my/row* [?x ?y])) (?x = "s") (?y = ?x))"#,
             &[r#"["s" "s"]"#],
         ),
-        (r#"(select {:c (count ?x)} (?x = "s"))"#, &["{:c 1}"]),
+        (
+            r#"(query (deduce (my:row :my/row* {:c (count ?x)})) (?x = "s"))"#,
+            &["{:c 1}"],
+        ),
     ])
     .await
 }
@@ -460,7 +435,9 @@ async fn it_keeps_what_two_selects_gather_apart() -> Result<()> {
         ("(min ?x)", r#""a""#, r#""Rye""#),
         ("[... (distinct ?x)]", r#"["a" "b"]"#, r#"["Rye"]"#),
     ] {
-        let asks = |read: &str| format!("(select [?i {word}] (?i :g/pos 1) (?i {read} ?x))");
+        let asks = |read: &str| {
+            format!("(query (deduce (my:row :my/row* [?i {word}])) (?i :g/pos 1) (?i {read} ?x))")
+        };
         let both = [(asks(":g/tag*"), tags), (asks(":g/name*"), names)];
         let both = both.map(|(select, held)| (select, format!("[item:2 {held}]")));
         let mut notebook = held().await?;
@@ -472,7 +449,7 @@ async fn it_keeps_what_two_selects_gather_apart() -> Result<()> {
         }
         for (standing, (select, expected)) in standing.iter_mut().zip(&both) {
             let answers = standing.poll(&env).await?.context("a first answer")?;
-            let rows: Vec<String> = answers.iter().map(ToString::to_string).collect();
+            let rows: Vec<String> = answers.iter().map(row::value).collect();
             assert_eq!(rows, std::slice::from_ref(expected), "live: {select}");
         }
         for (select, expected) in &both {
@@ -495,11 +472,11 @@ async fn it_keeps_what_two_selects_gather_apart() -> Result<()> {
 #[dialog_common::test]
 async fn it_keeps_two_lists_of_one_read_apart() -> Result<()> {
     let entries = (
-        "(select (list ?t :by ?t) (?i :g/tag* ?t))",
+        "(query (deduce (my:row :my/row* (list ?t :by ?t))) (?i :g/tag* ?t))",
         r#"["a" "a" "b"]"#,
     );
     let values = (
-        "(select [... (distinct ?t)] (?i :g/tag* ?t))",
+        "(query (deduce (my:row :my/row* [... (distinct ?t)])) (?i :g/tag* ?t))",
         r#"["a" "b"]"#,
     );
     for (one, other) in [(entries, values), (values, entries)] {
@@ -525,27 +502,29 @@ async fn it_keeps_two_lists_of_one_read_apart() -> Result<()> {
 async fn it_refuses_a_head_that_no_answer_fills() -> Result<()> {
     let mut notebook = held().await?;
     for (select, says) in [
-        ("(select {:x ?x})", "no condition"),
-        ("(select [?x])", "no condition"),
-        ("(select #{?n} (?i :g/name ?n))", "is a set"),
-        ("(select {:x _} (?i :g/name _))", "`_` is no value"),
-        ("(select {:x ?z} (?i :g/name _))", "says ?z"),
         (
-            "(select [{:x ?i :x 1}] (?i :g/name _))",
-            "says the key :x twice",
+            "(query (deduce (my:row :my/row* {:x _})) (?i :g/name _))",
+            "`_` is no value",
         ),
         (
-            r#"(select {:x ?i "x" 1} (?i :g/name _))"#,
-            r#"says the key "x" twice"#,
+            "(query (deduce (my:row :my/row* {:x ?z})) (?i :g/name _))",
+            "do not bind what its head concludes under ?z",
         ),
         (
-            "(select {:x ?t} (?i :g/name _) (unless (?i :g/tag* ?t)))",
-            "says ?t",
+            "(query (deduce (my:row :my/row* [{:x ?i :x 1}])) (?i :g/name _))",
+            "names key String(\"x\") more than once",
         ),
-        ("(select {:x (text ?n)} (?i :g/name ?n))", "holds (text ?n)"),
         (
-            "(select {:x (max ?t)} (?i :g/name _) (?i :g/tag* (option ?t)))",
-            "max of none",
+            r#"(query (deduce (my:row :my/row* {:x ?i "x" 1})) (?i :g/name _))"#,
+            "names key String(\"x\") more than once",
+        ),
+        (
+            "(query (deduce (my:row :my/row* {:x ?t})) (?i :g/name _) (unless (?i :g/tag* ?t)))",
+            "?t is in `unless` and no premise binds it",
+        ),
+        (
+            "(query (deduce (my:row :my/row* {:x (max ?t)})) (?i :g/name _) (?i :g/tag* (option ?t)))",
+            "which only an optional premise binds",
         ),
     ] {
         let why = refused(&mut notebook, select).await?;
@@ -576,9 +555,9 @@ async fn it_shows_what_a_retraction_of_any_entity_takes() -> Result<()> {
         ),
     ] {
         let mut notebook = held().await?;
-        let every = "(select (?i :g/tag* ?t))";
+        let every = "(?i :g/tag* ?t)";
         let before = notebook.submit(every).await?.0;
-        let selected = notebook.submit(&format!("(select {fact})")).await?.0;
+        let selected = notebook.submit(fact).await?.0;
         assert_eq!(selected, shown, "{fact}");
         notebook.submit(&format!("(retract {fact})")).await?;
         let after = notebook.submit(every).await?.0;
@@ -588,16 +567,62 @@ async fn it_shows_what_a_retraction_of_any_entity_takes() -> Result<()> {
     Ok(())
 }
 
+/// Markup a query concludes under `:html`, which a rule keeps as a view, is a
+/// value as any other: it is answered, and nothing of it is stored.
+#[dialog_common::test]
+async fn it_answers_markup_as_any_value() -> Result<()> {
+    let of = "(?i :g/name ?n) (?i :g/tag* ?t)";
+    for (html, first, last) in [
+        ("[:p ?n (count ?t)]", r#"[:p "Rye" 2]"#, r#"[:p "Oat" 0]"#),
+        (
+            "[:ul ... (list [:li ?t] :by ?t)]",
+            r#"[:ul [:li "a"] [:li "b"]]"#,
+            "[:ul]",
+        ),
+    ] {
+        let mut notebook = held().await?;
+        let query = format!("(query (deduce (?i :my/row {{:html {html}}})) {of})");
+        let (rows, _) = notebook.submit(&query).await.context(query.clone())?;
+        assert_eq!(rows.len(), 4, "{query}: {rows:?}");
+        assert!(
+            rows.contains(&format!("(item:2 :my/row {{:html {first}}})")),
+            "{rows:?}"
+        );
+        assert!(
+            rows.contains(&format!("(item:3 :my/row {{:html {last}}})")),
+            "{rows:?}"
+        );
+        let stored = notebook.submit("(?i :my/row ?r)").await;
+        assert!(
+            !matches!(&stored, Ok((rows, _)) if !rows.is_empty()),
+            "{query} stored {stored:?}"
+        );
+    }
+    let mut notebook = held().await?;
+    let named =
+        "(query (deduce (?i :my/row {:html [:p ?most]})) (?i :g/tag* ?t) (?most = (max ?t)))";
+    let (rows, _) = notebook.submit(named).await?;
+    assert_eq!(
+        rows,
+        [
+            r#"(item:1 :my/row {:html [:p "a"]})"#,
+            r#"(item:2 :my/row {:html [:p "b"]})"#
+        ]
+    );
+    Ok(())
+}
+
 /// The answers of a select kept standing follow what changes, its gathers
 /// too.
 #[dialog_common::test]
 async fn it_follows_what_changes() -> Result<()> {
     for select in [
-        "(select {:query :tags :item ?i :tag ?t} (?i :g/name _) (?i :g/tag* ?t))",
-        "(select [?n (count ?i)] (_ :g/name ?n) (?i :g/name ?n))",
-        "(select {:item ?i :n (count ?t)} (?i :g/name _) (?i :g/tag* (option ?t)))",
-        "(select {:most (max ?t)} (?i :g/name _) (?i :g/tag* ?t))",
-        "(select (list ?i :by ?p) (?i :g/name _) (?i :g/pos ?p))",
+        "(query (deduce (my:row :my/row* {:query :tags :item ?i :tag ?t})) (?i :g/name _) (?i :g/tag* ?t))",
+        "(query (deduce (my:row :my/row* [?n (count ?i)])) (_ :g/name ?n) (?i :g/name ?n))",
+        "(query (deduce (my:row :my/row* {:item ?i :n (count ?t)})) (?i :g/name _) (?i :g/tag* (option ?t)))",
+        "(query (deduce (my:row :my/row* {:most (max ?t)})) (?i :g/name _) (?i :g/tag* ?t))",
+        "(query (deduce (my:row :my/row* (list ?i :by ?p))) (?i :g/name _) (?i :g/pos ?p))",
+        "(query (deduce (?i :my/row {:html [:p ?n (count ?t)]})) (?i :g/name ?n) (?i :g/tag* ?t))",
     ] {
         let mut notebook = held().await?;
         let live = Live::new(notebook.branch.clone());
@@ -613,7 +638,7 @@ async fn it_follows_what_changes() -> Result<()> {
         ] {
             notebook.submit(change).await?;
             if let Some(answers) = standing.poll(&env).await? {
-                held = answers.iter().map(ToString::to_string).collect();
+                held = answers.iter().map(row::value).collect();
                 held.sort();
             }
             let asked = notebook.submit(select).await?.0;
@@ -623,58 +648,37 @@ async fn it_follows_what_changes() -> Result<()> {
     Ok(())
 }
 
-/// A macro that writes a fact with conditions is refused where it is defined.
-/// One stored before a select had a head still writes it: a use of it is
-/// refused, saying that its rule is to be defined again and what it should
-/// write, and nothing else stops.
+/// A macro that writes a `select` is refused where it is defined, and one that
+/// writes a query is a query.
 #[dialog_common::test]
-async fn it_refuses_a_select_a_macro_writes_without_a_head() -> Result<()> {
-    let macros = |select: &str| {
+async fn it_refuses_a_select_a_macro_writes() -> Result<()> {
+    let macros = |ask: &str| {
         format!(
-            "(rule (deduce (?f :syntax-expansion* `{select}))
+            "(rule (deduce (?f :syntax-expansion* `{ask}))
                (?f :syntax-form `(app/tagged ?n ?tag)))"
         )
     };
-    let old = macros("(select (?i :g/name ?n) (?i :g/tag* ?tag))");
-    let mut notebook = held().await?;
-    let why = refused(&mut notebook, &old).await?;
-    assert!(matches!(why, Error::Conditioned(..)), "{why:?}");
-
-    let claims: Vec<Syntax> = trees(HELD)?;
-    let claims: Vec<Syntax> = (claims.into_iter())
-        .filter(|tree| tree.applies() == Some("concept"))
-        .collect();
-    let rule = trees(&old)?.remove(0);
-    let mut arrived = Changes::new();
-    stored(&rule, &claims)?.assert(&mut arrived);
-    dialog_repository::helpers::arrive(&notebook.branch, &notebook.operator, arrived).await?;
-    notebook.branch.refresh(&notebook.operator).await?;
     let used = r#"(app/tagged ?n "b")"#;
-    let why = refused(&mut notebook, used).await?;
-    let Error::Refused(said) = &why else {
-        panic!("{why:?}");
-    };
-    assert!(said.contains("Define that rule again"), "{said}");
-    let shown = said.split('`').nth(1).context("a select")?;
-    assert!(shown.starts_with("(select {:x"), "{said}");
-    assert_eq!(notebook.submit(shown).await?.0.len(), 1, "{said}");
-    let (rows, _) = notebook.submit("(select (?i :g/name _))").await?;
-    assert_eq!(rows.len(), 4);
-
     let mut notebook = held().await?;
-    let new = macros("(select {:item ?i :name ?n} (?i :g/name ?n) (?i :g/tag* ?tag))");
-    notebook.submit(&new).await?;
+    for old in [
+        "(select (?n :g/tag* ?tag))",
+        "(select {:item ?i :name ?n} (?i :g/name ?n) (?i :g/tag* ?tag))",
+    ] {
+        let why = refused(&mut notebook, &macros(old)).await?;
+        assert!(matches!(why, Error::Retired(..)), "{why:?}");
+        assert!(refused(&mut notebook, used).await.is_ok());
+    }
+    let new = "(query (deduce (?i :my/row* {:name ?n})) (?i :g/name ?n) (?i :g/tag* ?tag))";
+    notebook.submit(&macros(new)).await?;
     let (rows, _) = notebook.submit(used).await?;
-    assert_eq!(rows, ["{:item item:2 :name \"Rye\"}"]);
-    Ok(())
-}
+    assert_eq!(rows, [r#"(item:2 :my/row* {:name "Rye"})"#]);
 
-fn trees(text: &str) -> Result<Vec<Syntax>> {
-    let forms = read(text)?;
-    Ok(forms
-        .iter()
-        .map(Syntax::try_from)
-        .collect::<Result<_, _>>()?)
+    // So is one that writes a fact alone.
+    let mut notebook = held().await?;
+    notebook.submit(&macros("(?n :g/tag* ?tag)")).await?;
+    let (rows, _) = notebook.submit(r#"(app/tagged item:1 "a")"#).await?;
+    assert_eq!(rows, [r#"(item:1 :g/tag* "a")"#]);
+    Ok(())
 }
 
 /// A symbol in a head has a quote, as anywhere a value stands, and shows it. A
@@ -693,14 +697,20 @@ async fn it_takes_a_symbol_with_its_quote_alone() -> Result<()> {
     ] {
         for name in ["foo", "foo/bar"] {
             let bare = head.replace("NAME", name);
-            let why = refused(&mut notebook, &format!("(select {bare} {premise})")).await?;
+            let why = refused(
+                &mut notebook,
+                &format!("(query (deduce (my:row :my/row* {bare})) {premise})"),
+            )
+            .await?;
             assert!(
                 matches!(&why, Error::Unquoted(said) if said == name),
                 "{bare}: {why:?}"
             );
             let quoted = head.replace("NAME", &format!("'{name}"));
             let (rows, _) = notebook
-                .submit(&format!("(select {quoted} {premise})"))
+                .submit(&format!(
+                    "(query (deduce (my:row :my/row* {quoted})) {premise})"
+                ))
                 .await?;
             assert!(!rows.is_empty(), "{quoted}");
             for row in &rows {

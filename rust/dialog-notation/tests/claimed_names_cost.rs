@@ -41,7 +41,7 @@ fn claim(at: usize) -> String {
 }
 
 fn select(at: usize) -> String {
-    format!("(select (?t :k{at}/v ?x))\n")
+    format!("(?t :k{at}/v ?x)\n")
 }
 
 /// What checking `text` costs a replica that pulled a branch of [`HELD`]

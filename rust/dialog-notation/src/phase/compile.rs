@@ -219,10 +219,8 @@ fn ordinary(definition: &Definition) -> Result<Vec<Step>, Error> {
 /// them, and the engine folds the two as one.
 fn grouped(definition: &Definition) -> Result<Option<Defined<DeductiveRule>>, Error> {
     // A fold a premise reads is asked of what other premises find.
-    let is_fold = |fact: &Fact| {
-        matches!(&fact.the, The::Attribute(the) if super::fold::is_folded(the)
-            || super::fold::is_head_folded(the))
-    };
+    let is_fold =
+        |fact: &Fact| matches!(&fact.the, The::Attribute(the) if super::fold::is_folded(the));
     if definition.kind != Kind::Deduce || definition.assert.iter().any(is_fold) {
         return Ok(None);
     }
@@ -265,20 +263,28 @@ fn grouped(definition: &Definition) -> Result<Option<Defined<DeductiveRule>>, Er
             [one] => one.clone(),
             _ => Syntax::Tuple(group),
         };
-        let explained = |refused| crate::view::shape::explained(refused, &value, &premises);
-        let (shown, read, needed) = crate::view::shape::elided(
-            &subject,
-            &value,
-            premises.clone(),
-            crate::view::shape::For::Rules,
-        )
-        .map_err(explained)?;
-        let beside = shape::Beside {
-            needed,
-            ..Default::default()
+        // A count of nothing is `0`, so what it is of has to be said apart. There
+        // is no greatest of nothing: where all are such, what leads to them says
+        // it.
+        let elects = |at: &usize| {
+            spread::Gather::of(&heads.counted[*at].1).is_some_and(spread::Gather::elects)
         };
-        let shaped = shape::Shaped::new("app/counted", &subject, &shown, read, &beside)
-            .map_err(explained)?;
+        let elected = held.iter().all(elects);
+        let mut read = premises.clone();
+        let shaped = loop {
+            let refused = match counts_over(&subject, &value, &read) {
+                Ok(shaped) => break shaped,
+                Err(refused) => refused,
+            };
+            let root = match &refused {
+                shape::ShapeError::Unrooted { free, .. } if elected => shape::root(&read, free),
+                _ => None,
+            };
+            match root.filter(|root| !read.contains(root)) {
+                Some(root) => read.push(root),
+                None => return Err(shape::explained(refused, &value, &premises).into()),
+            }
+        };
         crate::view::stored::gathers(&shaped, &mut given)
     };
     // What a fact counts is told by what that fact names beside, and the rule
@@ -352,6 +358,21 @@ fn grouped(definition: &Definition) -> Result<Option<Defined<DeductiveRule>>, Er
     crate::view::stored::deduced(made).map(Some)
 }
 
+/// What `value` of `subject` gathers over `premises`, in its parts.
+fn counts_over(
+    subject: &Syntax,
+    value: &Syntax,
+    premises: &[Syntax],
+) -> Result<shape::Shaped, shape::ShapeError> {
+    let (shown, read, needed) =
+        shape::elided(subject, value, premises.to_vec(), shape::For::Rules)?;
+    let beside = shape::Beside {
+        needed,
+        ..Default::default()
+    };
+    shape::Shaped::new("app/counted", subject, &shown, read, &beside)
+}
+
 /// The value of `fact`, which `definition` deduces beside another, where it
 /// lists rows: what it lists is a condition of its own, as a count is. That of
 /// a page is not, which is drawn by its shape.
@@ -377,13 +398,18 @@ fn ungathered(value: &Syntax) -> Syntax {
     {
         return ungathered(set);
     }
+    // The greatest and the least gather as a part of a value alone.
+    let part = |held: &Syntax| match spread::Gather::elected(held) {
+        Some(gather) => ungathered(&gather),
+        None => ungathered(held),
+    };
     match value {
         Syntax::Map(entries) => Syntax::Map(
             (entries.iter())
-                .map(|(key, held)| (key.clone(), ungathered(held)))
+                .map(|(key, held)| (key.clone(), part(held)))
                 .collect(),
         ),
-        Syntax::Tuple(items) => Syntax::Tuple(items.iter().map(ungathered).collect()),
+        Syntax::Tuple(items) => Syntax::Tuple(items.iter().map(part).collect()),
         other => other.clone(),
     }
 }
@@ -415,8 +441,34 @@ impl Heads {
         Syntax::Variable(self.counted[at].0.clone())
     }
 
-    /// `value` with a variable in the place of each count and set.
+    /// `value` with a variable in the place of each count and set, and of each
+    /// greatest and least a field of it is. One that is the whole value is
+    /// picked by the engine.
     fn apart(&mut self, value: &Syntax) -> Syntax {
+        match value {
+            Syntax::Map(entries) => {
+                let held = entries.iter();
+                Syntax::Map(
+                    held.map(|(key, held)| (key.clone(), self.part(held)))
+                        .collect(),
+                )
+            }
+            Syntax::Tuple(items) => {
+                Syntax::Tuple(items.iter().map(|item| self.part(item)).collect())
+            }
+            other => self.apart_whole(other),
+        }
+    }
+
+    /// [`Self::apart`] of a field of a record or an item of a list.
+    fn part(&mut self, held: &Syntax) -> Syntax {
+        match spread::Gather::elected(held) {
+            Some(gather) => self.gathered(gather),
+            None => self.apart(held),
+        }
+    }
+
+    fn apart_whole(&mut self, value: &Syntax) -> Syntax {
         if let Some(gather) = spread::Gather::node(value) {
             return self.gathered(gather);
         }
@@ -441,15 +493,6 @@ impl Heads {
                     },
                 )
             }
-            Syntax::Tuple(items) => {
-                Syntax::Tuple(items.iter().map(|item| self.apart(item)).collect())
-            }
-            Syntax::Map(entries) => Syntax::Map(
-                entries
-                    .iter()
-                    .map(|(key, held)| (key.clone(), self.apart(held)))
-                    .collect(),
-            ),
             other => {
                 other.variables(&mut self.group);
                 other.clone()
@@ -682,11 +725,62 @@ fn singular(definition: &Definition) -> Result<(), Error> {
             Some(hole) if spread::taken(&fact.is).contains(&hole.as_str()) => {
                 return Err(ShapeError::Scattered(hole).into());
             }
-            Some(hole) => return Err(ShapeError::Undetermined(hole).into()),
+            Some(hole) => {
+                let refused = match picked_whole(&fact.is) {
+                    Some((gather, pick)) => {
+                        ShapeError::Unpicked(hole, gather.to_string(), pick.to_string())
+                    }
+                    None => ShapeError::Undetermined(hole),
+                };
+                return Err(refused.into());
+            }
             None => {}
         }
     }
     Ok(())
+}
+
+/// Whether a part of `value` is the greatest or the least of something: a field
+/// of a record or an item of a list, however deep. `(max ?age)` by itself is
+/// none, which the engine picks by.
+fn elects_within(value: &Syntax) -> bool {
+    let part = |held: &Syntax| spread::Gather::elected(held).is_some() || elects_within(held);
+    match value {
+        Syntax::Map(entries) => entries.iter().any(|(_, held)| part(held)),
+        Syntax::Tuple(items) => items.iter().any(part),
+        _ => false,
+    }
+}
+
+/// The one field of the record `value` that is the greatest or the least of
+/// something, and the record picked whole by it, `(max {:age ?age :name ?name}
+/// :by ?age)`. `None` where there is no such field, or where another gathers too
+/// and is none of what a record picks.
+fn picked_whole(value: &Syntax) -> Option<(&Syntax, Syntax)> {
+    let Syntax::Map(entries) = value else {
+        return None;
+    };
+    let gathers = |held: &Syntax| {
+        spread::Gather::elected(held).is_some() || spread::Gather::node(held).is_some()
+    };
+    let mut gathered = entries.iter().filter(|(_, held)| gathers(held));
+    let (Some((_, gather)), None) = (gathered.next(), gathered.next()) else {
+        return None;
+    };
+    let word = gather
+        .applies()
+        .filter(|word| primitive::FOLDS.contains(word))?;
+    let by = gather.operand()?.items.first()?;
+    let record = entries.iter().map(|(key, held)| {
+        let held = if held == gather { by } else { held };
+        (key.clone(), held.clone())
+    });
+    let items = vec![
+        Syntax::Map(record.collect()),
+        super::keyword("by"),
+        by.clone(),
+    ];
+    Some((gather, super::apply(word, items)))
 }
 
 /// The premises of `definition` as the engine reads them.
@@ -776,16 +870,7 @@ pub(crate) fn gathers_one(definition: &Definition) -> Result<Vec<(usize, String,
     let mut premises = None;
     let mut found = Vec::new();
     for (at, fact) in definition.assert.iter().enumerate() {
-        let mut gathers = shape::gathers_of(&fact.is);
-        if let (The::Attribute(the), of @ Syntax::Variable(_)) = (&fact.the, &fact.is) {
-            let elected = super::answer::elected_of(the);
-            gathers.extend(elected.map(|word| shape::Gathered {
-                word: word.to_string(),
-                of: of.clone(),
-                names: shape::names(of),
-                beside: BTreeSet::new(),
-            }));
-        }
+        let gathers = shape::gathers_of(&fact.is);
         if gathers.is_empty() {
             continue;
         }
@@ -913,6 +998,11 @@ fn shaped(
     if fact.selector != Selector::One && !lists(&value) {
         return Ok(None);
     }
+    // One with the greatest or the least of something in a field is gathered by
+    // its rule too, and no page draws it.
+    if elects_within(&value) && !lists(&value) {
+        return Ok(None);
+    }
     // A form after a backtick is built and taken apart by the engine: a
     // variable stands in its place, and a premise says it is the form.
     let mut forms = Vec::new();
@@ -979,6 +1069,7 @@ fn shaped(
         let (shown, reads, needed) =
             crate::view::shape::elided(&fact.of, value, premises.clone(), to)?;
         beside.needed.extend(needed);
+        beside.many = fact.selector != Selector::One;
         crate::view::shape::Shaped::new(relation, &fact.of, &shown, reads, &beside)
             .map_err(|refused| crate::view::shape::explained(refused, value, &premises))
     };

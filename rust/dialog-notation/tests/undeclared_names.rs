@@ -85,22 +85,22 @@ fn it_asks_about_one_name_or_none() -> Result<()> {
     const NAMES: &str = "(concept :person/name :the app.person/name :as text)
         (concept :shop/name :the app.shop/name :as text)";
     let cases = [
-        (TODO, "(select (?t :todo/titel ?x))", Some(":todo/title")),
-        (TODO, "(select (?t :tood/title ?x))", Some(":todo/title")),
-        (TODO, "(select (?t :task/title ?x))", Some(":todo/title")),
+        (TODO, "(?t :todo/titel ?x)", Some(":todo/title")),
+        (TODO, "(?t :tood/title ?x)", Some(":todo/title")),
+        (TODO, "(?t :task/title ?x)", Some(":todo/title")),
         // As it is used: of every value, and sent.
-        (TODO, "(select (?t :todo/tags* ?x))", Some(":todo/tag*")),
-        (TODO, "(select (?t :task/tag* ?x))", Some(":todo/tag*")),
+        (TODO, "(?t :todo/tags* ?x)", Some(":todo/tag*")),
+        (TODO, "(?t :task/tag* ?x)", Some(":todo/tag*")),
         (TODO, "(:todo/togle! {:item todo:1})", Some(":todo/toggle!")),
         // It holds a text.
         (TODO, "(assert (todo:1 :task/title 3))", None),
         // Nothing is near.
-        (TODO, "(select (?t :todo/done ?x))", None),
+        (TODO, "(?t :todo/done ?x)", None),
         // Two are, and the document's own goes before.
-        (NAMES, "(select (?p :team/name ?x))", None),
+        (NAMES, "(?p :team/name ?x)", None),
         (
             NAMES,
-            "(concept :club/name :the app.club/name :as text) (select (?p :team/name ?x))",
+            "(concept :club/name :the app.club/name :as text) (?p :team/name ?x)",
             Some(":club/name"),
         ),
     ];
@@ -142,13 +142,13 @@ fn it_shows_the_concept_the_use_asks_for() -> Result<()> {
         // By a type written.
         (
             "",
-            "(select (?i :grocery/amount (integer ?n)))",
+            "(?i :grocery/amount (integer ?n))",
             "(concept :grocery/amount :the domain.name/amount :as integer)",
         ),
         // By what else reads the variable, here as an entity.
         (
             SHOP,
-            "(select [?i ?n] (?i :grocery/seller ?s) (?s :shop/name ?n))",
+            "(query (deduce (my:row :my/row* [?i ?n])) (?i :grocery/seller ?s) (?s :shop/name ?n))",
             "(concept :grocery/seller :the domain.name/seller :as entity)",
         ),
         // A record, and what a command carries.
@@ -165,24 +165,24 @@ fn it_shows_the_concept_the_use_asks_for() -> Result<()> {
         // Nothing says it.
         (
             "",
-            "(select (?i :grocery/note ?n))",
+            "(?i :grocery/note ?n)",
             "(concept :grocery/note :the domain.name/note :as text)",
         ),
         // In the domain of the concepts of its prefix, or the text's only one.
         (
             SHOP,
-            "(select (?s :shop/phone ?n))",
+            "(?s :shop/phone ?n)",
             "(concept :shop/phone :the app.shop/phone :as text)",
         ),
         (
             "",
-            "(concept :a/first :the app.list/first :as text) (select (?s :list/size ?n))",
+            "(concept :a/first :the app.list/first :as text) (?s :list/size ?n)",
             "(concept :list/size :the app.list/size :as text)",
         ),
         // Another concept keeps its facts there by that word.
         (
             "",
-            "(concept :shop/title :the app.shop/name :as natural) (select (?s :shop/name ?n))",
+            "(concept :shop/title :the app.shop/name :as natural) (?s :shop/name ?n)",
             "(concept :shop/name :the domain.name/name :as text)",
         ),
         // A rule's conclusion.
@@ -208,7 +208,7 @@ fn it_shows_the_concept_the_use_asks_for() -> Result<()> {
 /// The refusal itself is as before, by the name alone.
 #[dialog_common::test]
 fn it_refuses_the_name_as_undeclared() -> Result<()> {
-    let text = format!("{PARTS}\n(select (?p :gozala/age ?age))");
+    let text = format!("{PARTS}\n(?p :gozala/age ?age)");
     let checked = check(&Analyzer::new()?, &text);
     let refused: Vec<&Error> = checked
         .refusals()
@@ -237,12 +237,18 @@ fn it_says_which_word_nothing_defines() -> Result<()> {
             Some("assert"),
         ),
         (
-            "(selcet [?n] (?p :person/name ?n))",
-            "selcet",
-            Some("select"),
+            "(qeury (deduce (my:row :my/row* [?n])) (?p :person/name ?n))",
+            "qeury",
+            Some("query"),
         ),
         (
-            "(select [?n] (?p :person/name ?n) (unles (?p :person/age _)))",
+            "(query (deduce (my:row :my/row* [?n])) (?p :person/name ?n) (unles (?p :person/age _)))",
+            "unles",
+            Some("unless"),
+        ),
+        (
+            "(concept :my/name :the app.my/name :as text)
+             (rule (deduce (?p :my/name* ?n)) (?p :person/name ?n) (unles (?p :person/age _)))",
             "unles",
             Some("unless"),
         ),

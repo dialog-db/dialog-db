@@ -73,28 +73,25 @@ async fn it_reads_back_facts_written_in_the_agreed_spelling() -> Result<()> {
         .await?;
     assert_eq!(
         notebook
-            .submit("(select (?i :grocery/name ?n :grocery/done false))")
+            .submit("(?i :grocery/name ?n :grocery/done false)")
             .await?
             .0,
         [r#"(item:1 :grocery/name "milk" :grocery/done false)"#]
     );
     assert_eq!(
-        notebook.submit("(select (?i :grocery/tag* ?t))").await?.0,
+        notebook.submit("(?i :grocery/tag* ?t)").await?.0,
         [
             r#"(item:1 :grocery/tag* "cold")"#,
             r#"(item:1 :grocery/tag* "dairy")"#
         ]
     );
     assert_eq!(
-        notebook
-            .submit("(select (?i :grocery/card {:title ?t}))")
-            .await?
-            .0,
+        notebook.submit("(?i :grocery/card {:title ?t})").await?.0,
         [r#"(item:1 :grocery/card {:title "Milk"})"#]
     );
     notebook.submit("(:grocery/pick! {:item item:1})").await?;
     assert_eq!(
-        notebook.submit("(select (?i :grocery/done ?d))").await?.0,
+        notebook.submit("(?i :grocery/done ?d)").await?.0,
         ["(item:1 :grocery/done true)", "(item:2 :grocery/done true)"]
     );
     Ok(())
@@ -190,7 +187,7 @@ fn it_makes_one_rule_of_a_head_of_several() -> Result<()> {
 /// relation, at the relation as written.
 #[dialog_common::test]
 fn it_refuses_a_relation_no_claim_declares_where_it_is_written() -> Result<()> {
-    let text = format!("{CLAIMS}\n(select (?i :grocery/name ?n\n  :grocery/price ?p))");
+    let text = format!("{CLAIMS}\n(?i :grocery/name ?n\n  :grocery/price ?p)");
     let analyzer = Analyzer::new()?;
     let checked = check(&analyzer, &text);
     let refused: Vec<_> = checked.refusals().collect();
@@ -203,7 +200,7 @@ fn it_refuses_a_relation_no_claim_declares_where_it_is_written() -> Result<()> {
     let lines: Vec<&str> = text.lines().collect();
     assert_eq!(
         &lines[span.start.line as usize][span.start.column as usize..],
-        ":grocery/price ?p))"
+        ":grocery/price ?p)"
     );
     // Nor is it known from an earlier document unless it was claimed.
     assert!(matches!(
@@ -255,19 +252,19 @@ fn it_refuses_what_a_claim_does_not_say() -> Result<()> {
         matches!(refused.as_slice(), [Error::Refused(message)] if message.contains("with no `:title`")),
         "{refused:?}"
     );
-    let refused = refusals("(select (?i :grocery/card {:colour ?c}))")?;
+    let refused = refusals("(?i :grocery/card {:colour ?c})")?;
     assert!(
         matches!(refused.as_slice(), [Error::Refused(message)] if message.contains("has the member `:colour`")),
         "{refused:?}"
     );
-    let refused = refusals("(select (:inbox ?relation ?value))")?;
+    let refused = refusals("(:inbox ?relation ?value)")?;
     assert!(
         matches!(refused.as_slice(), [Error::Refused(message)] if message.contains("names its relation by ?relation")),
         "{refused:?}"
     );
     // A member that may be missing is read `(option ?n)`
     // (`tests/phases.rs` reads one back, present and absent).
-    assert!(refusals("(select (?i :grocery/card {:title ?t :note (option ?n)}))")?.is_empty());
+    assert!(refusals("(?i :grocery/card {:title ?t :note (option ?n)})")?.is_empty());
     let refused = refusals("(concept :grocery/aisles :the demo.grocery/aisles :as (list text))")?;
     assert!(
         matches!(refused.as_slice(), [Error::Unsupported(message)] if message.contains("(list …)")),
@@ -417,20 +414,8 @@ async fn it_refuses_a_claim_of_a_relation_named_in_full() -> Result<()> {
                  (concept :other/done :the demo.other/done :as boolean)",
             )
             .await?;
-        assert!(
-            notebook
-                .submit("(select (?i :grocery/done ?d))")
-                .await?
-                .0
-                .is_empty()
-        );
-        assert!(
-            notebook
-                .submit("(select (?i :other/done ?d))")
-                .await?
-                .0
-                .is_empty()
-        );
+        assert!(notebook.submit("(?i :grocery/done ?d)").await?.0.is_empty());
+        assert!(notebook.submit("(?i :other/done ?d)").await?.0.is_empty());
     }
     Ok(())
 }

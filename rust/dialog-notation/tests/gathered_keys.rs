@@ -42,7 +42,7 @@ async fn read(fields: &str, more: &str, asked: &str) -> Result<[Vec<String>; 2]>
             "(rule (deduce (?p :z/keys {fields})) (?p :z/title _) (?p :z/log {{?k ?m}}) {more})"
         ))
         .await?;
-    let select = &format!("(select (page:1 :z/keys {asked}))");
+    let select = &format!("(page:1 :z/keys {asked})");
     let first = notebook.submit(select).await?.0;
     notebook
         .submit("(retract (page:1 :z/log {\"b\" e:1}))")

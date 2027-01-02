@@ -159,7 +159,7 @@ async fn it_computes_a_natural_with_an_integer() -> Result<()> {
                     "(concept :made/k{at} :the xyz.made/k{at} :as {kind}) (rule (deduce (?p :made/k{at} ?r)) {body})"
                 );
                 let (_, refusal) = submitted(&mut notebook, &rule).await?;
-                let read = format!("(select (?p :made/k{at} {made}))");
+                let read = format!("(?p :made/k{at} {made})");
                 let (rows, _) = submitted(&mut notebook, &read).await?;
                 if refusal.is_some() || rows.len() != 1 {
                     wrong.push(format!("{field} {rule}: {refusal:?} {rows:?}"));
@@ -210,7 +210,7 @@ async fn it_computes_with_what_is_equal_to_an_integer() -> Result<()> {
                 let made_by = format!(":made/{form}{at}");
                 let claim = format!("(concept {made_by} :the xyz.made/{form}{at} :as integer)");
                 let (_, refusal) = submitted(&mut notebook, &format!("{claim} {rule}")).await?;
-                let read = format!("(select (?p {made_by} {made}))");
+                let read = format!("(?p {made_by} {made})");
                 let (rows, _) = submitted(&mut notebook, &read).await?;
                 if refusal.is_some() || rows.len() != 1 {
                     wrong.push(format!("{rule}: {refusal:?} {rows:?}"));
@@ -257,7 +257,7 @@ async fn it_refuses_a_whole_number_with_a_float() -> Result<()> {
                 wrong.push(format!("{rule}: {refusal:?}"));
             }
         }
-        let (rows, _) = submitted(&mut notebook, &format!("(select (?p :out/{field} ?r))")).await?;
+        let (rows, _) = submitted(&mut notebook, &format!("(?p :out/{field} ?r)")).await?;
         assert!(rows.is_empty(), "{rows:?}");
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
@@ -297,7 +297,7 @@ async fn it_makes_nothing_past_the_integers() -> Result<()> {
         ("([?n -1] math-product ?r)", vec!["x:1", "x:2"]),
         ("([?n -1] math-difference ?r)", vec!["x:1"]),
     ] {
-        let read = format!("(select [?p ?n] (?p :a/n ?n) {formula})");
+        let read = format!("(query (deduce (my:row :my/row* [?p ?n])) (?p :a/n ?n) {formula})");
         let (rows, refusal) = submitted(&mut notebook, &read).await?;
         assert!(refusal.is_none(), "{read}: {refusal:?}");
         assert_eq!(rows.len(), held.len(), "{read}: {rows:?}");

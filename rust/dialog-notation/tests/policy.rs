@@ -46,7 +46,7 @@ fn it_accepts_an_attribute_the_page_lists_and_lays_it_out() -> Result<()> {
     let analyzer = Analyzer::new()?.with_policies(page(listed.clone()));
     let checked = check(
         &analyzer,
-        &format!("{TODOS}\n{view}\n(select (?t :todo/row {{:html ?row}}))"),
+        &format!("{TODOS}\n{view}\n(?t :todo/row {{:html ?row}})"),
     );
     let subscription = checked
         .steps()
@@ -125,7 +125,7 @@ fn it_refuses_a_ui_view_checked_with_no_policy() -> Result<()> {
 fn it_reads_a_view_under_its_display_where_it_is_laid_out() -> Result<()> {
     let analyzer = html()?;
     let text = format!(
-        "{TODOS}\n{}\n(select (?t :todo/row {{:html ?row}}))",
+        "{TODOS}\n{}\n(?t :todo/row {{:html ?row}})",
         row("[:li ?title]")
     );
     let checked = check(&analyzer, &text);

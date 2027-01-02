@@ -34,7 +34,7 @@ async fn answers(facts: &str, premises: &str) -> Result<Vec<(&'static str, BTree
         (
             "deduce",
             format!("(rule (deduce (?p :hit/yes true)) {premises})"),
-            "(select (?p :hit/yes ?y))".to_string(),
+            "(?p :hit/yes ?y)".to_string(),
         ),
         (
             "induce",
@@ -42,7 +42,7 @@ async fn answers(facts: &str, premises: &str) -> Result<Vec<(&'static str, BTree
                 "(induce {{:when #{{{}}} :assert #{{(?p :hit/stored true)}}}})",
                 premises
             ),
-            "(select (?p :hit/stored ?y))".to_string(),
+            "(?p :hit/stored ?y)".to_string(),
         ),
         (
             "concept",
@@ -50,7 +50,7 @@ async fn answers(facts: &str, premises: &str) -> Result<Vec<(&'static str, BTree
                 "(concept :hit/one :the xyz.hit/one :as {{:x any}})
                      (rule (deduce (?p :hit/one {{:x ?x}})) {premises})"
             ),
-            "(select (?p :hit/one {:x ?x}))".to_string(),
+            "(?p :hit/one {:x ?x})".to_string(),
         ),
     ] {
         let mut notebook = Notebook::open().await?;

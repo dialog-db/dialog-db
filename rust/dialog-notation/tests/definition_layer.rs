@@ -52,7 +52,7 @@ async fn reads_every_layer_where_a_premise_says_so<E: Writer>(
         .await?;
     for concept in ["wide", "nested"] {
         for read in ["", ":in :memory", ":in _"] {
-            let select = format!("(select (?t :c/{concept}* {{:v ?v}} {read}))");
+            let select = format!("(?t :c/{concept}* {{:v ?v}} {read})");
             assert_eq!(
                 answers(&mut notebook, &select).await?,
                 [
@@ -138,7 +138,7 @@ async fn it_reads_the_primary_where_a_premise_names_no_layer() -> Result<()> {
         ),
         ("unnamed", vec![r#"(t:2 :c/unnamed* {:v "two"})"#]),
     ] {
-        let select = format!("(select (?t :c/{read}* {{:v ?v}}))");
+        let select = format!("(?t :c/{read}* {{:v ?v}})");
         assert_eq!(answers(&mut notebook, &select).await?, expected, "{select}");
     }
     for (seen, expected) in [
@@ -147,7 +147,7 @@ async fn it_reads_the_primary_where_a_premise_names_no_layer() -> Result<()> {
         ("tags", vec!["(t:1 :seen/tags* 1)", "(t:2 :seen/tags* 0)"]),
         ("unnamed", vec![r#"(t:2 :seen/unnamed* "two")"#]),
     ] {
-        let select = format!("(select (?t :seen/{seen}* ?v))");
+        let select = format!("(?t :seen/{seen}* ?v)");
         assert_eq!(answers(&mut notebook, &select).await?, expected, "{select}");
     }
     Ok(())
@@ -181,12 +181,12 @@ async fn it_finds_what_is_concluded_in_the_primary_there() -> Result<()> {
         (":in _", vec!["beside", "derived", "from session", "stored"]),
         (":in :session", vec!["beside"]),
     ] {
-        let select = format!("(select (?t :n/name* ?v {read}))");
+        let select = format!("(?t :n/name* ?v {read})");
         let expected: Vec<String> = expected.into_iter().map(row).collect();
         assert_eq!(answers(&mut notebook, &select).await?, expected, "{select}");
     }
     assert_eq!(
-        answers(&mut notebook, "(select (?t :n/name* ?v :in ?l))")
+        answers(&mut notebook, "(?t :n/name* ?v :in ?l)")
             .await?
             .len(),
         4,
@@ -248,7 +248,7 @@ async fn it_finds_what_is_concluded_in_a_bound_layer() -> Result<()> {
                 "(concept :s/{relation} :the app.s/{relation} :as text) (rule (deduce (?t :s/{relation}* ?v)) {body})"
             ))
             .await?;
-        let rows = answers(&mut notebook, &format!("(select (?t :s/{relation}* ?v))")).await?;
+        let rows = answers(&mut notebook, &format!("(?t :s/{relation}* ?v)")).await?;
         let expected: Vec<String> = expected
             .iter()
             .map(|value| format!(r#"(t:1 :s/{relation}* "{value}")"#))
@@ -301,7 +301,7 @@ async fn it_finds_what_is_derived_in_a_layer_tied_to_the_primary() -> Result<()>
                 "(concept :s/r{at} :the app.s/r{at} :as text) (rule (deduce (?t :s/r{at}* ?v)) {body})"
             ))
             .await?;
-        let rows = answers(&mut notebook, &format!("(select (?t :s/r{at}* ?v))")).await?;
+        let rows = answers(&mut notebook, &format!("(?t :s/r{at}* ?v)")).await?;
         let expected = ["derived", "stored"].map(|value| format!(r#"(t:1 :s/r{at}* "{value}")"#));
         if rows != expected {
             differing.push((body, rows));
@@ -338,9 +338,9 @@ async fn it_answers_a_rule_beside_a_fold_as_one_beside_its_value() -> Result<()>
                        (assert (b:1 :k/s* 7 {stored}))"#
                 ))
                 .await?;
-            let rows = answers(&mut notebook, "(select (?f :k/w* ?n))").await?;
+            let rows = answers(&mut notebook, "(?f :k/w* ?n)").await?;
             assert_eq!(rows.len(), expected, "{placed} {stored} {fold}: {rows:?}");
-            let bound = answers(&mut notebook, "(select (?f :k/w* ?n :in ?l))").await?;
+            let bound = answers(&mut notebook, "(?f :k/w* ?n :in ?l)").await?;
             assert_eq!(bound, rows, "{placed} {stored} {fold}, the layer bound");
         }
     }
@@ -361,8 +361,8 @@ async fn it_refuses_a_read_of_a_view_in_a_layer() -> Result<()> {
         )
         .await?;
     for (read, layer) in [
-        ("(select (?t :v/card {:html ?h} :in :session))", ":session"),
-        ("(select (?t :v/card {:html ?h} :in :channel))", ":channel"),
+        ("(?t :v/card {:html ?h} :in :session)", ":session"),
+        ("(?t :v/card {:html ?h} :in :channel)", ":channel"),
     ] {
         let refused = notebook
             .submit(&format!(r#"(assert (t:9 :n/name "beside")) {read}"#))
@@ -376,19 +376,19 @@ async fn it_refuses_a_read_of_a_view_in_a_layer() -> Result<()> {
             },
             "{read}: {refused:?}"
         );
-        let held = answers(&mut notebook, "(select (t:9 :n/name ?v :in _))").await?;
+        let held = answers(&mut notebook, "(t:9 :n/name ?v :in _)").await?;
         assert!(held.is_empty(), "{read}: nothing is written: {held:?}");
     }
     for (read, expected) in [
-        ("(select (?t :c/wide* {:v ?v} :in :session))", 0),
-        ("(select (?t :c/wide* {:v ?v} :in :memory))", 2),
-        ("(select (?t :c/wide* {:v ?v} :in ?l))", 2),
+        ("(?t :c/wide* {:v ?v} :in :session)", 0),
+        ("(?t :c/wide* {:v ?v} :in :memory)", 2),
+        ("(?t :c/wide* {:v ?v} :in ?l)", 2),
         (
-            "(select {:t ?t :v ?v} (?t :n/name ?v) (unless (?t :c/wide* {:v ?v} :in :session)))",
+            "(query (deduce (my:row :my/row* {:t ?t :v ?v})) (?t :n/name ?v) (?wide = {:v ?v}) (unless (?t :c/wide* ?wide :in :session)))",
             2,
         ),
         (
-            "(select {:t ?t :v ?v} (?t :n/name ?v) (unless (?t :c/wide* {:v ?v} :in :memory)))",
+            "(query (deduce (my:row :my/row* {:t ?t :v ?v})) (?t :n/name ?v) (?wide = {:v ?v}) (unless (?t :c/wide* ?wide :in :memory)))",
             0,
         ),
     ] {

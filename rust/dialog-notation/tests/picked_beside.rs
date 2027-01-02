@@ -13,6 +13,9 @@ use elects::elects;
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
+#[path = "support/row.rs"]
+mod row;
+
 use anyhow::{Result, bail};
 use std::fmt::Write as _;
 
@@ -98,7 +101,7 @@ impl Replica {
         }
         let mut rows = Vec::new();
         for form in answer(&self.stack, &checked, &self.operator).await.forms {
-            rows.extend(form.answered?.iter().map(ToString::to_string));
+            rows.extend(form.answered?.iter().map(row::value));
         }
         rows.sort();
         Ok(rows)
@@ -168,7 +171,7 @@ async fn both(replica: &mut Replica, at: usize, premises: &str) -> Result<Vec<St
     );
     let concept = elects(CLAIMS, &concept);
     replica.write(&concept).await?;
-    let select = format!("(select (?c {name} {{:beside ?k :picked ?v}}))");
+    let select = format!("(?c {name} {{:beside ?k :picked ?v}})");
     held_alone(replica, &select).await
 }
 
@@ -241,9 +244,9 @@ async fn it_picks_beside_another_read_what_it_picks_of_one_entity() -> Result<()
     // The other read binds what is picked too, or hides it, and a select
     // gathers its own rows.
     for select in [
-        "(select [?c ?v] (?c :o/n ?v) (?c :o/m* ?v-each) (?v = (max ?v-each)))",
-        "(select [?c ?v] (?c :o/n ?v) (unless (?c :o/most* ?v)))",
-        "(select [?c ?v] (?c :o/drawn* ?v-each) (?v = (max ?v-each)) (?c :o/other ?v))",
+        "(query (deduce (my:row :my/row* [?c ?v])) (?c :o/n ?v) (?c :o/m* ?v-each) (?v = (max ?v-each)))",
+        "(query (deduce (my:row :my/row* [?c ?v])) (?c :o/n ?v) (unless (?c :o/most* ?v)))",
+        "(query (deduce (my:row :my/row* [?c ?v])) (?c :o/drawn* ?v-each) (?v = (max ?v-each)) (?c :o/other ?v))",
     ] {
         let rows = held_alone(&replica, select).await?;
         assert!(!rows.is_empty(), "{select}");

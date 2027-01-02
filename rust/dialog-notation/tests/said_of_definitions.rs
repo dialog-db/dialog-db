@@ -1,6 +1,9 @@
 //! What is said of a form, `@key value`, as facts about each definition
 //! the form gives (#1464).
 
+#[path = "support/row.rs"]
+mod row;
+
 use anyhow::{Context, Result};
 use dialog_notation::apply::Writer;
 use dialog_notation::compiler::{check, check_forms};
@@ -23,8 +26,8 @@ const CLAIMS: &str = r#"
 const DEDUCE: &str = "(deduce {:when #{(?t :todo/title ?x)} :assert #{(?t :todo/loud ?x)}}";
 
 /// What reads every name, and what reads every tag.
-const NAMES: &str = "(select (?d :said/name* ?n))";
-const TAGS: &str = "(select (?d :my/tag* ?v))";
+const NAMES: &str = "(?d :said/name* ?n)";
+const TAGS: &str = "(?d :my/tag* ?v)";
 
 /// `text` applied to `branch`, and its answers as text, sorted.
 async fn submit<E: Writer>(
@@ -38,7 +41,7 @@ async fn submit<E: Writer>(
     let mut rows = Vec::new();
     for form in applied.answers.forms {
         if let Ok(answered) = form.answered {
-            rows.extend(answered.iter().map(ToString::to_string));
+            rows.extend(answered.iter().map(row::value));
         }
     }
     rows.sort();
@@ -70,7 +73,7 @@ fn rules(text: &str) -> Result<Vec<String>> {
 /// The refusals of `text`, each with the text it is said at.
 fn refused(text: &str) -> Result<Vec<(Error, String)>> {
     let checked = check(&analyzer()?, text);
-    assert!(checked.steps().is_empty(), "nothing of it is kept");
+    assert!(checked.steps().is_empty(), "nothing of it is kept: {text}");
     Ok(checked
         .refusals()
         .filter_map(|said| {
@@ -187,7 +190,7 @@ async fn it_keeps_what_two_forms_say_of_one_rule() -> Result<()> {
             submit(&mut analyzer, &branch, &operator, NAMES).await?,
             [row("n/a"), row("n/b"), row("n/c")]
         );
-        let title = "(assert (x:1 :todo/title \"a\")) (select (?t :todo/loud ?x))";
+        let title = "(assert (x:1 :todo/title \"a\")) (?t :todo/loud ?x)";
         let loud = submit(&mut analyzer, &branch, &operator, title).await?;
         assert_eq!(loud, left, "{text}");
     }
@@ -217,7 +220,7 @@ async fn it_reads_the_name_a_peer_gave_the_same_rule_beside_its_own() -> Result<
         &mut single,
         &here,
         &operator,
-        "(concept :said/one :the dialog.meta/name :as any) (select (?d :said/one ?n))",
+        "(concept :said/one :the dialog.meta/name :as any) (?d :said/one ?n)",
     )
     .await?;
     // The claim the document reads through has a name too: its own.
@@ -238,7 +241,7 @@ fn it_refuses_what_cannot_be_said_of_a_form() -> Result<()> {
     for (text, error) in [
         ("(assert (x:1 :todo/title \"a\") @name :a/b)", said("name")),
         (
-            "(select {:t ?t :x ?x} (?t :todo/title ?x) @name :a/b)",
+            "(query (deduce (my:row :my/row* {:t ?t :x ?x})) (?t :todo/title ?x) @name :a/b)",
             said("name"),
         ),
         (
@@ -404,7 +407,7 @@ async fn it_keeps_the_name_of_a_rule_written_again_without_it() -> Result<()> {
         }
         let title = "(assert (x:1 :todo/title \"a\"))";
         submit(&mut analyzer, &branch, &operator, title).await?;
-        let loud = "(select (?t :todo/loud ?x))";
+        let loud = "(?t :todo/loud ?x)";
         let loud = submit(&mut analyzer, &branch, &operator, loud).await?;
         let names = submit(&mut analyzer, &branch, &operator, NAMES).await?;
         assert_eq!((loud.len(), names.len()), (1, 1), "{documents:?}");

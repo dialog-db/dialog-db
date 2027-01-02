@@ -140,7 +140,7 @@ where
         r#"(assert (i:milk :g/name "milk"))"#,
         r#"(assert (i:milk :g/stock "yes"))"#,
     );
-    let aisle = "(select (i:milk :g/aisle* ?a))";
+    let aisle = "(i:milk :g/aisle* ?a)";
     let filed = |at: &str| vec![format!("(i:milk :g/aisle* {at:?})")];
     for [mine, others] in [[name, stock], [stock, name]] {
         let mut both = two(&operator, &repository, files).await?;
@@ -200,7 +200,7 @@ where
     ] {
         let mut both = two(&operator, &repository, rules).await?;
         let edit = r#"(assert (item:1 :g/aisle "dairy"))"#;
-        let read = "(select (?i :g/aisle* ?a))";
+        let read = "(?i :g/aisle* ?a)";
         let dairy = [r#"(item:1 :g/aisle* "dairy")"#];
         exchange(&mut both, &[add, edit], read, &dairy, case).await?;
     }
@@ -208,7 +208,7 @@ where
     // Among so many facts that what a pull brings waits in the root of the
     // tree, and is read from there.
     let mut both = two(&operator, &repository, FILES).await?;
-    let read = "(select (item:1 :g/aisle* ?a))";
+    let read = "(item:1 :g/aisle* ?a)";
     let many: String = (0..400)
         .map(|at| format!("(assert (x:{at} :g/other \"note {at}\"))\n"))
         .collect();
@@ -250,7 +250,7 @@ where
         (rule (?i :g/known _) (unless (?i :g/aisle _)) (assert (?i :g/aisle "unsorted")))"#;
     let adds = r#"(assert (item:1 :g/name "butter"))"#;
     let edit = r#"(assert (item:1 :g/aisle "dairy"))"#;
-    let read = "(select (item:1 :g/aisle* ?a))";
+    let read = "(item:1 :g/aisle* ?a)";
     let dairy = [r#"(item:1 :g/aisle* "dairy")"#];
     for rules in [FILES, concluded] {
         for then in [
@@ -263,7 +263,7 @@ where
             theirs.submit(edit).await?;
             bring(&mut ours, &theirs, then).await?;
             assert_eq!(rows(&mut ours, read).await?, dairy, "{rules}: {then}");
-            let jam = rows(&mut ours, "(select (item:9 :g/aisle ?a))").await?;
+            let jam = rows(&mut ours, "(item:9 :g/aisle ?a)").await?;
             let filed = [r#"(item:9 :g/aisle "unsorted")"#];
             let expected: &[&str] = if then.contains("jam") { &filed } else { &[] };
             assert_eq!(jam, expected, "{rules}: {then}");
@@ -311,8 +311,8 @@ where
     let is_dairy = [r#"(item:1 :g/aisle* "dairy")"#];
     let is_new = [r#"(item:1 :g/tag* "new")"#];
     let is_both = [r#"(item:1 :g/tag* "new")"#, r#"(item:1 :g/tag* "old")"#];
-    let aisles = "(select (item:1 :g/aisle* ?a))";
-    let read = "(select (item:1 :g/tag* ?t))";
+    let aisles = "(item:1 :g/aisle* ?a)";
+    let read = "(item:1 :g/tag* ?t)";
     let cases: [(&str, &str, &str, &[&str]); 5] = [
         (FILES, dairy, aisles, &is_dairy),
         (concluded, dairy, aisles, &is_dairy),
@@ -365,9 +365,9 @@ where
     ];
     let mut both = two(&operator, &repository, rules).await?;
     let dairy = [r#"(item:1 :g/aisle* "dairy")"#];
-    let read = "(select (item:1 :g/aisle* ?a))";
+    let read = "(item:1 :g/aisle* ?a)";
     exchange(&mut both, &steps, read, &dairy, "noted").await?;
-    let tags = rows(&mut both[1], "(select (item:1 :g/tag* ?t))").await?;
+    let tags = rows(&mut both[1], "(item:1 :g/tag* ?t)").await?;
     assert_eq!(tags, [""; 0], "the note is gone");
     Ok(())
 }
@@ -387,7 +387,7 @@ where
                  :when #{(?i :g/other _) (?i :g/list ?l) (?l :g/items ?n)
                           (unless (?l :g/total ?n))}
                  :assert #{(?l :g/total ?n)}})"#;
-    let read = "(select (list:1 :g/total ?n))";
+    let read = "(list:1 :g/total ?n)";
     let [mut theirs, mut ours] = two(&operator, &repository, rules).await?;
     for (side, [stays, leaves]) in [(&mut ours, [1, 2]), (&mut theirs, [3, 4])] {
         for item in [stays, leaves] {
@@ -424,7 +424,7 @@ where
         (assert (?i :g/tag* "buy")))"#;
     let low = r#"(assert (item:1 :g/stock "low"))"#;
     let filled = r#"(assert (item:1 :g/stock "full")) (retract (item:1 :g/tag "buy"))"#;
-    let read = "(select (?i :g/tag* ?t))";
+    let read = "(?i :g/tag* ?t)";
     let buy = [r#"(item:1 :g/tag* "buy")"#];
     let mut both = two(&operator, &repository, rules).await?;
     let taken = r#"(retract (item:1 :g/tag "buy"))"#;
@@ -457,7 +457,7 @@ where
             theirs.submit(step).await?;
         }
         pull(&mut ours, &theirs).await?;
-        let read = rows(&mut ours, "(select (?i :g/tag ?t))").await?;
+        let read = rows(&mut ours, "(?i :g/tag ?t)").await?;
         assert_eq!(read, [""; 0], "{case}");
     }
     Ok(())
@@ -486,7 +486,7 @@ where
         let rules = format!(
             "(rule (deduce (?l :g/items {fold})) (_ :g/list ?l) (?i :g/list ?l) (?i :g/price ?p))\n{effect}"
         );
-        let read = "(select (?l :g/total ?n))";
+        let read = "(?l :g/total ?n)";
         let total = |n: i32| [format!("(list:1 :g/total {n})")];
         for [ours_first, theirs_first] in [[0, 0], [0, 3], [3, 0]] {
             let case = format!("{fold}: {effect}: {ours_first} and {theirs_first} saves before");
@@ -529,7 +529,7 @@ where
         .submit(r#"(assert (item:1 :g/name "butter"))"#)
         .await?;
     pull(&mut ours, &theirs).await?;
-    let read = rows(&mut ours, "(select (?i :g/aisle ?a))").await?;
+    let read = rows(&mut ours, "(?i :g/aisle ?a)").await?;
     assert_eq!(read, [r#"(item:1 :g/aisle "unsorted")"#]);
     Ok(())
 }

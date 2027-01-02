@@ -79,10 +79,7 @@ const TITLES: &str = r#"
 /// first frame to.
 pub async fn folded(notebook: &Notebook) -> Result<String> {
     let analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
-    let checked = check(
-        &analyzer,
-        &format!("{LIST}\n(select (list:1 :list/view ?v))"),
-    );
+    let checked = check(&analyzer, &format!("{LIST}\n(list:1 :list/view ?v)"));
     let subscription: Subscription = Subscription::edits(&analyzer, &checked)?
         .into_iter()
         .next()
@@ -101,7 +98,7 @@ pub async fn folded(notebook: &Notebook) -> Result<String> {
 /// bound answers it.
 async fn position(notebook: &mut Notebook, item: &str) -> Result<String> {
     let (rows, _) = notebook
-        .submit(&format!("(select (list:1 :list/item* {{?at {item}}}))"))
+        .submit(&format!("(list:1 :list/item* {{?at {item}}})"))
         .await?;
     let [row] = rows.as_slice() else {
         anyhow::bail!("{item} stands at one position: {rows:?}");
@@ -156,13 +153,11 @@ async fn it_writes_and_reads_members_at_positions() -> Result<()> {
     let b = position(&mut notebook, "todo:b").await?;
     assert!(a < b && b < c, "between: {a} {b} {c}");
     let (at_b, _) = notebook
-        .submit(&format!(r#"(select (list:1 :list/item* {{"{b}" ?t}}))"#))
+        .submit(&format!(r#"(list:1 :list/item* {{"{b}" ?t}})"#))
         .await?;
     assert_eq!(at_b.len(), 1, "{at_b:?}");
     assert!(at_b[0].ends_with("todo:b})"), "{at_b:?}");
-    let (every, _) = notebook
-        .submit("(select (?l :list/item* {?at ?t}))")
-        .await?;
+    let (every, _) = notebook.submit("(?l :list/item* {?at ?t})").await?;
     assert_eq!(every.len(), 3, "{every:?}");
     assert_eq!(
         folded(&notebook).await?,
@@ -229,7 +224,7 @@ async fn it_stands_both_members_written_at_one_position() -> Result<()> {
         ))
         .await?;
     let (at, _) = notebook
-        .submit(&format!(r#"(select (list:1 :list/item* {{"{b}" ?t}}))"#))
+        .submit(&format!(r#"(list:1 :list/item* {{"{b}" ?t}})"#))
         .await?;
     assert_eq!(at.len(), 2, "both stand: {at:?}");
     assert_eq!(
@@ -296,7 +291,7 @@ async fn it_shows_members_two_replicas_write_at_one_position_in_one_order() -> R
         }
         for (name, notebook) in [("here", &mut here), ("there", &mut there)] {
             let (at, _) = notebook
-                .submit(&format!(r#"(select (list:1 :list/item* {{"{b}" ?t}}))"#))
+                .submit(&format!(r#"(list:1 :list/item* {{"{b}" ?t}})"#))
                 .await?;
             assert_eq!(at.len(), 3, "{name}: all three stand: {at:?}");
             assert_eq!(
@@ -354,7 +349,7 @@ async fn it_elects_the_least_and_greatest_position_in_the_relations_order() -> R
         folded,
         r#"{:name "Errands" :items [{:title "B"} {:title "C"} {:title "A"}]}"#
     );
-    let elected = |relation: &str| format!("(select (list:1 {relation} ?t))");
+    let elected = |relation: &str| format!("(list:1 {relation} ?t)");
     let (first, _) = notebook.submit(&elected(":list/first-member*")).await?;
     let (last, _) = notebook.submit(&elected(":list/last-member*")).await?;
     let title = |rows: &[String]| -> Option<&str> {
@@ -391,7 +386,7 @@ async fn it_refuses_a_positional_relation_without_a_star() -> Result<()> {
     for used in [
         "(assert (list:1 :list/slot {\"N\" todo:a}))",
         "(retract (list:1 :list/slot {\"N\" todo:a}))",
-        "(select (?l :list/slot {?at ?t}))",
+        "(?l :list/slot {?at ?t})",
         "(assert (list:1 :list/item {\"N\" todo:a}))",
     ] {
         let error = refused(&mut notebook, used).await;
@@ -401,9 +396,7 @@ async fn it_refuses_a_positional_relation_without_a_star() -> Result<()> {
         );
     }
     for name in [":list/item*", ":list/slot*"] {
-        let (every, _) = notebook
-            .submit(&format!("(select (?l {name} {{?at ?t}}))"))
-            .await?;
+        let (every, _) = notebook.submit(&format!("(?l {name} {{?at ?t}})")).await?;
         assert!(every.is_empty(), "nothing was written: {every:?}");
     }
     Ok(())
@@ -425,9 +418,7 @@ async fn it_refuses_a_member_keyed_by_what_is_no_position() -> Result<()> {
             "{text}: {error:?}"
         );
     }
-    let (every, _) = notebook
-        .submit("(select (?l :list/item* {?at ?t}))")
-        .await?;
+    let (every, _) = notebook.submit("(?l :list/item* {?at ?t})").await?;
     assert!(every.is_empty(), "nothing was written: {every:?}");
     Ok(())
 }
@@ -524,7 +515,7 @@ async fn it_keys_a_member_by_a_place_beside_a_malformed_bound_whatever_carries_i
                     .await
                     .with_context(|| format!("{path}: {submitted}"))?;
             }
-            let (rows, _) = notebook.submit("(select (l:1 :l/i* {?k ?t}))").await?;
+            let (rows, _) = notebook.submit("(l:1 :l/i* {?k ?t})").await?;
             assert_eq!(rows.len(), 1, "{path}, between {after:?} and {before:?}");
         }
     }
@@ -550,7 +541,7 @@ async fn it_places_a_member_before_small_letters_and_after_positions() -> Result
         ] {
             notebook.submit(&submitted).await?;
         }
-        let (rows, _) = notebook.submit("(select (row:4 :row/at ?at))").await?;
+        let (rows, _) = notebook.submit("(row:4 :row/at ?at)").await?;
         let [row] = rows.as_slice() else {
             anyhow::bail!("one place: {rows:?}");
         };

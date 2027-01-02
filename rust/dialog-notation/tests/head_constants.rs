@@ -59,15 +59,15 @@ const SMALL: &str = r#"
 async fn it_concludes_the_constant_in_a_rules_head() -> Result<()> {
     let mut notebook = holding(SMALL).await?;
     assert_eq!(
-        report(&mut notebook, "(select (?x :thing/kind ?k))").await?,
+        report(&mut notebook, "(?x :thing/kind ?k)").await?,
         vec!["(thing:a :thing/kind :small)"]
     );
     assert_eq!(
-        report(&mut notebook, "(select (?x :thing/kind :small))").await?,
+        report(&mut notebook, "(?x :thing/kind :small)").await?,
         vec!["(thing:a :thing/kind :small)"]
     );
     assert_eq!(
-        report(&mut notebook, "(select (?x :thing/kind :large))").await?,
+        report(&mut notebook, "(?x :thing/kind :large)").await?,
         Vec::<String>::new()
     );
     Ok(())
@@ -88,15 +88,15 @@ async fn it_concludes_the_constant_in_a_concepts_head() -> Result<()> {
     )
     .await?;
     assert_eq!(
-        report(&mut notebook, "(select (?x :kind/of {:class ?k}))").await?,
+        report(&mut notebook, "(?x :kind/of {:class ?k})").await?,
         vec!["(thing:a :kind/of {:class :small})"]
     );
     assert_eq!(
-        report(&mut notebook, "(select (?x :kind/of {:class :small}))").await?,
+        report(&mut notebook, "(?x :kind/of {:class :small})").await?,
         vec!["(thing:a :kind/of {:class :small})"]
     );
     assert_eq!(
-        report(&mut notebook, "(select (?x :kind/of {:class :large}))").await?,
+        report(&mut notebook, "(?x :kind/of {:class :large})").await?,
         Vec::<String>::new()
     );
     Ok(())
@@ -114,14 +114,14 @@ async fn it_unites_the_rules_of_one_head_that_differ_by_a_constant() -> Result<(
     ))
     .await?;
     assert_eq!(
-        report(&mut notebook, "(select (?x :thing/kind ?k))").await?,
+        report(&mut notebook, "(?x :thing/kind ?k)").await?,
         vec![
             "(thing:a :thing/kind :small)",
             "(thing:b :thing/kind :large)"
         ]
     );
     assert_eq!(
-        report(&mut notebook, "(select (?x :thing/kind :large))").await?,
+        report(&mut notebook, "(?x :thing/kind :large)").await?,
         vec!["(thing:b :thing/kind :large)"]
     );
     Ok(())
@@ -153,29 +153,25 @@ async fn it_answers_a_concepts_head_constant_however_it_is_read() -> Result<()> 
     assert_eq!(
         report(
             &mut notebook,
-            "(select (?x :thing/label* {:display :tui :label ?l}))"
+            "(?x :thing/label* {:display :tui :label ?l})"
         )
         .await?,
         vec![small]
     );
     assert_eq!(
-        report(
-            &mut notebook,
-            "(select (?x :thing/label* {:display ?d :label ?l}))"
-        )
-        .await?,
+        report(&mut notebook, "(?x :thing/label* {:display ?d :label ?l})").await?,
         vec![small]
     );
     assert_eq!(
         report(
             &mut notebook,
-            "(select (?x :thing/label* {:display :gui :label ?l}))"
+            "(?x :thing/label* {:display :gui :label ?l})"
         )
         .await?,
         Vec::<String>::new()
     );
     assert_eq!(
-        report(&mut notebook, "(select (?x :thing/label* {:label ?l}))").await?,
+        report(&mut notebook, "(?x :thing/label* {:label ?l})").await?,
         vec![small]
     );
     Ok(())
@@ -200,27 +196,15 @@ async fn asks_both(notebook: &mut Notebook) -> Result<()> {
         "(thing:b :thing/label* {:display :gui :label :sized})",
     ];
     assert_eq!(
-        report(
-            notebook,
-            "(select (?x :thing/label* {:display :tui :label ?l}))"
-        )
-        .await?,
+        report(notebook, "(?x :thing/label* {:display :tui :label ?l})").await?,
         vec![small]
     );
     assert_eq!(
-        report(
-            notebook,
-            "(select (?x :thing/label* {:display :gui :label ?l}))"
-        )
-        .await?,
+        report(notebook, "(?x :thing/label* {:display :gui :label ?l})").await?,
         sized
     );
     assert_eq!(
-        report(
-            notebook,
-            "(select (?x :thing/label* {:display ?d :label ?l}))"
-        )
-        .await?,
+        report(notebook, "(?x :thing/label* {:display ?d :label ?l})").await?,
         vec![sized[0], small, sized[1]]
     );
     Ok(())
@@ -259,11 +243,11 @@ async fn it_selects_by_an_asks_constant_on_a_label() -> Result<()> {
     )
     .await?;
     assert_eq!(
-        report(&mut notebook, "(select (window:2 :window/page ?p))").await?,
+        report(&mut notebook, "(window:2 :window/page ?p)").await?,
         vec!["(window:2 :window/page 2)"]
     );
     assert_eq!(
-        report(&mut notebook, "(select (window:1 :window/page ?p))").await?,
+        report(&mut notebook, "(window:1 :window/page ?p)").await?,
         vec!["(window:1 :window/page 1)"]
     );
     Ok(())
@@ -285,27 +269,15 @@ async fn it_threads_a_head_constant_through_a_call() -> Result<()> {
     let mut notebook = holding(&format!("{KIND}{TUI}{CARD}")).await?;
     let small = "(thing:a :thing/card* {:card {:label :small} :display :tui})";
     assert_eq!(
-        report(
-            &mut notebook,
-            "(select (?x :thing/card* {:display ?d :card ?c}))"
-        )
-        .await?,
+        report(&mut notebook, "(?x :thing/card* {:display ?d :card ?c})").await?,
         vec![small]
     );
     assert_eq!(
-        report(
-            &mut notebook,
-            "(select (?x :thing/card* {:display :tui :card ?c}))"
-        )
-        .await?,
+        report(&mut notebook, "(?x :thing/card* {:display :tui :card ?c})").await?,
         vec![small]
     );
     assert_eq!(
-        report(
-            &mut notebook,
-            "(select (?x :thing/card* {:display :gui :card ?c}))"
-        )
-        .await?,
+        report(&mut notebook, "(?x :thing/card* {:display :gui :card ?c})").await?,
         Vec::<String>::new()
     );
     Ok(())
@@ -360,16 +332,8 @@ async fn it_selects_a_views_rows_by_an_asks_constant_on_a_label() -> Result<()> 
         "#,
     )
     .await?;
-    let two = report(
-        &mut notebook,
-        "(select (window:2 :window/shown {:html ?v}))",
-    )
-    .await?;
-    let one = report(
-        &mut notebook,
-        "(select (window:1 :window/shown {:html ?v}))",
-    )
-    .await?;
+    let two = report(&mut notebook, "(window:2 :window/shown {:html ?v})").await?;
+    let one = report(&mut notebook, "(window:1 :window/shown {:html ?v})").await?;
     assert_ne!(two, one);
     assert_eq!(two.len(), 1, "{two:?}");
     assert!(two[0].contains('2') && !two[0].contains('1'), "{two:?}");
@@ -383,11 +347,7 @@ async fn it_keeps_a_definition_written_twice_once() -> Result<()> {
     let mut notebook = holding(&format!("{KIND}{TUI}")).await?;
     notebook.submit(TUI).await?;
     assert_eq!(
-        report(
-            &mut notebook,
-            "(select (?x :thing/label* {:display ?d :label ?l}))"
-        )
-        .await?,
+        report(&mut notebook, "(?x :thing/label* {:display ?d :label ?l})").await?,
         vec!["(thing:a :thing/label* {:display :tui :label :small})"]
     );
     Ok(())
@@ -409,7 +369,7 @@ async fn it_checks_an_asks_constant_on_a_field_the_body_builds() -> Result<()> {
     assert_eq!(
         report(
             &mut notebook,
-            "(select (?x :thing/label* {:display :tui :label ?l}))"
+            "(?x :thing/label* {:display :tui :label ?l})"
         )
         .await?,
         vec!["(thing:a :thing/label* {:display :tui :label :small})"]
@@ -417,7 +377,7 @@ async fn it_checks_an_asks_constant_on_a_field_the_body_builds() -> Result<()> {
     assert_eq!(
         report(
             &mut notebook,
-            "(select (?x :thing/label* {:display :gui :label ?l}))"
+            "(?x :thing/label* {:display :gui :label ?l})"
         )
         .await?,
         Vec::<String>::new()
@@ -457,7 +417,7 @@ async fn it_lays_out_only_the_asked_lists_rows_through_a_view_it_spreads() -> Re
         )
         .await?;
     assert_eq!(
-        report(&mut notebook, "(select (list:1 :todo/page {:html ?page}))").await?,
+        report(&mut notebook, "(list:1 :todo/page {:html ?page})").await?,
         vec![r#"(list:1 :todo/page {:html [:ol [:li "Bread"] [:li "Milk"]]})"#]
     );
     Ok(())

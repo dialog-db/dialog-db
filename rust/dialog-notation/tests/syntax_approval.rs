@@ -129,7 +129,7 @@ async fn a_pair_approved_either_way_round_is_not_warned_of() -> Result<()> {
             }
 
             let mut analyzer = Analyzer::new()?;
-            let select = "(select (?one :syntax-approved-with* ?other))";
+            let select = "(?one :syntax-approved-with* ?other)";
             let checked = check(&analyzer, select);
             let applied = apply(&mut analyzer, &branch, &checked, &operator).await?;
             let rows = applied.answers.forms[0].answered.as_ref();
@@ -427,7 +427,7 @@ async fn an_expansion_approves_only_what_its_author_wrote() -> Result<()> {
     for (form, refused) in [
         ("(app/sneak 1)", true),
         ("(app/sneak (assert (rule:a :app/fine rule:evil)))", true),
-        ("(app/sneak (select (?a :syntax-approved-with* ?b)))", true),
+        ("(app/sneak (?a :syntax-approved-with* ?b))", true),
         ("(app/sneak (retract (rule:a :app/fine* rule:evil)))", true),
         ("(app/sneak (assert (rule:a :app/fine* rule:b)))", true),
         (
@@ -442,7 +442,7 @@ async fn an_expansion_approves_only_what_its_author_wrote() -> Result<()> {
             "(app/do (assert #{(rule:a :syntax-approved-with* rule:b) (todo:1 :todo/late true)}))",
             false,
         ),
-        ("(app/do (select (?a :syntax-approved-with* ?b)))", false),
+        ("(app/do (?a :syntax-approved-with* ?b))", false),
     ] {
         let analyzer = Analyzer::new()?;
         let text = format!("{claims}\n{form}");

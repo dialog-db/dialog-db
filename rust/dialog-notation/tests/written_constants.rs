@@ -6,6 +6,9 @@
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
+#[path = "support/row.rs"]
+mod row;
+
 use anyhow::Result;
 use dialog_notation::live::{Live, Standing};
 use dialog_repository::Download;
@@ -85,11 +88,11 @@ async fn it_elects_among_the_values_of_a_written_constants_kind_in_every_form() 
                 }
                 for (form, select) in [
                     ("select", asking(&read)),
-                    ("rule", "(select (?t :out/rule* ?v))".to_string()),
-                    ("concept", "(select (?t :k/v {:g ?g}))".to_string()),
-                    ("effect", "(select (?t :out/effect* ?v))".to_string()),
-                    ("head", "(select (?t :out/head* ?v))".to_string()),
-                    ("induce", "(select (?t :out/induce* ?v))".to_string()),
+                    ("rule", "(?t :out/rule* ?v)".to_string()),
+                    ("concept", "(?t :k/v {:g ?g})".to_string()),
+                    ("effect", "(?t :out/effect* ?v)".to_string()),
+                    ("head", "(?t :out/head* ?v)".to_string()),
+                    ("induce", "(?t :out/induce* ?v)".to_string()),
                 ] {
                     let holds = !notebook.submit(&select).await?.0.is_empty();
                     if holds != expected {
@@ -168,7 +171,7 @@ async fn it_elects_among_the_values_of_a_kind_where_a_rule_concludes() -> Result
                     for form in ["rule", "effect", "induce"] {
                         text +=
                             &format!("(concept :out/{form}{at} :the xyz.out/{form}{at} :as any)");
-                        selects.push(format!("(select (?t :out/{form}{at}* ?v))"));
+                        selects.push(format!("(?t :out/{form}{at}* ?v)"));
                     }
                     text += &format!(
                         "(rule (deduce (?t :out/rule{at}* true)) {read})
@@ -181,7 +184,7 @@ async fn it_elects_among_the_values_of_a_kind_where_a_rule_concludes() -> Result
                                    :assert #{{(?t :out/induce{at}* true)}}}})"
                     );
                     selects.push(asking(&read));
-                    selects.push(format!("(select (?t :k/v{at} {{:t ?u}}))"));
+                    selects.push(format!("(?t :k/v{at} {{:t ?u}})"));
                 }
                 let (mut here, mut there) = Notebook::open_two().await?;
                 here.submit(&text).await?;
@@ -290,7 +293,7 @@ async fn it_answers_for_stored_values_as_it_does_where_no_rule_concludes() -> Re
                     for form in ["rule", "unless", "effect"] {
                         text +=
                             &format!("(concept :out/{form}{at} :the xyz.out/{form}{at} :as any)");
-                        selects.push(format!("(select (?t :out/{form}{at}* ?v))"));
+                        selects.push(format!("(?t :out/{form}{at}* ?v)"));
                     }
                     text += &format!(
                         "(rule (deduce (?t :out/rule{at}* true)) {read})
@@ -305,7 +308,7 @@ async fn it_answers_for_stored_values_as_it_does_where_no_rule_concludes() -> Re
                         );
                     }
                     selects.push(asking(read));
-                    selects.push(format!("(select (?t :k/v{at} {{:t ?u}}))"));
+                    selects.push(format!("(?t :k/v{at} {{:t ?u}})"));
                 }
                 let mut notebook = Notebook::open().await?;
                 for line in [
@@ -440,7 +443,7 @@ async fn it_keeps_reads_of_two_types_of_a_cycle_apart() -> Result<()> {
         notebook.submit(write).await?;
         for (select, standing, holds, rows) in &mut kept {
             if let Some(answers) = standing.poll(&notebook.operator).await? {
-                *rows = answers.iter().map(ToString::to_string).collect();
+                *rows = answers.iter().map(row::value).collect();
                 rows.sort();
             }
             let anew = notebook.submit(select).await?.0;

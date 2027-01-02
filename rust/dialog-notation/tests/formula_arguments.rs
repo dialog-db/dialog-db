@@ -189,7 +189,7 @@ async fn it_keeps_which_is_which_of_a_rule_0_5_stored() -> Result<()> {
         today.submit(&concepts).await?;
         today.submit(fact).await?;
         today.submit(&rule(written)).await?;
-        answers.push(today.submitted("(select (?t :n/r ?r))").await?.0);
+        answers.push(today.submitted("(?t :n/r ?r)").await?.0);
 
         let named = |name: &str| json!({ "?": { "name": name } });
         let mut given = serde_json::Map::from_iter([("is".to_string(), named("v"))]);
@@ -208,7 +208,7 @@ async fn it_keeps_which_is_which_of_a_rule_0_5_stored() -> Result<()> {
             }
         });
         let mut earlier = migrated(&concepts, fact, &body).await?;
-        answers.push(earlier.submitted("(select (?t :n/r ?r))").await?.0);
+        answers.push(earlier.submitted("(?t :n/r ?r)").await?.0);
 
         for answer in answers {
             assert_eq!(answer, [format!("(t:1 :n/r {expected})")], "{formula}");
@@ -252,7 +252,7 @@ async fn it_keeps_the_value_and_the_default_of_a_rule_0_5_stored() -> Result<()>
         }
     });
     for mut notebook in [today, migrated(&concepts, facts, &body).await?] {
-        let (rows, _) = notebook.submitted("(select (?t :n/r ?r))").await?;
+        let (rows, _) = notebook.submitted("(?t :n/r ?r)").await?;
         assert_eq!(
             rows.into_iter().collect::<BTreeSet<_>>(),
             BTreeSet::from([
@@ -417,17 +417,15 @@ async fn it_sets_aside_a_stored_rule_with_other_arguments() -> Result<()> {
         notebook.reopen(&[CONCEPTS])?;
 
         notebook.submit("(assert (t:2 :n/a 2))").await?;
-        let (rows, _) = notebook.submitted("(select (?t :n/kept ?r))").await?;
+        let (rows, _) = notebook.submitted("(?t :n/kept ?r)").await?;
         assert_eq!(
             rows.into_iter().collect::<BTreeSet<_>>(),
             BTreeSet::from(["(t:1 :n/kept 2)".into(), "(t:2 :n/kept 3)".into()]),
             "{input}"
         );
-        let (rows, _) = notebook.submitted("(select (?t :n/r ?r))").await?;
+        let (rows, _) = notebook.submitted("(?t :n/r ?r)").await?;
         assert!(rows.is_empty(), "{input}: {rows:?}");
-        let (rows, _) = notebook
-            .submitted("(select (?rule :rule/invalid* ?why))")
-            .await?;
+        let (rows, _) = notebook.submitted("(?rule :rule/invalid* ?why)").await?;
         assert_eq!(rows.len(), 1, "{input}: {rows:?}");
         for part in [of.to_string().as_str(), "`dialog/math-sum` takes [?a ?b]"] {
             assert!(rows[0].contains(part), "{input}: {rows:?}");
@@ -467,7 +465,7 @@ async fn it_refuses_only_the_use_of_a_stored_macro_with_the_names_before() -> Re
     for part in ["`math-difference` takes [?a ?b]", " 1] math-difference"] {
         assert!(why.contains(part), "{why}");
     }
-    let (rows, _) = notebook.submitted("(select (?t :n/a ?a))").await?;
+    let (rows, _) = notebook.submitted("(?t :n/a ?a)").await?;
     assert_eq!(rows, ["(t:1 :n/a 5)"]);
     Ok(())
 }
@@ -488,7 +486,7 @@ async fn it_shows_a_list_of_two_written_values_as_it_was_written() -> Result<()>
         let text = format!("(rule (deduce (?t :n/r ?r)) (?t :n/a (integer ?a)) {written})");
         notebook.submit(&text).await?;
         let of = identity(&text)?;
-        let shown = format!("(select ({of} :syntax ?form))");
+        let shown = format!("({of} :syntax ?form)");
         let (rows, _) = notebook.submitted(&shown).await?;
         let [row] = rows.as_slice() else {
             bail!("{written}: {rows:?}");

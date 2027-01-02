@@ -36,7 +36,7 @@ const DOCUMENT: &str = r#"
     (assert (todo:1 :todo/title "Buy milk"))
     (induce {:when   #{(?t :todo/title ?title) (unless (?t :todo/seen _))}
              :assert #{(?t :todo/seen true)}})
-    (select (?t :todo/seen ?s))
+    (?t :todo/seen ?s)
 "#;
 
 /// A select of a concept joined to a fact, so it is a `Query` with a
@@ -45,12 +45,12 @@ const ASKED: &str = r#"
     (concept :task/title :the xyz.task/title :as text)
     (concept :task/named :the xyz.task/named :as text)
     (rule (deduce (?t :task/named ?title)) (?t :task/title ?title))
-    (select {:t ?t :n ?n} (?t :task/named ?n) (?t :task/title ?n))
+    (query (deduce (my:row :my/row* {:t ?t :n ?n})) (?t :task/named ?n) (?t :task/title ?n))
     (concept :task/row :the xyz.task/row :as {:html any})
     (view/html (?t :task/row ?row)
       (?t :task/title ?title)
       (?row = [:li ?title]))
-    (select (?t :task/row {:html ?row}))
+    (?t :task/row {:html ?row})
 "#;
 
 /// A branch, its session, and `text` checked with nothing refused.

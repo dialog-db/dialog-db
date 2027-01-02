@@ -53,7 +53,7 @@ async fn subjects(definition: &str, select: &str) -> Result<Vec<String>> {
 async fn a_premise_reading_a_bound_field_reads_the_list() -> Result<()> {
     let kept = subjects(
         "",
-        "(select {:p ?p :t ?t} (?p :app/title ?t) (?h = [:h1 ?t]) (?p :app/cached ?h))",
+        "(query (deduce (my:row :my/row* {:p ?p :t ?t})) (?p :app/title ?t) (?h = [:h1 ?t]) (?p :app/cached ?h))",
     )
     .await?;
     assert_eq!(kept, ["app:sec"]);
@@ -63,7 +63,7 @@ async fn a_premise_reading_a_bound_field_reads_the_list() -> Result<()> {
         "(rule (deduce (?p :app/page {:html ?h})) (?p :app/title ?t) (?h = [:h1 ?t]) (?g = ?h) (?p :app/cached ?g))",
         "(view/html (?p :app/page ?h) (?p :app/title ?t) (?h = [:h1 ?t]) (?p :app/cached ?h))",
     ] {
-        let answered = subjects(definition, "(select (?p :app/page ?page))").await?;
+        let answered = subjects(definition, "(?p :app/page ?page)").await?;
         assert_eq!(answered, kept, "{definition}");
     }
     Ok(())
@@ -76,7 +76,7 @@ async fn an_unless_reading_a_bound_field_reads_the_list() -> Result<()> {
     let answered = subjects(
         "(rule (deduce (?p :app/page {:html ?h})) (?p :app/title ?t) (?h = [:h1 ?t])
            (unless (?p :app/cached ?h)))",
-        "(select (?p :app/page ?page))",
+        "(?p :app/page ?page)",
     )
     .await?;
     assert_eq!(answered, ["app:main"]);
@@ -106,7 +106,7 @@ async fn a_list_bound_to_any_field_is_put_in_the_head() -> Result<()> {
     );
     let answered = subjects(
         "(rule (deduce (?p :app/screen {:tui ?h})) (?p :app/title ?t) (?h = [:h1 ?t]) (?p :app/cached ?h))",
-        "(select (?p :app/screen ?screen))",
+        "(?p :app/screen ?screen)",
     )
     .await?;
     assert_eq!(answered, ["app:sec"]);
@@ -118,9 +118,7 @@ async fn a_list_bound_to_any_field_is_put_in_the_head() -> Result<()> {
              (?h = [:h1 ?t]))"
         ))
         .await?;
-    let (rows, _) = notebook
-        .submit("(select (app:main :app/both ?both))")
-        .await?;
+    let (rows, _) = notebook.submit("(app:main :app/both ?both)").await?;
     assert_eq!(
         rows,
         [r#"(app:main :app/both {:html [:h1 "Home"] :more {:x [:h1 "Home"]}})"#]
@@ -263,7 +261,9 @@ fn a_bound_field_tied_to_its_list_through_another_variable_is_refused() -> Resul
 fn a_select_or_deduce_equating_a_list_to_a_variable_it_holds_is_refused() -> Result<()> {
     let binding = "(?h = [1 ?t])";
     let forms: [fn(&str) -> String; 3] = [
-        |premises| format!("(select [?p ?t] (?p :app/title ?t) {premises})"),
+        |premises| {
+            format!("(query (deduce (my:row :my/row* [?p ?t])) (?p :app/title ?t) {premises})")
+        },
         |premises| format!("(rule (deduce (?p :app/cached ?h)) (?p :app/title ?t) {premises})"),
         |premises| {
             format!(
@@ -298,7 +298,7 @@ async fn a_list_written_left_of_an_equality_binds_as_one_written_right() -> Resu
     for head in [
         "(rule (deduce (?p :app/page {:html ?h}))",
         "(view/html (?p :app/page ?h)",
-        "(select {:p ?p :h ?h}",
+        "(query (deduce (my:row :my/row* {:p ?p :h ?h}))",
     ] {
         let document = format!("{head} (?p :app/title ?t) ([:h1 ?t] = ?h) (?h = ?t))");
         let refusals = refusals(&document)?;
@@ -311,10 +311,10 @@ async fn a_list_written_left_of_an_equality_binds_as_one_written_right() -> Resu
     let mut notebook = Notebook::open().await?;
     notebook.submit(PAGES).await?;
     let (left, _) = notebook
-        .submit("(select {:t ?t} (app:sec :app/title ?t) ([:h1 ?t] = ?h) (app:sec :app/cached ?h))")
+        .submit("(query (deduce (my:row :my/row* {:t ?t})) (app:sec :app/title ?t) ([:h1 ?t] = ?h) (app:sec :app/cached ?h))")
         .await?;
     let (right, _) = notebook
-        .submit("(select {:t ?t} (app:sec :app/title ?t) (?h = [:h1 ?t]) (app:sec :app/cached ?h))")
+        .submit("(query (deduce (my:row :my/row* {:t ?t})) (app:sec :app/title ?t) (?h = [:h1 ?t]) (app:sec :app/cached ?h))")
         .await?;
     assert_eq!(left, right);
     assert_eq!(right.len(), 1, "{right:?}");
@@ -332,7 +332,7 @@ fn a_list_holding_itself_through_another_list_is_refused() -> Result<()> {
     for head in [
         "(rule (deduce (?p :app/page {:html ?h}))",
         "(view/html (?p :app/page ?h)",
-        "(select {:p ?p :h ?h}",
+        "(query (deduce (my:row :my/row* {:p ?p :h ?h}))",
     ] {
         let document = format!("{head} (?p :app/title ?t) (?h = [:h1 ?x]) (?x = [:b ?h]))");
         let refusals = refusals(&document)?;
@@ -376,7 +376,7 @@ async fn an_induce_or_effect_equating_a_list_to_what_it_holds_is_refused() -> Re
             ),
             "{document}: {submitted:?}"
         );
-        let (rows, _) = notebook.submit("(select (?p :app/cached ?h))").await?;
+        let (rows, _) = notebook.submit("(?p :app/cached ?h)").await?;
         let mut rows: Vec<&str> = rows.iter().map(String::as_str).collect();
         rows.sort();
         assert_eq!(
@@ -405,7 +405,7 @@ fn a_variable_bound_to_itself_or_to_two_values_is_refused() -> Result<()> {
     for (head, close) in [
         ("(rule (deduce (?p :app/page {:html ?h}))", ")"),
         ("(view/html (?p :app/page ?h)", ")"),
-        ("(select [?p ?h]", ")"),
+        ("(query (deduce (my:row :my/row* [?p ?h]))", ")"),
         ("(rule (deduce (?p :app/cached ?h))", ")"),
         ("(induce {:assert #{(?p :app/cached ?h)} :when #{", "}})"),
         (
@@ -446,7 +446,8 @@ fn a_variable_bound_to_itself_or_to_two_values_is_refused() -> Result<()> {
         "(?h = {:a ?t}) (?h = {:a ?u})",
         "(?h = [:a ?t]) (?g = [:b ?t])",
     ] {
-        let document = format!("(select [?p ?t] (?p :app/title ?t) {premises})");
+        let document =
+            format!("(query (deduce (my:row :my/row* [?p ?t])) (?p :app/title ?t) {premises})");
         let refusals = refusals(&document)?;
         assert!(
             !refusals
@@ -472,7 +473,7 @@ async fn a_read_of_a_concept_is_not_refused_for_what_a_clause_binds() -> Result<
         "(rule (deduce (?p :x/pair* {:a ?a :b ?b})) (?p :app/title ?t) (?a = [:w ?b]) (?b = ?t))";
     let agreeing =
         "(rule (deduce (?p :x/pair* {:a ?a :b ?b})) (?p :app/title ?t) (?a = ?t) (?b = ?t))";
-    let read = "(select (?p :x/pair* {:a ?h :b ?h}))";
+    let read = "(?p :x/pair* {:a ?h :b ?h})";
     let document = format!("{claims}\n{holding}\n{read}");
     let refused = refusals(&document)?;
     assert!(refused.is_empty(), "{document}: {refused:?}");
@@ -494,11 +495,9 @@ async fn a_read_of_a_concept_is_not_refused_for_what_a_clause_binds() -> Result<
             "{definition}: {said:?}"
         );
     }
-    let (rows, _) = notebook.submit("(select (?p :x/seen* ?h))").await?;
+    let (rows, _) = notebook.submit("(?p :x/seen* ?h)").await?;
     assert_eq!(rows.len(), 2, "{rows:?}");
-    let (rows, _) = notebook
-        .submit("(select (?p :app/page {:html ?h}))")
-        .await?;
+    let (rows, _) = notebook.submit("(?p :app/page {:html ?h})").await?;
     assert_eq!(rows.len(), 2, "{rows:?}");
     Ok(())
 }
@@ -511,7 +510,7 @@ async fn a_read_of_a_concept_is_not_refused_for_what_a_clause_binds() -> Result<
 #[dialog_common::test]
 async fn a_read_of_a_concept_is_answered_warm_as_cold() -> Result<()> {
     let claim = "(concept :x/pair :the demo.x/pair :as {:a any :b any})";
-    let read = "(select (?p :x/pair* {:a ?h :b ?h}))";
+    let read = "(?p :x/pair* {:a ?h :b ?h})";
     let mut warm = Notebook::open_with(dialog_html::policies()).await?;
     warm.submit(PAGES).await?;
     warm.submit(claim).await?;
@@ -541,7 +540,9 @@ async fn a_read_of_a_concept_is_answered_warm_as_cold() -> Result<()> {
 #[dialog_common::test]
 async fn lists_differing_only_by_how_a_number_is_written_are_one_value() -> Result<()> {
     let select = |first: &str, second: &str| {
-        format!("(select [?p ?t] (?p :app/title ?t) (?h = {first}) (?h = {second}))")
+        format!(
+            "(query (deduce (my:row :my/row* [?p ?t])) (?p :app/title ?t) (?h = {first}) (?h = {second}))"
+        )
     };
     for (first, second) in [
         ("[:a 1]", "[:a 1.0]"),

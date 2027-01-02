@@ -77,14 +77,14 @@
 
 (concept :layer/below :the app.layer/below :as {:at text :layer entity})
 ; The layer just below another: of the lower ranks, the highest.
-(rule (deduce (?layer :layer/below {:at (max ?at) :layer ?other}))
+(rule (deduce (?layer :layer/below (max {:at ?at :layer ?other} :by ?at)))
   (?layer :layer/rank {:at ?mine})
   (?other :layer/rank {:at ?at})
   (?at < ?mine))
 
 (concept :layer/above :the app.layer/above :as {:at text :layer entity})
 ; The layer just above another: of the higher ranks, the lowest.
-(rule (deduce (?layer :layer/above {:at (min ?at) :layer ?other}))
+(rule (deduce (?layer :layer/above (min {:at ?at :layer ?other} :by ?at)))
   (?layer :layer/rank {:at ?mine})
   (?other :layer/rank {:at ?at})
   (?at > ?mine))
@@ -277,7 +277,7 @@
   (?layer :layer/rank {:at ?rank})
   (cfg:sidebar :todo/item* ?todo :in ?layer))
 (concept :todo/placed :the app.todo/placed :as {:at text :rank text})
-(rule (deduce (?todo :todo/placed {:rank (max ?rank) :at ?at}))
+(rule (deduce (?todo :todo/placed (max {:rank ?rank :at ?at} :by ?rank)))
   (?layer :layer/visibility {:visible true})
   (?layer :layer/rank {:at ?rank})
   (?todo :todo/position ?at :in ?layer))
@@ -314,7 +314,7 @@
 (concept :todo/previous :the app.todo/previous :as {:at text :item entity})
 ; The todo just above another in the list: of the lesser positions, the
 ; greatest.
-(rule (deduce (?todo :todo/previous {:at (max ?at) :item ?other}))
+(rule (deduce (?todo :todo/previous (max {:at ?at :item ?other} :by ?at)))
   (?todo :todo/listed _)
   (?todo :todo/placed {:at ?mine})
   (?other :todo/listed _)
@@ -375,12 +375,12 @@
 ; Per field, the value of the highest-ranked shown layer that has one,
 ; with the layer it came from. Title and completion are elected apart,
 ; so a title from one layer can sit beside a completion from another.
-(rule (deduce (?todo :todo/visible-title {:rank (max ?rank) :layer ?layer :title ?title}))
+(rule (deduce (?todo :todo/visible-title (max {:rank ?rank :layer ?layer :title ?title} :by ?rank)))
   (?layer :layer/visibility {:visible true})
   (?layer :layer/rank {:at ?rank})
   (?todo :todo/title ?title :in ?layer))
 (concept :todo/completed :the app.todo/completed :as {:done boolean :layer entity :rank text})
-(rule (deduce (?todo :todo/completed {:rank (max ?rank) :layer ?layer :done ?done}))
+(rule (deduce (?todo :todo/completed (max {:rank ?rank :layer ?layer :done ?done} :by ?rank)))
   (?layer :layer/visibility {:visible true})
   (?layer :layer/rank {:at ?rank})
   (?todo :todo/done ?done :in ?layer))
@@ -496,4 +496,4 @@
              [:header [:h1 "Layered todos"]]
              [:main ?list ?sidebar]]))
 
-(select (?page :todo/page {:html ?html}))
+(?page :todo/page {:html ?html})

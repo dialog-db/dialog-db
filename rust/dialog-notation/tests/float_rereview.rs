@@ -67,13 +67,13 @@ async fn it_answers_unequal_of_a_float_read_as_not_equal() -> Result<()> {
     ] {
         let (rows, _) = notebook
             .submit(&format!(
-                "(select [?p ?v] (?p :dst/f2 ?v) (?v = {literal}))"
+                "(query (deduce (my:row :my/row* [?p ?v])) (?p :dst/f2 ?v) (?v = {literal}))"
             ))
             .await?;
         assert_eq!(subjects(&rows), equal, "(?v = {literal})");
         let (rows, _) = notebook
             .submit(&format!(
-                "(select [?p ?v] (?p :dst/f2 ?v) (unless (?v = {literal})))"
+                "(query (deduce (my:row :my/row* [?p ?v])) (?p :dst/f2 ?v) (unless (?v = {literal})))"
             ))
             .await?;
         assert_eq!(subjects(&rows), unequal, "(unless (?v = {literal}))");
@@ -95,15 +95,17 @@ async fn it_compares_a_float_read_under_unless_with_the_nearest_float() -> Resul
     ])
     .await?;
     let (rows, _) = notebook
-        .submit("(select [?p ?v] (?p :dst/f2 ?v) (?v = 9007199254740993))")
+        .submit(
+            "(query (deduce (my:row :my/row* [?p ?v])) (?p :dst/f2 ?v) (?v = 9007199254740993))",
+        )
         .await?;
     assert_eq!(subjects(&rows), ["x:1"]);
     let mut wrong = Vec::new();
     for read in [
-        "(select [?p ?v] (?p :dst/f2 ?v) (unless (?v = 9007199254740993)))",
-        "(select [?p ?v] (?p :dst/f2 ?v) (unless (?v <= 9007199254740993)))",
-        "(select (?p :dst/n ?v))",
-        "(select (?p :app/page ?v))",
+        "(query (deduce (my:row :my/row* [?p ?v])) (?p :dst/f2 ?v) (unless (?v = 9007199254740993)))",
+        "(query (deduce (my:row :my/row* [?p ?v])) (?p :dst/f2 ?v) (unless (?v <= 9007199254740993)))",
+        "(?p :dst/n ?v)",
+        "(?p :app/page ?v)",
     ] {
         let (rows, _) = notebook.submit(read).await?;
         if subjects(&rows) != ["x:2"] {
@@ -147,12 +149,12 @@ async fn it_keeps_a_number_reaching_a_float_field_through_a_variable_as_its_near
         ),
     ] {
         let mut notebook = notebook(&[rule, "(assert (x:1 :app/title \"a\"))"]).await?;
-        let (rows, _) = notebook.submit("(select (?p :dst/f2 ?v))").await?;
+        let (rows, _) = notebook.submit("(?p :dst/f2 ?v)").await?;
         assert!(
             matches!(rows.as_slice(), [row] if row.ends_with(kept)),
             "{rule}: {rows:?}"
         );
-        let read = format!("(select (?p :dst/f2 {literal}))");
+        let read = format!("(?p :dst/f2 {literal})");
         let (rows, _) = notebook.submit(&read).await?;
         assert!(
             rows.len() == found && rows.iter().all(|row| row.ends_with(kept)),
@@ -204,27 +206,33 @@ async fn it_reads_a_peers_float_under_a_float_claim_one_way() -> Result<()> {
         dialog_query::Value::Float(0.1),
     )
     .await?;
-    let (rows, _) = notebook.submit("(select (?p :app/title ?t))").await?;
+    let (rows, _) = notebook.submit("(?p :app/title ?t)").await?;
     assert_eq!(subjects(&rows), ["x:1", "x:2", "x:3"], "unrelated reads");
-    let (rows, _) = notebook.submit("(select (?p :dst/f2 ?v))").await?;
+    let (rows, _) = notebook.submit("(?p :dst/f2 ?v)").await?;
     assert_eq!(rows, ["(x:1 :dst/f2 0.1)", "(x:3 :dst/f2 0.5)"]);
     let mut wrong = Vec::new();
     for (read, answer) in [
-        ("(select (?p :dst/f2 0.1))", vec!["x:1"]),
-        ("(select [?p ?v] (?p :dst/f2 ?v) (?v = 0.1))", vec!["x:1"]),
-        ("(select [?p ?v] (?p :dst/f2 ?v) (?v <= 0.1))", vec!["x:1"]),
+        ("(?p :dst/f2 0.1)", vec!["x:1"]),
         (
-            "(select [?p ?v] (?p :dst/f2 ?v) (?v >= 0.1))",
+            "(query (deduce (my:row :my/row* [?p ?v])) (?p :dst/f2 ?v) (?v = 0.1))",
+            vec!["x:1"],
+        ),
+        (
+            "(query (deduce (my:row :my/row* [?p ?v])) (?p :dst/f2 ?v) (?v <= 0.1))",
+            vec!["x:1"],
+        ),
+        (
+            "(query (deduce (my:row :my/row* [?p ?v])) (?p :dst/f2 ?v) (?v >= 0.1))",
             vec!["x:1", "x:3"],
         ),
         (
-            "(select [?p ?v] (?p :dst/f2 ?v) (unless (?v = 0.1)))",
+            "(query (deduce (my:row :my/row* [?p ?v])) (?p :dst/f2 ?v) (unless (?v = 0.1)))",
             vec!["x:3"],
         ),
-        ("(select (?p :hit/a ?n))", vec!["x:1"]),
-        ("(select (?p :hit/b ?n))", vec!["x:1"]),
+        ("(?p :hit/a ?n)", vec!["x:1"]),
+        ("(?p :hit/b ?n)", vec!["x:1"]),
         (
-            "(select [?p ?t] (?p :app/title ?t) (unless (?p :dst/f2 0.1)))",
+            "(query (deduce (my:row :my/row* [?p ?t])) (?p :app/title ?t) (unless (?p :dst/f2 0.1)))",
             vec!["x:2", "x:3"],
         ),
     ] {

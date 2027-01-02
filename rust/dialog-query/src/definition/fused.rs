@@ -21,8 +21,9 @@ use crate::corpus::{Type as ValueType, Value};
 /// The rule folding a relation, as what is gathered of one entity.
 struct Folded<'a> {
     when: &'a [Member],
-    /// The variable of the entity it concludes the fold of.
-    of: &'a str,
+    /// The entity it concludes the fold of: a variable, or the one entity that
+    /// a fold of all there are is said of.
+    of: &'a Term,
     is: &'a Term,
     /// What one is taken by, where not by itself.
     by: Option<&'a Term>,
@@ -36,7 +37,7 @@ impl<'a> Folded<'a> {
         };
         let [
             Write {
-                of: Term::Variable { name, .. },
+                of: of @ (Term::Variable { .. } | Term::Constant(_)),
                 is: Written::Fold(fold),
                 ..
             },
@@ -49,18 +50,18 @@ impl<'a> Folded<'a> {
             Fold::Distinct(is) => (is, None, Collection::Distinct),
             Fold::Pick {
                 greatest,
-                of,
+                of: is,
                 by,
                 fits,
-            } if fits.iter().all(|fits| typed(when, of, fits)) => match greatest {
-                true => (of, by.as_ref(), Collection::Max),
-                false => (of, by.as_ref(), Collection::Min),
+            } if fits.iter().all(|fits| typed(when, is, fits)) => match greatest {
+                true => (is, by.as_ref(), Collection::Max),
+                false => (is, by.as_ref(), Collection::Min),
             },
             _ => return None,
         };
         Some(Folded {
             when,
-            of: name,
+            of,
             is,
             by,
             into,
@@ -75,7 +76,7 @@ impl<'a> Folded<'a> {
             let Term::Variable { name, kind } = term else {
                 return;
             };
-            if name == self.of {
+            if matches!(self.of, Term::Variable { name: one, .. } if name == one) {
                 let kind = kind.take();
                 *term = of.clone();
                 if let Term::Variable { kind: said, .. } = term {
@@ -179,7 +180,12 @@ fn gather(
     while at < when.len() {
         let Some((folded, fact)) = (match &when[at] {
             Member::Holds(Premise::Fact(fact)) => match &fact.the {
-                The::Relation(the) => folds.get(the).map(|folded| (folded, fact.clone())),
+                The::Relation(the) => (folds.get(the))
+                    // One of all there are is read of the one entity it is said of.
+                    .filter(|folded| {
+                        matches!(folded.of, Term::Variable { .. }) || *folded.of == fact.of
+                    })
+                    .map(|folded| (folded, fact.clone())),
                 The::Entry { .. } => None,
             },
             _ => None,

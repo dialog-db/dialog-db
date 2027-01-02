@@ -68,11 +68,7 @@ async fn answers(notebook: &mut Notebook, select: &str) -> Result<Vec<String>> {
 async fn a_rule_reads_every_entry_another_rule_concludes() -> Result<()> {
     let mut notebook = listed().await?;
     assert_eq!(
-        answers(
-            &mut notebook,
-            "(select (?l :list/keyed* {:key ?k :member ?r}))"
-        )
-        .await?,
+        answers(&mut notebook, "(?l :list/keyed* {:key ?k :member ?r})").await?,
         [
             r#"(list:todos :list/keyed* {:key "a" :member todo:a})"#,
             r#"(list:todos :list/keyed* {:key "b" :member todo:b})"#,
@@ -80,7 +76,7 @@ async fn a_rule_reads_every_entry_another_rule_concludes() -> Result<()> {
         ]
     );
     assert_eq!(
-        answers(&mut notebook, "(select (?r :todo/listed* ?k))").await?,
+        answers(&mut notebook, "(?r :todo/listed* ?k)").await?,
         [
             r#"(todo:a :todo/listed* "a")"#,
             r#"(todo:b :todo/listed* "b")"#,
@@ -96,7 +92,7 @@ async fn a_rule_reads_every_entry_another_rule_concludes() -> Result<()> {
 async fn a_rule_reads_the_entry_another_rule_concludes_at_a_key() -> Result<()> {
     let mut notebook = listed().await?;
     assert_eq!(
-        answers(&mut notebook, "(select (?l :list/second* {:member ?r}))").await?,
+        answers(&mut notebook, "(?l :list/second* {:member ?r})").await?,
         [r#"(list:todos :list/second* {:member todo:b})"#]
     );
     Ok(())
@@ -108,7 +104,7 @@ async fn a_rule_reads_the_entry_another_rule_concludes_at_a_key() -> Result<()> 
 async fn a_rule_reads_a_range_of_the_keys_another_rule_concludes() -> Result<()> {
     let mut notebook = listed().await?;
     assert_eq!(
-        answers(&mut notebook, "(select (?l :list/span* {:key ?k}))").await?,
+        answers(&mut notebook, "(?l :list/span* {:key ?k})").await?,
         [
             r#"(list:todos :list/span* {:key "a"})"#,
             r#"(list:todos :list/span* {:key "b"})"#,
@@ -137,11 +133,7 @@ async fn a_rule_reads_an_unstarred_entry_another_rule_concludes() -> Result<()> 
         .await?;
     anyhow::ensure!(diagnostics.is_empty(), "{diagnostics:?}");
     assert_eq!(
-        answers(
-            &mut notebook,
-            "(select (?l :list/led* {:key ?k :member ?r}))"
-        )
-        .await?,
+        answers(&mut notebook, "(?l :list/led* {:key ?k :member ?r})").await?,
         [
             r#"(list:todos :list/led* {:key "a" :member todo:a})"#,
             r#"(list:todos :list/led* {:key "b" :member todo:b})"#,
@@ -172,7 +164,7 @@ async fn a_recursion_through_a_keyed_read_reaches_its_fixpoint() -> Result<()> {
     assert_eq!(
         answers(
             &mut notebook,
-            "(select (list:last :list/keyed* {:key ?k :member ?r}))"
+            "(list:last :list/keyed* {:key ?k :member ?r})"
         )
         .await?,
         [
@@ -204,7 +196,7 @@ async fn a_recursion_through_a_read_at_a_key_reaches_its_fixpoint() -> Result<()
     assert_eq!(
         answers(
             &mut notebook,
-            "(select (list:last :list/keyed* {:key ?k :member ?r}))"
+            "(list:last :list/keyed* {:key ?k :member ?r})"
         )
         .await?,
         [r#"(list:last :list/keyed* {:key "b" :member todo:b})"#]
@@ -230,7 +222,7 @@ async fn a_view_of_a_keyed_read_keeps_the_entries_a_rule_concludes() -> Result<(
         )
         .await?;
     anyhow::ensure!(diagnostics.is_empty(), "{diagnostics:?}");
-    const SHOWN: &str = "(select (list:todos :list/shown {:html ?p}))";
+    const SHOWN: &str = "(list:todos :list/shown {:html ?p})";
     let mut page = notebook.page(SHOWN, StringHost::default()).await?;
     notebook.frame(&mut page).await?;
     assert_eq!(page.html.host().html(), "<ol><li>a</li><li>b</li></ol>");
@@ -272,7 +264,7 @@ async fn rule_deriving(notebook: &mut Notebook, on: &str) -> Result<String> {
         notebook,
         &format!(
             "(concept :rule/derives :the dialog.rule/derives :as entity)
-             (select (?r :rule/derives {on}))"
+             (?r :rule/derives {on})"
         ),
     )
     .await?;
@@ -309,7 +301,7 @@ async fn a_view_of_a_keyed_read_follows_the_concluding_rule_coming_and_going() -
         )
         .await?;
     anyhow::ensure!(diagnostics.is_empty(), "{diagnostics:?}");
-    const SHOWN: &str = "(select (list:todos :list/shown {:html ?p}))";
+    const SHOWN: &str = "(list:todos :list/shown {:html ?p})";
     let mut page = notebook.page(SHOWN, StringHost::default()).await?;
     notebook.frame(&mut page).await?;
     assert_eq!(page.html.host().html(), "<ol><li>a</li></ol>");
@@ -364,12 +356,8 @@ async fn a_written_and_a_concluded_entry_at_one_unstarred_key_elect_one() -> Res
         )
         .await?;
     anyhow::ensure!(diagnostics.is_empty(), "{diagnostics:?}");
-    let selected = answers(&mut notebook, "(select (list:todos :list/lead {\"b\" ?r}))").await?;
-    let concept = answers(
-        &mut notebook,
-        "(select (?l :list/led* {:key ?k :member ?r}))",
-    )
-    .await?;
+    let selected = answers(&mut notebook, "(list:todos :list/lead {\"b\" ?r})").await?;
+    let concept = answers(&mut notebook, "(?l :list/led* {:key ?k :member ?r})").await?;
     assert_eq!(selected.len(), 1, "one entry at the key: {selected:?}");
     assert_eq!(concept.len(), 1, "one entry at the key: {concept:?}");
     let member = |row: &str| {
@@ -424,12 +412,8 @@ async fn a_rule_reads_concluded_entries_at_odd_keys_as_a_select_does() -> Result
         members.sort();
         members
     };
-    let selected = answers(&mut notebook, "(select (?l :list/item* {?k ?r}))").await?;
-    let concept = answers(
-        &mut notebook,
-        "(select (?l :list/keyed* {:key ?k :member ?r}))",
-    )
-    .await?;
+    let selected = answers(&mut notebook, "(?l :list/item* {?k ?r})").await?;
+    let concept = answers(&mut notebook, "(?l :list/keyed* {:key ?k :member ?r})").await?;
     for member in ["todo:p", "todo:u"] {
         assert!(
             members(&concept).contains(&member.to_string()),
@@ -466,12 +450,8 @@ async fn a_rule_reads_the_members_another_rule_places_in_a_positional_collection
         )
         .await?;
     anyhow::ensure!(diagnostics.is_empty(), "{diagnostics:?}");
-    let selected = answers(&mut notebook, "(select (?l :list/item* {?at ?r}))").await?;
-    let concept = answers(
-        &mut notebook,
-        "(select (?l :list/placed* {:at ?at :member ?r}))",
-    )
-    .await?;
+    let selected = answers(&mut notebook, "(?l :list/item* {?at ?r})").await?;
+    let concept = answers(&mut notebook, "(?l :list/placed* {:at ?at :member ?r})").await?;
     assert_eq!(selected.len(), 2, "both members are placed: {selected:?}");
     assert_eq!(concept.len(), 2, "the concept reads both: {concept:?}");
     let placed = |rows: &[String]| {

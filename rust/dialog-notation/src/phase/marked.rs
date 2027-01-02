@@ -22,8 +22,8 @@ use crate::syntax::Syntax;
 use crate::written::{Path, Segment};
 
 /// The words whose parts are facts, or forms that hold some.
-const HOLDS_FACTS: [&str; 8] = [
-    "rule", "deduce", "deduce*", "induce", "assert", "retract", "select", "unless",
+const HOLDS_FACTS: [&str; 9] = [
+    "rule", "query", "deduce", "deduce*", "induce", "assert", "retract", "select", "unless",
 ];
 
 /// The refusal of each constant that `form`, one of a text, marks as one that

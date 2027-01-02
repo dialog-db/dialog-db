@@ -68,11 +68,11 @@ macro_rules! answers_alike {
         for (index, (premise, expected)) in PREMISES.into_iter().enumerate() {
             let mut notebook = $notebook;
             notebook.submit(SETUP).await?;
-            let select = format!("(select [?e ?a] (?e :c/v ?a) {premise})");
+            let select = format!("(query (deduce (my:row :my/row* [?e ?a])) (?e :c/v ?a) {premise})");
             let asked = notebook.submit(&select).await.map(|found| of(found.0));
             let rule = format!("(rule (deduce (?e :o/r* {index})) (?e :c/v ?a) {premise})");
             let ruled = match notebook.submit(&rule).await {
-                Ok(_) => notebook.submit("(select (?e :o/r* _))").await,
+                Ok(_) => notebook.submit("(?e :o/r* _)").await,
                 Err(error) => Err(error),
             };
             let ruled = ruled.map(|found| of(found.0));

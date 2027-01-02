@@ -354,15 +354,28 @@ async fn cold(site: &Site, ahead: bool, asked: &str, rows: usize) -> Result<Cost
 #[tokio::test(start_paused = true)]
 async fn it_joins_a_derived_relation_in_few_trips() -> Result<()> {
     let _alone = simulation::counting().await;
-    let range = format!("(select [?x ?k] (?x :c/k ?k) (?k < {BELOW}) (?x % ?a))");
+    let range =
+        format!("(query (deduce (my:row :my/row* [?x ?k])) (?x :c/k ?k) (?k < {BELOW}) (?x % ?a))");
     let mut dearer = Vec::new();
     for layers in [1, 3] {
         let site = site(layers).await?;
         for (asked, rows, limits) in [
             (range.as_str(), BELOW, [5, 4]),
-            ("(select [?x ?y] (?x :c/far ?y) (?y % ?a))", SIZE, [6, 5]),
-            ("(select [?x ?b] (?x :c/b* ?b) (?x % ?a))", SIZE, [4, 4]),
-            ("(select [?x ?b] (?x :m/b* ?b) (?x % ?a))", SIZE, [4, 4]),
+            (
+                "(query (deduce (my:row :my/row* [?x ?y])) (?x :c/far ?y) (?y % ?a))",
+                SIZE,
+                [6, 5],
+            ),
+            (
+                "(query (deduce (my:row :my/row* [?x ?b])) (?x :c/b* ?b) (?x % ?a))",
+                SIZE,
+                [4, 4],
+            ),
+            (
+                "(query (deduce (my:row :my/row* [?x ?b])) (?x :m/b* ?b) (?x % ?a))",
+                SIZE,
+                [4, 4],
+            ),
         ] {
             for (ahead, limit) in [false, true].into_iter().zip(limits) {
                 let derived = cold(&site, ahead, &asked.replace('%', ":m/a*"), rows).await?;
@@ -425,12 +438,12 @@ async fn it_joins_a_read_of_one_layer_in_no_more_trips() -> Result<()> {
     let mut dearer = Vec::new();
     for (asked, rows, limits) in [
         (
-            "(select [?x ?w] (?x :c/a* ?w) (?x :m/far ?y) (?y :c/a* ?a :in memory:layer-1))",
+            "(query (deduce (my:row :my/row* [?x ?w])) (?x :c/a* ?w) (?x :m/far ?y) (?y :c/a* ?a :in memory:layer-1))",
             SIZE,
             [9, 7],
         ),
         (
-            "(select [?y ?a] (?y :m/a* ?a :in memory:) (?x :c/far ?y) (?x :c/t ?t))",
+            "(query (deduce (my:row :my/row* [?y ?a])) (?y :m/a* ?a :in memory:) (?x :c/far ?y) (?x :c/t ?t))",
             SIZE,
             [7, 8],
         ),
@@ -459,14 +472,14 @@ async fn it_reads_a_list_of_a_derived_field_in_few_trips() -> Result<()> {
         let site = list(messages).await?;
         for ((asked, rows), limits) in [
             (
-                "(select [?m ?p] (?m :l/answers ?p) (?p :d/mood ?x))",
+                "(query (deduce (my:row :my/row* [?m ?p])) (?m :l/answers ?p) (?p :d/mood ?x))",
                 messages,
             ),
             (
-                "(select [?p ?any] (?p :page/mood ?any) (?m :l/answers ?p))",
+                "(query (deduce (my:row :my/row* [?p ?any])) (?p :page/mood ?any) (?m :l/answers ?p))",
                 0,
             ),
-            ("(select [?m ?p] (?m :l/answers ?p) (?p :page/mood ?x))", 0),
+            ("(query (deduce (my:row :my/row* [?m ?p])) (?m :l/answers ?p) (?p :page/mood ?x))", 0),
         ]
         .into_iter()
         .zip(limits)
@@ -535,49 +548,49 @@ async fn it_ranks_a_choice_in_as_many_trips_as_any_entity() -> Result<()> {
     let mut dearer = Vec::new();
     for (ranked, plain) in [
         (
-            "(select [?x ?n] (?x :s/state ?s) (?x :s/title ?n) (?s > :doing))".to_string(),
-            "(select [?x ?n] (?x :s/word ?s) (?x :s/title ?n) (?s > :doing))".to_string(),
+            "(query (deduce (my:row :my/row* [?x ?n])) (?x :s/state ?s) (?x :s/title ?n) (?s > :doing))".to_string(),
+            "(query (deduce (my:row :my/row* [?x ?n])) (?x :s/word ?s) (?x :s/title ?n) (?s > :doing))".to_string(),
         ),
         (
-            format!("(select [?x ?s] (?x :s/team {team}) (?x :s/state ?s) (?s >= :done))"),
-            format!("(select [?x ?s] (?x :s/team {team}) (?x :s/word ?s) (?s >= :done))"),
+            format!("(query (deduce (my:row :my/row* [?x ?s])) (?x :s/team {team}) (?x :s/state ?s) (?s >= :done))"),
+            format!("(query (deduce (my:row :my/row* [?x ?s])) (?x :s/team {team}) (?x :s/word ?s) (?s >= :done))"),
         ),
         (
-            "(select [?x ?n] (?x :s/state ?s) (?x :s/title ?n) (unless (?s > :doing)))".to_string(),
-            "(select [?x ?n] (?x :s/word ?s) (?x :s/title ?n) (unless (?s > :doing)))".to_string(),
+            "(query (deduce (my:row :my/row* [?x ?n])) (?x :s/state ?s) (?x :s/title ?n) (unless (?s > :doing)))".to_string(),
+            "(query (deduce (my:row :my/row* [?x ?n])) (?x :s/word ?s) (?x :s/title ?n) (unless (?s > :doing)))".to_string(),
         ),
         (
-            "(select [?x] (?x :s/state ?s) (?x :s/goal ?g) (?s < ?g))".to_string(),
-            "(select [?x] (?x :s/word ?s) (?x :s/aim ?g) (?s < ?g))".to_string(),
+            "(query (deduce (my:row :my/row* [?x])) (?x :s/state ?s) (?x :s/goal ?g) (?s < ?g))".to_string(),
+            "(query (deduce (my:row :my/row* [?x])) (?x :s/word ?s) (?x :s/aim ?g) (?s < ?g))".to_string(),
         ),
         (
-            format!("(select [?x] (?x :s/team {team}) (?x :s/state ?s) (?x :s/goal ?g) (?s < ?g))"),
-            format!("(select [?x] (?x :s/team {team}) (?x :s/word ?s) (?x :s/aim ?g) (?s < ?g))"),
+            format!("(query (deduce (my:row :my/row* [?x])) (?x :s/team {team}) (?x :s/state ?s) (?x :s/goal ?g) (?s < ?g))"),
+            format!("(query (deduce (my:row :my/row* [?x])) (?x :s/team {team}) (?x :s/word ?s) (?x :s/aim ?g) (?s < ?g))"),
         ),
         (
-            format!("(select [?x] ({team} :s/goal ?g) (?x :s/state ?s) (?s < ?g))"),
-            format!("(select [?x] ({team} :s/aim ?g) (?x :s/word ?s) (?s < ?g))"),
+            format!("(query (deduce (my:row :my/row* [?x])) ({team} :s/goal ?g) (?x :s/state ?s) (?s < ?g))"),
+            format!("(query (deduce (my:row :my/row* [?x])) ({team} :s/aim ?g) (?x :s/word ?s) (?s < ?g))"),
         ),
         // A table asked for one of its rows says which facts are asked for.
         (
             format!(
-                "(select [?x ?n] ({PLACES} collection-member [2 ?s]) (?x :s/state ?s) (?x :s/title ?n))"
+                "(query (deduce (my:row :my/row* [?x ?n])) ({PLACES} collection-member [2 ?s]) (?x :s/state ?s) (?x :s/title ?n))"
             ),
-            "(select [?x ?n] (?x :s/word ?s) (?x :s/title ?n) (?s > :doing))".to_string(),
+            "(query (deduce (my:row :my/row* [?x ?n])) (?x :s/word ?s) (?x :s/title ?n) (?s > :doing))".to_string(),
         ),
         (
             format!(
-                "(select [?x ?n] ({PLACES} collection-member [?r ?s]) (?r = 2) (?x :s/state ?s) (?x :s/title ?n))"
+                "(query (deduce (my:row :my/row* [?x ?n])) ({PLACES} collection-member [?r ?s]) (?r = 2) (?x :s/state ?s) (?x :s/title ?n))"
             ),
-            "(select [?x ?n] (?x :s/word ?s) (?x :s/title ?n) (?s > :doing))".to_string(),
+            "(query (deduce (my:row :my/row* [?x ?n])) (?x :s/word ?s) (?x :s/title ?n) (?s > :doing))".to_string(),
         ),
         (
-            "(select [... (list ?n :by ?s)] (?x :s/state ?s) (?x :s/title ?n))".to_string(),
-            "(select [... (list ?s :by ?n)] (?x :s/state ?s) (?x :s/title ?n))".to_string(),
+            "(query (deduce (my:row :my/row* [... (list ?n :by ?s)])) (?x :s/state ?s) (?x :s/title ?n))".to_string(),
+            "(query (deduce (my:row :my/row* [... (list ?s :by ?n)])) (?x :s/state ?s) (?x :s/title ?n))".to_string(),
         ),
         (
-            "(select {:m (max ?s)} (?x :s/state ?s))".to_string(),
-            "(select {:m (distinct ?s)} (?x :s/state ?s))".to_string(),
+            "(query (deduce (my:row :my/row* {:m (max ?s)})) (?x :s/state ?s))".to_string(),
+            "(query (deduce (my:row :my/row* {:m (distinct ?s)})) (?x :s/state ?s))".to_string(),
         ),
     ] {
         for ahead in [false, true] {
@@ -595,7 +608,7 @@ async fn it_ranks_a_choice_in_as_many_trips_as_any_entity() -> Result<()> {
             let mut least = [u64::MAX; 2];
             for n in 0..3 {
                 for (least, name) in least.iter_mut().zip(["most", "last"]) {
-                    let asked = format!("(select ({subject} :g/{name}-{n} ?s))");
+                    let asked = format!("({subject} :g/{name}-{n} ?s)");
                     let (_, cost) = Replica::of(&site, ahead).await?.read(&asked).await?;
                     *least = cost.trips.min(*least);
                 }

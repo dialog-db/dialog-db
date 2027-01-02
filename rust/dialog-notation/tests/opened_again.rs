@@ -6,6 +6,9 @@
 //! What two devices wrote, neither knowing the other, is written by two
 //! authors who each check against a branch of their own ([`Space::apart`]).
 
+#[path = "support/row.rs"]
+mod row;
+
 use anyhow::{Result, anyhow, bail};
 use dialog_corpus::Entity;
 use dialog_html::{HtmlMount, StringHost};
@@ -63,7 +66,7 @@ impl<E: Writer> Space<'_, E> {
         let mut rows = Vec::new();
         for form in applied.answers.forms {
             let answered = form.answered.map_err(|error| anyhow!("{error}"))?;
-            rows.extend(answered.iter().map(ToString::to_string));
+            rows.extend(answered.iter().map(row::value));
         }
         rows.sort();
         Ok(rows)
@@ -87,7 +90,7 @@ impl<E: Writer> Space<'_, E> {
 
     /// The page of `:task/page`, as an app that has just started draws it.
     async fn page(&self) -> Result<String> {
-        let read = "(select (_ :task/page {:html ?page}))";
+        let read = "(_ :task/page {:html ?page})";
         let checked = taken(self.check(read).await?)?;
         let subscription = checked.steps().iter().find_map(|step| match step {
             Step::Subscribed(subscription) => Some(&**subscription),
@@ -203,14 +206,14 @@ async fn knows_what_it_holds<E: Writer>(space: Space<'_, E>) -> Result<()> {
     let shown = "(rule (deduce (?t :task/shown ?n)) (?t :task/title ?n))";
     space.submit(shown).await?;
     assert_eq!(
-        space.submit("(select (?t :task/shown ?n))").await?,
+        space.submit("(?t :task/shown ?n)").await?,
         [r#"(task:1 :task/shown "milk")"#]
     );
     let again = "(rule (deduce (?item :task/title ?words)) (?item :task/name ?words))";
     assert_eq!(space.rules(again).await?, space.rules(TITLE).await?);
     space.submit(again).await?;
     assert_eq!(
-        space.submit("(select (?t :task/title ?n))").await?,
+        space.submit("(?t :task/title ?n)").await?,
         [r#"(task:1 :task/title "milk")"#]
     );
     Ok(())
@@ -223,7 +226,7 @@ async fn knows_what_it_holds<E: Writer>(space: Space<'_, E>) -> Result<()> {
 async fn takes_back_every_fact_of_a_rule<E: Writer + Pulls>(space: Space<'_, E>) -> Result<()> {
     const TEXT: &str = "; what is counted
         (rule (deduce (?t :task/small* ?n)) (deduce (?t :task/count* ?n)) (?t :task/any* ?n))";
-    let read = "(select (?t :task/small* ?n)) (select (?t :task/count* ?n))";
+    let read = "(?t :task/small* ?n) (?t :task/count* ?n)";
     let rows = ["(task:2 :task/count* 4)", "(task:2 :task/small* 4)"];
     let elsewhere = Space {
         branch: space.elsewhere,
@@ -290,7 +293,7 @@ async fn draws_a_view_as_changed<E: Writer>(space: Space<'_, E>) -> Result<()> {
     space.submit(FACTS).await?;
     let as_list = "(view/html (?t :task/page [:li ?n]) (?t :task/name ?n))";
     let as_text = "(view/html (?t :task/page [:p ?n]) (?t :task/name ?n))";
-    let read = "(select (?t :task/page ?page))";
+    let read = "(?t :task/page ?page)";
     let newer = space.rules(as_text).await?;
     let [newer] = &newer[..] else {
         bail!("one rule: {newer:?}");
@@ -371,14 +374,14 @@ async fn holds_two_claims_of_a_name<E: Writer>(space: Space<'_, E>) -> Result<()
     space.submit(&fact).await?;
     assert_eq!(
         space
-            .submit("(select (?t :task/title ?n)) (select (?t :task/shown ?n))")
+            .submit("(?t :task/title ?n) (?t :task/shown ?n)")
             .await?,
         [
             r#"(task:1 :task/title "mine")"#,
             r#"(task:2 :task/shown "theirs")"#
         ]
     );
-    let refused = space.refused("(select (?t :task/both ?n))").await?;
+    let refused = space.refused("(?t :task/both ?n)").await?;
     let [Error::Contested(..)] = &refused[..] else {
         bail!("{refused:?}");
     };
@@ -387,7 +390,7 @@ async fn holds_two_claims_of_a_name<E: Writer>(space: Space<'_, E>) -> Result<()
         said.contains("app.first/both") && said.contains("app.second/both"),
         "{said}"
     );
-    let own = format!("{second} (select (?t :task/both ?n))");
+    let own = format!("{second} (?t :task/both ?n)");
     assert_eq!(
         space.submit(&own).await?,
         [r#"(task:2 :task/both "theirs")"#]
@@ -404,7 +407,7 @@ async fn answers_whatever_a_peer_claims<E: Writer>(space: Space<'_, E>) -> Resul
     let shown = "(rule (deduce (?t :task/shown ?n)) (?t :task/title ?n) (?t :task/note _))";
     space.submit(shown).await?;
     space.submit(FACTS).await?;
-    let read = "(select (:memory claim-one {:the :app.task/shown :of ?t :is ?n}))";
+    let read = "(:memory claim-one {:the :app.task/shown :of ?t :is ?n})";
     let before = space.submit(read).await?;
     assert_eq!(before.len(), 1, "{before:?}");
     let mut crosswise = String::from(
@@ -427,7 +430,7 @@ async fn keeps_what_a_word_made<E: Writer>(space: Space<'_, E>) -> Result<()> {
     let made = space.rules(USED).await?;
     space.submit(USED).await?;
     space.submit(FACTS).await?;
-    let read = "(select (?t :task/title ?n))";
+    let read = "(?t :task/title ?n)";
     let answer = [r#"(task:1 :task/title "milk")"#];
     assert_eq!(space.submit(read).await?, answer);
 
@@ -457,7 +460,7 @@ async fn keeps_what_a_lost_word_made<E: Writer>(space: Space<'_, E>) -> Result<(
     let word = space.rules(SAME).await?;
     space.submit(&format!("(uninstall {})", word[0])).await?;
     assert_eq!(
-        space.submit("(select (?t :task/title ?n))").await?,
+        space.submit("(?t :task/title ?n)").await?,
         [r#"(task:1 :task/title "milk")"#]
     );
     let refused = space.refused(USED).await?;
@@ -476,7 +479,7 @@ async fn forgets_an_uninstalled_rule<E: Writer>(space: Space<'_, E>) -> Result<(
     space
         .submit("(rule (deduce (?t :task/shown ?n)) (?t :task/title ?n))")
         .await?;
-    let read = "(select (?t :task/shown ?n))";
+    let read = "(?t :task/shown ?n)";
     assert!(space.submit(read).await?.is_empty());
     space.submit(TITLE).await?;
     assert_eq!(
@@ -496,10 +499,10 @@ async fn keeps_a_plain_read<E: Writer>(space: Space<'_, E>) -> Result<()> {
     let marked = "(concept :task/name :the app.task/name :as (option text))";
     space.apart(&[marked]).await?;
     assert_eq!(
-        space.submit("(select (?t :task/title ?n))").await?,
+        space.submit("(?t :task/title ?n)").await?,
         [r#"(task:1 :task/title "milk")"#]
     );
-    let plain = "(select {:t ?t} (?t :task/title _) (?t :task/name ?n))";
+    let plain = "(query (deduce (my:row :my/row* {:t ?t})) (?t :task/title _) (?t :task/name ?n))";
     let refused = space.refused(plain).await?;
     assert!(
         matches!(&refused[..], [Error::ReadUnmarked(_)]),
@@ -526,17 +529,17 @@ async fn holds_claims_that_differ<E: Writer>(space: Space<'_, E>) -> Result<()> 
     let second = r#"(assert (t:1 :b/tag* "q"))"#;
     space.apart(&[other, first, second]).await?;
     for (select, answer) in [
-        ("(select (?t :a/tag ?n))", &[r#"(t:1 :a/tag "q")"#][..]),
+        ("(?t :a/tag ?n)", &[r#"(t:1 :a/tag "q")"#][..]),
         (
-            "(select (?t :b/tag* ?n))",
+            "(?t :b/tag* ?n)",
             &[r#"(t:1 :b/tag* "p")"#, r#"(t:1 :b/tag* "q")"#],
         ),
         (
-            "(select (?t :app/pair* {:left ?x}))",
+            "(?t :app/pair* {:left ?x})",
             &[r#"(t:1 :app/pair* {:left "x"})"#],
         ),
         (
-            "(select (?t :app/pair* {:right ?x}))",
+            "(?t :app/pair* {:right ?x})",
             &[r#"(t:1 :app/pair* {:right "x"})"#],
         ),
     ] {
@@ -561,7 +564,7 @@ async fn uninstalls_an_effect_by_its_entity<E: Writer>(space: Space<'_, E>) -> R
         matches!(&refused[..], [Error::ByName(name, _)] if name == "app.e/first"),
         "{refused:?}"
     );
-    let notes = "(select (?t :task/note ?n))";
+    let notes = "(?t :task/note ?n)";
     let ended = [r#"(task:1 :task/note "done")"#];
     space.submit("(assert (:task/end! {:item task:1}))").await?;
     assert_eq!(space.submit(notes).await?, ended);

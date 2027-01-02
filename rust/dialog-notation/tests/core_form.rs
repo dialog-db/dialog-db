@@ -188,7 +188,7 @@ async fn it_writes_and_deduces_from_one_do() -> Result<()> {
             .submit(r#"(assert (item:1 :item/name "Milk"))"#)
             .await?;
         for relation in ["tag*", "named"] {
-            let question = format!(r#"(select (item:1 :item/{relation} "Milk"))"#);
+            let question = format!(r#"(item:1 :item/{relation} "Milk")"#);
             assert_eq!(notebook.submit(&question).await?.0.len(), 1, "{question}");
         }
         notebook
@@ -196,14 +196,14 @@ async fn it_writes_and_deduces_from_one_do() -> Result<()> {
             .await?;
         assert!(
             notebook
-                .submit("(select (item:1 :item/tag* ?t))")
+                .submit("(item:1 :item/tag* ?t)")
                 .await?
                 .0
                 .is_empty()
         );
         assert_eq!(
             notebook
-                .submit(r#"(select (item:1 :item/known "Milk"))"#)
+                .submit(r#"(item:1 :item/known "Milk")"#)
                 .await?
                 .0
                 .len(),
@@ -214,7 +214,7 @@ async fn it_writes_and_deduces_from_one_do() -> Result<()> {
             .await?;
         assert!(
             notebook
-                .submit("(select (item:1 :item/known ?v))")
+                .submit("(item:1 :item/known ?v)")
                 .await?
                 .0
                 .is_empty()
@@ -271,7 +271,7 @@ async fn it_runs_the_core_form_on_a_branch() -> Result<()> {
             .await?;
         assert!(said.is_empty(), "{said:?}");
         notebook.submit(r#"(:item/add! {:name "Milk"})"#).await?;
-        let (named, _) = notebook.submit("(select (?i :item/name ?n))").await?;
+        let (named, _) = notebook.submit("(?i :item/name ?n)").await?;
         assert_eq!(named.len(), 1, "{named:?}");
         assert!(named[0].ends_with(r#":item/name "Milk")"#), "{named:?}");
         let entity = named[0]
@@ -281,10 +281,10 @@ async fn it_runs_the_core_form_on_a_branch() -> Result<()> {
             .unwrap_or_default()
             .to_string();
         for (question, answer) in [
-            ("(select (?i :item/tag* ?g))", r#" :item/tag* "new")"#),
-            ("(select (?i :item/fresh ?n))", r#" :item/fresh "Milk")"#),
-            ("(select (?i :item/named ?n))", r#" :item/named "Milk")"#),
-            ("(select (?i :item/known ?n))", r#" :item/known "Milk")"#),
+            ("(?i :item/tag* ?g)", r#" :item/tag* "new")"#),
+            ("(?i :item/fresh ?n)", r#" :item/fresh "Milk")"#),
+            ("(?i :item/named ?n)", r#" :item/named "Milk")"#),
+            ("(?i :item/known ?n)", r#" :item/known "Milk")"#),
         ] {
             let (rows, _) = notebook.submit(question).await?;
             assert_eq!(rows.len(), 1, "{question}: {rows:?}");
@@ -304,7 +304,7 @@ async fn it_runs_the_core_form_on_a_branch() -> Result<()> {
             ))
             .await?;
         let after = edition(&notebook);
-        let (tags, _) = notebook.submit("(select (?i :item/tag* ?g))").await?;
+        let (tags, _) = notebook.submit("(?i :item/tag* ?g)").await?;
         assert_eq!(tags.len(), 1, "{tags:?}");
         assert!(tags[0].ends_with(r#" :item/tag* "old")"#), "{tags:?}");
         assert_eq!(
@@ -312,7 +312,7 @@ async fn it_runs_the_core_form_on_a_branch() -> Result<()> {
             before.map(|edition| edition + 1),
             "the assertion and the retraction are one commit"
         );
-        let (fresh, _) = notebook.submit("(select (?i :item/fresh ?n))").await?;
+        let (fresh, _) = notebook.submit("(?i :item/fresh ?n)").await?;
         assert!(fresh.is_empty(), "{fresh:?}");
     }
     Ok(())

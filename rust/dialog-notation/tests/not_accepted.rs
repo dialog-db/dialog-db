@@ -38,6 +38,16 @@ const CLAIMS: &str = r#"
 /// document writes it no more than the case.
 const BESIDE: &str = r#"(assert (todo:9 :todo/title "beside"))"#;
 
+/// Whether `refusal` says that `form`, as it stands or as a premise, is nothing
+/// the notation has.
+fn is_none(refusal: &Error, form: &str) -> bool {
+    match refusal {
+        Error::Unknown(said) => said == form,
+        Error::Refused(why) => why.starts_with(&format!("{form} is no fact, formula")),
+        _ => false,
+    }
+}
+
 /// The first refusal of `case`, checked after `CLAIMS`, and submitted to
 /// a branch holding `CLAIMS` beside `BESIDE`; `written`, a select of
 /// what the case would write were it accepted, answers nothing after,
@@ -58,7 +68,7 @@ async fn refused(case: &str, written: &str) -> Result<Error> {
         error.downcast_ref::<Error>() == Some(&refusal),
         "{case}: applied refused as {error:#}, checked as {refusal:?}"
     );
-    for select in ["(select (todo:9 :todo/title ?x))", written] {
+    for select in ["(todo:9 :todo/title ?x)", written] {
         let (rows, _) = notebook.submit(select).await?;
         anyhow::ensure!(rows.is_empty(), "{case} wrote {rows:?}");
     }
@@ -66,7 +76,7 @@ async fn refused(case: &str, written: &str) -> Result<Error> {
 }
 
 /// A select of the to-do titles, for a case that writes no title.
-const TITLES: &str = "(select (?t :todo/title ?x))";
+const TITLES: &str = "(?t :todo/title ?x)";
 
 /// L1: the older concept head, a read of its fields, a read of a concept as a
 /// record call, and a write through an older concept.
@@ -78,23 +88,17 @@ async fn it_refuses_the_older_concept_head_and_its_reads_and_writes() -> Result<
             "(rule (deduce (todo {:of ?t :title ?x})) (?t :todo/title ?x))",
         ),
         (
-            "(select {:t ?t :x ?x} (?t :todo/title ?x) (todo {:of ?t :title ?x}))",
+            "(query (deduce (my:row :my/row* {:t ?t :x ?x})) (?t :todo/title ?x) (todo {:of ?t :title ?x}))",
             "(todo {:of ?t :title ?x})",
         ),
-        (
-            "(select (todo {:of ?t :title ?x}))",
-            "(todo {:of ?t :title ?x})",
-        ),
+        ("(todo {:of ?t :title ?x})", "(todo {:of ?t :title ?x})"),
         (
             r#"(assert (todo {:of todo:1 :title "x"}))"#,
             r#"(assert (todo {:of todo:1 :title "x"}))"#,
         ),
     ] {
         let refusal = refused(case, TITLES).await?;
-        assert!(
-            matches!(&refusal, Error::Unknown(form) if form == unknown),
-            "{case}: {refusal:?}"
-        );
+        assert!(is_none(&refusal, unknown), "{case}: {refusal:?}");
     }
     Ok(())
 }
@@ -119,7 +123,7 @@ async fn it_refuses_the_older_command_concept() -> Result<()> {
 async fn it_refuses_the_older_send() -> Result<()> {
     let refusal = refused(
         r#"(todo/add {:title "Buy milk"})"#,
-        "(select (?c :todo/add! {:title ?x}))",
+        "(?c :todo/add! {:title ?x})",
     )
     .await?;
     assert!(
@@ -134,7 +138,7 @@ async fn it_refuses_the_older_send() -> Result<()> {
 async fn it_refuses_the_labelled_attribute_line() -> Result<()> {
     for (case, unknown) in [
         (
-            "(select (xyz.todo/title {:of ?t :is ?x :as :text :cardinality :one}))",
+            "(xyz.todo/title {:of ?t :is ?x :as :text :cardinality :one})",
             "(xyz.todo/title {:of ?t :as :text :cardinality :one :is ?x})",
         ),
         (
@@ -143,10 +147,7 @@ async fn it_refuses_the_labelled_attribute_line() -> Result<()> {
         ),
     ] {
         let refusal = refused(case, TITLES).await?;
-        assert!(
-            matches!(&refusal, Error::Unknown(form) if form == unknown),
-            "{case}: {refusal:?}"
-        );
+        assert!(is_none(&refusal, unknown), "{case}: {refusal:?}");
     }
     Ok(())
 }
@@ -154,7 +155,7 @@ async fn it_refuses_the_labelled_attribute_line() -> Result<()> {
 /// L5: a read of a domain by labels.
 #[dialog_common::test]
 async fn it_refuses_the_domain_read() -> Result<()> {
-    let refusal = refused("(select (xyz.todo {:of ?t :title ?x}))", TITLES).await?;
+    let refusal = refused("(xyz.todo {:of ?t :title ?x})", TITLES).await?;
     assert!(
         matches!(&refusal, Error::Unknown(form) if form == "(xyz.todo {:of ?t :title ?x})"),
         "{refusal:?}"
@@ -165,7 +166,7 @@ async fn it_refuses_the_domain_read() -> Result<()> {
 /// L6: a select of a concept by a struct of its fields.
 #[dialog_common::test]
 async fn it_refuses_the_positional_select() -> Result<()> {
-    let refusal = refused("(select (todo/item {:of ?t :title ?x}))", TITLES).await?;
+    let refusal = refused("(todo/item {:of ?t :title ?x})", TITLES).await?;
     assert!(
         matches!(&refusal, Error::Unknown(form) if form == "(todo/item {:of ?t :title ?x})"),
         "{refusal:?}"
@@ -220,7 +221,7 @@ async fn it_refuses_the_older_rule() -> Result<()> {
 #[dialog_common::test]
 async fn it_refuses_rule_with_a_fact_head() -> Result<()> {
     let case = "(rule (?t :todo/count 1) (?t :todo/title ?x))";
-    let refusal = refused(case, "(select (?t :todo/count ?n))").await?;
+    let refusal = refused(case, "(?t :todo/count ?n)").await?;
     assert!(
         matches!(&refusal, Error::Refused(why) if why.contains("concludes nothing")),
         "{refusal:?}"
@@ -256,16 +257,16 @@ async fn it_refuses_prefix_formulas_and_unequal() -> Result<()> {
         "(+ ?n 1)",
         r#"(text-concatenate ?x "!" {:is ?y})"#,
     ] {
-        let case = format!("(select [?t ?n] (?t :todo/count ?n) (?t :todo/title ?x) {formula})");
-        let refusal = refused(&case, TITLES).await?;
-        assert!(
-            matches!(&refusal, Error::Unknown(form) if form == formula),
-            "{case}: {refusal:?}"
+        let case = format!(
+            "(query (deduce (my:row :my/row* [?t ?n])) (?t :todo/count ?n) (?t :todo/title ?x) {formula})"
         );
+        let refusal = refused(&case, TITLES).await?;
+        assert!(is_none(&refusal, formula), "{case}: {refusal:?}");
     }
     // An operator where a term stands is no formula, as any call is not.
     for (operator, call) in [("+", "(+ ?n 1)"), ("frob", "(frob ?n)")] {
-        let case = format!("(select [?t ?n] (?t :todo/count ?n) (?m = {call}))");
+        let case =
+            format!("(query (deduce (my:row :my/row* [?t ?n])) (?t :todo/count ?n) (?m = {call}))");
         let refusal = refused(&case, TITLES).await?;
         assert!(
             matches!(&refusal, Error::Refused(why)
@@ -276,7 +277,9 @@ async fn it_refuses_prefix_formulas_and_unequal() -> Result<()> {
     }
     // `!=` is a formula the notation does not have, as `frob` is not.
     for operator in ["!=", "frob"] {
-        let case = format!("(select [?t ?n] (?t :todo/count ?n) (?n {operator} 1))");
+        let case = format!(
+            "(query (deduce (my:row :my/row* [?t ?n])) (?t :todo/count ?n) (?n {operator} 1))"
+        );
         let refusal = refused(&case, TITLES).await?;
         assert!(
             matches!(&refusal, Error::UnknownFormula(form, name, instead)
@@ -293,14 +296,11 @@ async fn it_refuses_prefix_formulas_and_unequal() -> Result<()> {
 async fn it_refuses_the_labelled_position() -> Result<()> {
     let formula = r#"(position {:of ?b :after "a" :before "b" :is ?at})"#;
     let refusal = refused(
-        &format!("(select [?t ?b] (?t :todo/at ?b) {formula})"),
+        &format!("(query (deduce (my:row :my/row* [?t ?b])) (?t :todo/at ?b) {formula})"),
         TITLES,
     )
     .await?;
-    assert!(
-        matches!(&refusal, Error::Unknown(form) if form == formula),
-        "{refusal:?}"
-    );
+    assert!(is_none(&refusal, formula), "{refusal:?}");
     Ok(())
 }
 
@@ -309,14 +309,11 @@ async fn it_refuses_the_labelled_position() -> Result<()> {
 async fn it_refuses_id() -> Result<()> {
     let formula = "(id {:of ?t :list ?l :text ?x})";
     let refusal = refused(
-        &format!("(select [?t ?x] (?t :todo/title ?x) {formula})"),
+        &format!("(query (deduce (my:row :my/row* [?t ?x])) (?t :todo/title ?x) {formula})"),
         TITLES,
     )
     .await?;
-    assert!(
-        matches!(&refusal, Error::Unknown(form) if form == formula),
-        "{refusal:?}"
-    );
+    assert!(is_none(&refusal, formula), "{refusal:?}");
     Ok(())
 }
 
@@ -365,18 +362,18 @@ async fn it_keeps_retracting_a_rule_by_its_entity_until_a_spelling_is_agreed() -
 #[dialog_common::test]
 async fn it_refuses_a_labelled_supplied_formula() -> Result<()> {
     let refusal = refused(
-        "(select {:t ?t :s ?s} (?t :todo/title ?s) (syntax-read {:text ?s :at 0 :tree ?f}))",
+        "(query (deduce (my:row :my/row* {:t ?t :s ?s})) (?t :todo/title ?s) (syntax-read {:text ?s :at 0 :tree ?f}))",
         TITLES,
     )
     .await?;
     assert!(
-        matches!(&refusal, Error::Unknown(form) if form == "(syntax-read {:at 0 :text ?s :tree ?f})"),
+        is_none(&refusal, "(syntax-read {:at 0 :text ?s :tree ?f})"),
         "{refusal:?}"
     );
     let checked = check(
         &Analyzer::new()?,
         &format!(
-            "{CLAIMS}\n(select [?t ?s] (?t :todo/title ?s) ({{:text ?s}} syntax-read {{:at 0 :tree ?f}}))"
+            "{CLAIMS}\n(query (deduce (my:row :my/row* [?t ?s])) (?t :todo/title ?s) ({{:text ?s}} syntax-read {{:at 0 :tree ?f}}))"
         ),
     );
     assert!(
@@ -399,7 +396,7 @@ async fn it_refuses_the_older_words_and_names() -> Result<()> {
         "{refusal:?}"
     );
     // A derived attribute's name is no relation: one `/`, as any other.
-    let refusal = refused("(select (?l :dialog.n.c/list/label ?x))", TITLES).await?;
+    let refusal = refused("(?l :dialog.n.c/list/label ?x)", TITLES).await?;
     assert!(
         matches!(&refusal, Error::InvalidRelation(why) if why.contains("must contain exactly one '/'")),
         "{refusal:?}"
@@ -453,7 +450,7 @@ async fn it_refuses_the_removed_forms_as_unknown() -> Result<()> {
         let case = format!(
             "(rule (deduce (?l :todo/rows {{:html {markup}}})) (?t :todo/list ?l) (?t :todo/title ?x))"
         );
-        let refusal = refused(&case, "(select (?l :todo/rows ?h))").await?;
+        let refusal = refused(&case, "(?l :todo/rows ?h)").await?;
         assert!(
             matches!(&refusal, Error::Shape(ShapeError::Undetermined(hole)) if hole == "x"),
             "{case}: {refusal:?}"
@@ -474,28 +471,22 @@ async fn it_refuses_the_removed_forms_as_unknown() -> Result<()> {
     Ok(())
 }
 
-/// L19: a bare fact at the top level is no form: an assert is written
-/// `(assert FACT)`, and only a command, `(:todo/add! {…})`, is sent on its
-/// own.
+/// A fact at the top level asks, and stores nothing: an assert is written
+/// `(assert FACT)`.
 #[dialog_common::test]
-async fn it_refuses_a_bare_fact_at_the_top_level() -> Result<()> {
-    // An `assert` of one that names no entity is refused too.
+async fn it_asks_by_a_fact_at_the_top_level() -> Result<()> {
+    // One that names no entity is refused.
     let refusal = refused(r#"(:todo/title "milk")"#, TITLES).await?;
     assert!(
         matches!(&refusal, Error::PlaceUnsaid(_, relation) if relation == ":todo/title"),
         "{refusal:?}"
     );
-    let case = r#"(todo:1 :todo/title "milk")"#;
-    let refusal = refused(case, TITLES).await?;
-    assert!(
-        matches!(&refusal, Error::Bare(form, _) if form == case),
-        "{refusal:?}"
-    );
-    assert!(
-        refusal
-            .to_string()
-            .contains(&format!("say `(assert {case})`")),
-        "{refusal}"
-    );
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(CLAIMS).await?;
+    let asked = r#"(todo:1 :todo/title "milk")"#;
+    assert!(notebook.submit(asked).await?.0.is_empty());
+    assert!(notebook.submit("(?t :todo/title _)").await?.0.is_empty());
+    notebook.submit(&format!("(assert {asked})")).await?;
+    assert_eq!(notebook.submit(asked).await?.0, [asked]);
     Ok(())
 }

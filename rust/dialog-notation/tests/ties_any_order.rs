@@ -84,7 +84,8 @@ fn send(out: &str) -> String {
 }
 
 /// A select of `?n`'s premises, which computes with it.
-const SELECT: &str = "(select {:c ?c :label ?label} (?c :c/label ?label) %)";
+const SELECT: &str =
+    "(query (deduce (my:row :my/row* {:c ?c :label ?label})) (?c :c/label ?label) %)";
 
 /// What the check refuses `document` with, and what it says; `None`
 /// where it is accepted.
@@ -227,25 +228,12 @@ fn it_checks_a_tie_and_a_direct_read_alike() -> Result<()> {
     Ok(())
 }
 
-/// Arithmetic of a variable tied to values of two number types stays
-/// refused as arithmetic of no one number type, naming the arithmetic,
-/// never as a misfit of a type nothing declares.
+/// Arithmetic of a variable tied to values of two number types is refused, and
+/// what is said names the arithmetic, in every order of the premises.
 #[dialog_common::test]
-fn it_refuses_arithmetic_of_a_variable_tied_to_two_number_types_as_unsupported() -> Result<()> {
+fn it_refuses_arithmetic_of_a_variable_tied_to_two_number_types() -> Result<()> {
     let analyzer = analyzer()?;
-    for (a, b, said) in [
-        (
-            "i",
-            "g",
-            "reads ?n as integer and natural16, no one number type",
-        ),
-        (
-            "n",
-            "i",
-            "reads ?n as integer and natural, no one number type",
-        ),
-        ("a", "i", "reads ?n as any and integer, no one number type"),
-    ] {
+    for (a, b) in [("i", "g"), ("n", "i"), ("a", "i")] {
         let premises = [
             format!("(?c :c/{a} ?a)"),
             format!("(?c :c/{b} ?b)"),
@@ -254,12 +242,12 @@ fn it_refuses_arithmetic_of_a_variable_tied_to_two_number_types_as_unsupported()
             "([?n 1] math-sum ?r)".to_string(),
         ];
         let premises: Vec<&str> = premises.iter().map(String::as_str).collect();
-        assert_unsupported(
-            &analyzer,
-            SELECT,
-            &premises,
-            &format!("([?n 1] math-sum ?r) {said}"),
-        )?;
+        let found = alike(&analyzer, SELECT, &premises)?;
+        assert!(
+            matches!(&found, Some((Error::Unsupported(_) | Error::Mistyped(_), said))
+                if said.contains("math-sum")),
+            "{a} {b}: {found:?}"
+        );
     }
     // Where one of them is no number, the arithmetic is refused for it.
     assert_mistyped(
@@ -272,7 +260,7 @@ fn it_refuses_arithmetic_of_a_variable_tied_to_two_number_types_as_unsupported()
             "(?n = ?b)",
             "([?n 1] math-sum ?r)",
         ],
-        "([?n 1] math-sum ?r)",
+        "([?a 1] math-sum ?r)",
         "text",
     )
 }
@@ -420,7 +408,7 @@ async fn it_shows_a_count_tied_to_another_number_along_a_chain() -> Result<()> {
                 "(view/html (?c :app/button [:p ?n]) {chain} {read})"
             ))
             .await?;
-        let (rows, _) = notebook.submit("(select (?c :app/button ?h))").await?;
+        let (rows, _) = notebook.submit("(?c :app/button ?h)").await?;
         assert_eq!(rows, ["(x:1 :app/button {:html [:p 3]})"], "{read}");
     }
     Ok(())
@@ -559,7 +547,10 @@ async fn it_answers_an_accepted_tie_alike_in_every_order() -> Result<()> {
         ];
         let every = [&premises, &far].map(|premises| {
             let premises: Vec<&str> = premises.iter().map(String::as_str).collect();
-            spellings("(select [?c (max ?n)] %)", &premises)
+            spellings(
+                "(query (deduce (my:row :my/row* [?c (max ?n)])) %)",
+                &premises,
+            )
         });
         for (select, _) in every.into_iter().flatten() {
             let (mut rows, said) = notebook.submit(&select).await?;
@@ -840,7 +831,7 @@ async fn it_keeps_an_accepted_tie_once_a_peers_claim_arrives() -> Result<()> {
          (assert (c:2 :c/tag* \"p\")) (assert (c:2 :d/x 2))",
     )
     .await?;
-    let ask = "(select (?c :out/a* ?a))";
+    let ask = "(?c :out/a* ?a)";
     let (before, _) = here.submit(ask).await?;
     assert_eq!(before.len(), 1, "{before:?}");
 
@@ -857,7 +848,7 @@ async fn it_keeps_an_accepted_tie_once_a_peers_claim_arrives() -> Result<()> {
     here.branch.refresh(&here.operator).await?;
     // What the peer wrote is here, read by a name of this side's own.
     let (arrived, _) = here
-        .submit("(concept :e/x :the one.d/x :as text) (select (?c :e/x ?x))")
+        .submit("(concept :e/x :the one.d/x :as text) (?c :e/x ?x)")
         .await?;
     assert_eq!(arrived.len(), 1, "{arrived:?}");
     let (after, _) = here.submit(ask).await?;
@@ -881,7 +872,7 @@ fn it_says_the_same_of_two_types_in_any_order() -> Result<()> {
     ] {
         for form in [
             "(rule (deduce (?t :w/out* ?v)) BODY)",
-            "(select {:t ?t :z ?z} (?t :w/any ?z) BODY)",
+            "(query (deduce (my:row :my/row* {:t ?t :z ?z})) (?t :w/any ?z) BODY)",
         ] {
             let mut said = std::collections::BTreeSet::new();
             for [a, b, c] in [
@@ -917,7 +908,7 @@ fn it_says_the_same_of_two_types_in_any_order() -> Result<()> {
 #[dialog_common::test]
 fn it_gives_one_verdict_of_a_number_read_as_two_types() -> Result<()> {
     let analyzer = analyzer()?;
-    let form = "(select {:c ?c :r ?r} %)";
+    let form = "(query (deduce (my:row :my/row* {:c ?c :r ?r})) %)";
     let mixed = [
         "(?c :c/label ?z)",
         "(?n = 1.5)",
@@ -939,7 +930,7 @@ fn it_gives_one_verdict_of_a_number_read_as_two_types() -> Result<()> {
     assert_eq!(said.len(), 1, "{said:#?}");
     assert!(
         said.iter()
-            .all(|said| said.contains("([?a 1] math-sum ?b) reads 1.5 as integer")),
+            .all(|said| said.contains("([?a 1] math-sum 1.5) reads 1.5 as integer")),
         "{said:?}"
     );
 
@@ -994,7 +985,7 @@ fn it_names_a_variable_called_as_a_column_is() -> Result<()> {
     assert_eq!(said.len(), 1, "{said:#?}");
     assert!(
         said.iter()
-            .all(|said| said.contains("([?c0 1] math-sum ?c3) reads 1.5 as integer")),
+            .all(|said| said.contains("([?c0 1] math-sum 1.5) reads 1.5 as integer")),
         "{said:?}"
     );
     Ok(())

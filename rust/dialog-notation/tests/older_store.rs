@@ -101,7 +101,7 @@ async fn it_reads_through_each_name_what_a_migrated_rule_reads() -> Result<()> {
             (":see/last", last),
             (":out/last", last),
         ] {
-            let rows = answers(&mut main, &format!("(select (?who {name} ?tag))")).await?;
+            let rows = answers(&mut main, &format!("(?who {name} ?tag)")).await?;
             let expected: Vec<String> = expected
                 .iter()
                 .filter_map(|row| row.split_once(' '))
@@ -161,7 +161,7 @@ async fn it_replaces_a_library_with_one_written_in_notation() -> Result<()> {
         assert!(migrated.set_aside.is_empty(), "{rule}: {migrated:?}");
 
         main.reopen(&[&library])?;
-        let labels = "(select (?who :out/label ?label))";
+        let labels = "(?who :out/label ?label)";
         let held = [
             r#"(user:ann :out/label "Edited")"#,
             r#"(user:bob :out/label "Bob")"#,
@@ -196,7 +196,7 @@ async fn it_reports_a_rule_brought_in_notation_that_has_no_end() -> Result<()> {
     assert!(aside.reason.contains("it has no end"), "{}", aside.reason);
 
     main.reopen(&[&library])?;
-    let labels = answers(&mut main, "(select (?who :out/label ?label))").await?;
+    let labels = answers(&mut main, "(?who :out/label ?label)").await?;
     assert_eq!(labels, [r#"(user:ann :out/label "Edited")"#]);
     Ok(())
 }
@@ -279,7 +279,7 @@ async fn it_defines_once_what_two_devices_convert_apart() -> Result<()> {
                 .submit(r#"(assert (user:cat :user/name "Cat"))"#)
                 .await?;
             assert_eq!(
-                answers(device, "(select (?who :out/label ?label))").await?,
+                answers(device, "(?who :out/label ?label)").await?,
                 [
                     r#"(user:ann :out/label "Edited")"#,
                     r#"(user:bob :out/label "Bob")"#,
@@ -290,7 +290,7 @@ async fn it_defines_once_what_two_devices_convert_apart() -> Result<()> {
             device
                 .submit(r#"(:app/greet! {:who user:dan :called "Dan"})"#)
                 .await?;
-            let labels = answers(device, "(select (?who :out/label ?label))").await?;
+            let labels = answers(device, "(?who :out/label ?label)").await?;
             assert_eq!(labels.len(), 4, "{names:?}: {labels:?}");
             assert!(labels.contains(&r#"(user:dan :out/label "Dan")"#.to_string()));
         }

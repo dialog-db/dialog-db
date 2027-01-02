@@ -35,9 +35,9 @@ const CLAIMS: &str = r#"
 /// The items of a window by their key.
 const WINDOW: &str = "(w:1 :w/lo ?lo) (w:1 :w/hi ?hi) (?i :i/key ?k) (?lo <= ?k) (?k < ?hi)";
 
-const SELECT: &str = "(select (?i :o/row* {:k ?k :b ?b}))";
+const SELECT: &str = "(?i :o/row* {:k ?k :b ?b})";
 
-const WINDOWED: &str = "(select (?i :o/row* {:w w:1 :k ?k :b ?b}))";
+const WINDOWED: &str = "(?i :o/row* {:w w:1 :k ?k :b ?b})";
 
 /// Rules that read the window, and a select of what they conclude.
 fn programs() -> Vec<(String, &'static str)> {
@@ -106,7 +106,7 @@ fn programs() -> Vec<(String, &'static str)> {
         (
             format!(
                 "(concept :o/row :the demo.o/row :as {{:b any :k any}})
-                     (rule (deduce (w:1 :o/row* {{:k (max ?k) :b ?p}})) {WINDOW} (w:1 :w/pre ?p))"
+                     (rule (deduce (w:1 :o/row* (max {{:k ?k :b ?p}} :by ?k))) {WINDOW} (w:1 :w/pre ?p))"
             ),
             SELECT,
         ),
@@ -338,10 +338,10 @@ async fn it_finds_no_derived_row_in_a_layer_named_or_bound() -> Result<()> {
             ))
             .await?;
         for (read, rows) in [
-            ("(select (i:1 :o/shown ?b))", plain),
-            ("(select (i:1 :o/shown ?b :in session:a))", 0),
+            ("(i:1 :o/shown ?b)", plain),
+            ("(i:1 :o/shown ?b :in session:a)", 0),
             (
-                "(select {:at ?at} (w:1 :w/at ?at) (i:1 :o/shown ?b :in ?at))",
+                "(query (deduce (my:row :my/row* {:at ?at})) (w:1 :w/at ?at) (i:1 :o/shown ?b :in ?at))",
                 0,
             ),
         ] {
@@ -434,9 +434,9 @@ async fn it_keeps_a_live_query_where_a_value_moves_to_another_layer() -> Result<
     let derived = "(rule (deduce (?x :d/b* ?v)) (e:0 :g/a ?lo) (?x :g/a ?v) (?lo <= ?v))";
     let mut cases = Vec::new();
     let rows = [
-        (concept, "(select (?x :o/row* ?r))"),
-        (derived, "(select (?x :d/b* ?v))"),
-        (derived, "(select (?x :d/b* ?v :in :memory))"),
+        (concept, "(?x :o/row* ?r)"),
+        (derived, "(?x :d/b* ?v)"),
+        (derived, "(?x :d/b* ?v :in :memory)"),
     ];
     for (rules, select) in rows {
         cases.push((
@@ -473,13 +473,13 @@ async fn it_keeps_a_live_query_over_a_rule_that_names_its_layers() -> Result<()>
     let through = "(rule (deduce (?x :d/r* ?y)) (?x :g/p ?y :in _))
         (rule (deduce (?x :d/b* ?v)) (?x :d/r* ?y) (?y :g/a ?v))";
     let facts = "(assert (e:0 :g/a 2 :in :session)) (assert (e:4 :g/a 3 :in memory:a))";
-    let row = "(select (?x :o/row* ?r))";
+    let row = "(?x :o/row* ?r)";
     keeps(&[
         (&greatest, row, facts, &["(assert (e:0 :g/a 4))"]),
         (&every, row, facts, &["(assert (e:0 :g/a 4))"]),
         (
             through,
-            "(select (?x :d/b* ?v))",
+            "(?x :d/b* ?v)",
             "(assert (e:4 :g/p e:0 :in :session))",
             &["(assert (e:0 :g/a 4))", "(assert (e:0 :g/a 5))"],
         ),
@@ -505,10 +505,10 @@ async fn it_keeps_a_live_query_over_a_value_taken_from_a_parent() -> Result<()> 
     ];
     let mut cases: Vec<Case<'_>> = Vec::new();
     for select in [
-        "(select (?x :d/a ?v))",
-        "(select (?x :d/a ?v :in :session))",
-        "(select (?x :d/a ?v :in memory:a))",
-        "(select (?x :d/a ?v :in ?at))",
+        "(?x :d/a ?v)",
+        "(?x :d/a ?v :in :session)",
+        "(?x :d/a ?v :in memory:a)",
+        "(?x :d/a ?v :in ?at)",
     ] {
         cases.push((rules, select, facts, writes));
     }
@@ -538,22 +538,22 @@ async fn it_keeps_a_live_query_over_a_derived_value_another_replaces() -> Result
     ];
     let mut cases: Vec<Case<'_>> = Vec::new();
     for select in [
-        "(select {:y ?y :x ?x} (?y :g/p ?x) (?x :d/a 4))",
-        "(select {:y ?y :x ?x} (?y :g/p ?x) (?x :d/a ?v))",
-        "(select {:y ?y :x ?x} (?y :g/p ?x) (?x :d/a ?v) (?v <= 4))",
-        "(select {:y ?y :x ?x} (?y :g/p ?x) (unless (?x :d/a 4)))",
-        "(select {:y ?y :x ?x} (?y :g/p ?x) (?x :d/a 4 :in memory:a))",
-        "(select {:y ?y :x ?x} (?y :g/p ?x) (?x :d/a ?v :in ?at))",
+        "(query (deduce (my:row :my/row* {:y ?y :x ?x})) (?y :g/p ?x) (?x :d/a 4))",
+        "(query (deduce (my:row :my/row* {:y ?y :x ?x})) (?y :g/p ?x) (?x :d/a ?v))",
+        "(query (deduce (my:row :my/row* {:y ?y :x ?x})) (?y :g/p ?x) (?x :d/a ?v) (?v <= 4))",
+        "(query (deduce (my:row :my/row* {:y ?y :x ?x})) (?y :g/p ?x) (unless (?x :d/a 4)))",
+        "(query (deduce (my:row :my/row* {:y ?y :x ?x})) (?y :g/p ?x) (?x :d/a 4 :in memory:a))",
+        "(query (deduce (my:row :my/row* {:y ?y :x ?x})) (?y :g/p ?x) (?x :d/a ?v :in ?at))",
     ] {
         cases.push((rules, select, facts, writes));
     }
     keeps(&cases).await?;
-    keeps(&[(&through, "(select (?y :o/row* ?r))", facts, writes)]).await?;
+    keeps(&[(&through, "(?y :o/row* ?r)", facts, writes)]).await?;
 
     // The same with and without a claim of the cell in another layer.
     let rules = "(rule (deduce (?x :d/a ?lo)) (e:0 :g/a ?lo) (?x :g/p _))
         (rule (deduce (?x :d/a ?v)) (?x :g/p ?y) (?y :g/a ?v))";
-    let select = "(select {:y ?y :lo ?lo} (?y :g/a ?lo) (?y :g/p _) (?x :d/a ?v) (?lo <= ?v))";
+    let select = "(query (deduce (my:row :my/row* {:y ?y :lo ?lo})) (?y :g/a ?lo) (?y :g/p _) (?x :d/a ?v) (?lo <= ?v))";
     let facts = "(assert (e:0 :g/a 5 :g/p e:3))";
     let beside = format!("{facts} (assert (e:3 :g/a 3 :in memory:b))");
     let writes: &[&str] = &["(assert (e:3 :g/a 2))"];
@@ -573,7 +573,7 @@ async fn it_keeps_a_live_query_over_a_value_a_write_covers() -> Result<()> {
         (rule (deduce (?x :d/b* ?v)) (?x :d/a ?v) (unless (?x :g/p e:1)))";
     keeps(&[(
         rules,
-        "(select {:x ?x :v ?v} (?x :d/b* ?v) (?x :g/a ?w))",
+        "(query (deduce (my:row :my/row* {:x ?x :v ?v})) (?x :d/b* ?v) (?x :g/a ?w))",
         "(assert (e:0 :g/a 5 :g/p e:1)) (assert (e:0 :g/a 1 :in memory:a))
          (assert (e:0 :g/p e:3 :in :session))",
         &["(assert (e:0 :g/p e:4))", "(assert (e:0 :g/p e:1))"],
@@ -601,7 +601,7 @@ async fn it_keeps_a_live_recursion_whose_row_loses_one_of_two_supports() -> Resu
              (rule (deduce (?x :d/t* ?v)) (?x :g/a ?v))
              (rule (deduce (?x :d/t* ?v)) (?x :g/p ?y) (?y :d/t* ?v))"
         );
-        keeps(&[(&rules, "(select (?x :d/t* ?v))", facts, writes)]).await?;
+        keeps(&[(&rules, "(?x :d/t* ?v)", facts, writes)]).await?;
     }
     Ok(())
 }
@@ -631,7 +631,7 @@ async fn it_keeps_a_live_query_asked_for_a_whole_number() -> Result<()> {
             "(concept :z/a :the app.z/a :as {claim}) (concept :z/raw :the app.z/a :as any)"
         );
         for number in numbers {
-            let select = format!("(select (?p :z/a* {number}))");
+            let select = format!("(?p :z/a* {number})");
             keeps(&[(&claims, &select, facts, writes)]).await?;
         }
     }
@@ -660,11 +660,11 @@ async fn it_keeps_a_live_query_for_a_constant_beside_a_value_of_another_type() -
         "(assert (p:0 :z/b 1))",
     ];
     for select in [
-        "(select (?p :z/a 1))",
-        "(select (?p :z/a \"x\"))",
-        "(select (?p :z/r 1))",
-        "(select (?p :z/r :k))",
-        "(select (?p :z/s* ?v))",
+        "(?p :z/a 1)",
+        "(?p :z/a \"x\")",
+        "(?p :z/r 1)",
+        "(?p :z/r :k)",
+        "(?p :z/s* ?v)",
     ] {
         keeps(&[(claims, select, "(assert (p:9 :z/a 3))", writes)]).await?;
     }
@@ -686,7 +686,7 @@ async fn it_keeps_a_live_query_where_a_rule_on_a_cycle_is_withdrawn() -> Result<
     for document in [GRAPH, rules, "(assert (e:2 :g/p e:3))"] {
         space.submit(document).await?;
     }
-    let asked = check(&space.analyzer, "(select (e:2 :o/row* ?r))");
+    let asked = check(&space.analyzer, "(e:2 :o/row* ?r)");
     let Some(Step::Query(query)) = asked
         .steps()
         .iter()

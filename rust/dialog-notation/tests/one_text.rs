@@ -235,7 +235,7 @@ async fn it_stores_no_second_rule_from_a_program_started_again() -> Result<()> {
     notebook.reopen(&[CLAIMS])?;
     notebook.submit(text).await?;
     assert_eq!(rules(&notebook).await?, after);
-    let select = "(select (l:1 :list/read ?v))";
+    let select = "(l:1 :list/read ?v)";
     assert_eq!(notebook.submit(select).await?.0.len(), 1);
     notebook.submit(&format!("(uninstall {})", own[0])).await?;
     assert_eq!(notebook.submit(select).await?.0.len(), 0);
@@ -394,7 +394,7 @@ async fn it_answers_a_rule_edited_to_read_itself_as_any_program_does() -> Result
         assert!(before.iter().all(|rule| left.contains(rule)), "{known:?}");
 
         for (of, expected) in ["l:1", "l:2"].into_iter().zip(expected) {
-            let select = format!("(select ({of} :list/shape ?v))");
+            let select = format!("({of} :list/shape ?v)");
             let query = notebook.select(&select)?;
             let mut standing = Live::new(notebook.branch.clone()).standing(&query)?;
             let kept = standing.poll(&notebook.operator).await?.unwrap_or_default();
@@ -402,7 +402,7 @@ async fn it_answers_a_rule_edited_to_read_itself_as_any_program_does() -> Result
             let (once, _) = notebook.submit(&select).await?;
             assert_eq!(once, kept, "{of} after {known:?}");
             assert_eq!(once.len(), 1, "{of} after {known:?}: {once:?}");
-            let all = format!("(select ({of} :list/shape* ?v))");
+            let all = format!("({of} :list/shape* ?v)");
             let (all, _) = notebook.submit(&all).await?;
             assert!(
                 all.iter().any(|row| row.contains(expected)),
@@ -464,7 +464,7 @@ async fn it_keeps_a_rule_whose_variable_is_renamed() -> Result<()> {
                 stored,
                 "{after}, started again: {again}"
             );
-            let select = "(select (l:1 :list/shape ?v))";
+            let select = "(l:1 :list/shape ?v)";
             let (rows, _) = notebook.submit(select).await?;
             assert_eq!(rows.len(), 1, "{after}, started again: {again}");
             left.push((rule_facts(&notebook).await?, rows));

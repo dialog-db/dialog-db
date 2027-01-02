@@ -23,7 +23,7 @@ use crate::live::Reader;
 use crate::phase;
 use crate::phase::claim::{APPROVED, Claim, Relations, claimed};
 use crate::phase::primitive::Definition;
-use crate::syntax::{Said, WHILE};
+use crate::syntax::{ASK, Said, WHILE};
 use crate::view::policy::UI;
 use crate::view::shape::{ShapeError, is_passed};
 use crate::view::synced;
@@ -399,7 +399,7 @@ fn passes_on_anew(checked: &Checked, at: usize, held: &BTreeSet<Entity>) -> bool
     let steps = checked.steps.iter().zip(&checked.step_forms);
     let of_form = steps.filter(|(_, form)| **form == at);
     let steps: Vec<Step> = of_form.map(|(step, _)| step.clone()).collect();
-    passes && crate::relate::rules(&steps).any(|rule| !held.contains(&rule))
+    passes && crate::relate::rules(&steps, None).any(|rule| !held.contains(&rule))
 }
 
 /// A tag is a call, but where no rule knows it the author needs the
@@ -998,12 +998,12 @@ fn left_out(analyzer: &Analyzer, trees: &[Syntax], about: &[usize]) -> Vec<(usiz
     if !retired.is_empty() {
         return retired;
     }
-    let headless: Vec<(usize, Error)> = about
+    let selects: Vec<(usize, Error)> = about
         .iter()
-        .filter_map(|at| Some((*at, lower::template_headless(trees.get(*at)?)?)))
+        .filter_map(|at| Some((*at, lower::template_selects(trees.get(*at)?)?)))
         .collect();
-    if !headless.is_empty() {
-        return headless;
+    if !selects.is_empty() {
+        return selects;
     }
     let several: Vec<(usize, Error)> = about
         .iter()
@@ -1302,15 +1302,13 @@ fn compiled(
                     ..one
                 }));
                 for (nth, form) in expanded.forms.into_iter().enumerate() {
-                    let headless = (!as_written)
+                    let negated = (!as_written)
                         .then(|| {
-                            phase::answer::written_headless(&form).or_else(|| {
-                                let words = rules.words_of(&expanded.through);
-                                phase::negated::written(&form, bare, &words)
-                            })
+                            let words = rules.words_of(&expanded.through);
+                            phase::negated::written(&form, bare, &words)
                         })
                         .flatten();
-                    if let Some(error) = headless {
+                    if let Some(error) = negated {
                         said.push(Diagnostic::refused(
                             Some(trees[*at].clone()),
                             place(),
@@ -1533,7 +1531,7 @@ fn with_either(
     either: Vec<Either>,
     by: By,
 ) -> Checked {
-    let selects = |one: &Either| one.read.applies() == Some("select");
+    let selects = |one: &Either| one.read.applies() == Some(ASK);
     let (selects, parted): (Vec<Either>, Vec<Either>) = either.into_iter().partition(selects);
     let several = as_one_rule(analyzer, &made.trees, &parted);
     let from = |made: usize| origin.get(made).map(|(from, _)| *from);
@@ -1642,7 +1640,7 @@ fn joined(checked: &mut Checked, either: Vec<Either>) -> Vec<Diagnostic> {
         let one = queries
             .ok_or_else(|| {
                 Error::Unsupported(
-                    "a select has a premise that means either of several forms, and with one \
+                    "a query has a premise that means either of several forms, and with one \
                      of them it is no query of facts"
                         .into(),
                 )

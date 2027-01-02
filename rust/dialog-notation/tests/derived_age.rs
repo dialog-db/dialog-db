@@ -46,7 +46,7 @@ const TAGGED: &str = r#"
 (deduce {:when #{(_ :grocery/shop ?s) (?i :grocery/shop ?s) (?i :grocery/tag* _)}
          :assert #{(?s :grocery/total (count ?i))}})"#;
 
-const TOTAL: &str = "(select (shop:x :grocery/total ?t))";
+const TOTAL: &str = "(shop:x :grocery/total ?t)";
 
 /// The name of a shop's next item is its label, and a label its headline.
 const NEXT: &str = r#"
@@ -60,8 +60,8 @@ const NEXT: &str = r#"
 (deduce {:when #{(?s :grocery/next ?i) (?i :grocery/name ?n)} :assert #{(?s :grocery/label ?n)}})
 (deduce {:when #{(?s :grocery/label ?l)} :assert #{(?s :grocery/headline ?l)}})"#;
 
-const LABEL: &str = "(select (shop:x :grocery/label ?l))";
-const HEADLINE: &str = "(select (shop:x :grocery/headline ?l))";
+const LABEL: &str = "(shop:x :grocery/label ?l)";
+const HEADLINE: &str = "(shop:x :grocery/headline ?l)";
 
 /// What a thing is in passes its aisle on to it, a relation that reads
 /// itself.
@@ -73,7 +73,7 @@ const INHERITED: &str = r#"
 (assert (item:milk :grocery/in shelf:1))
 (deduce {:when #{(?i :grocery/in ?s) (?s :grocery/aisle ?a)} :assert #{(?i :grocery/aisle ?a)}})"#;
 
-const AISLE: &str = "(select (item:milk :grocery/aisle ?a))";
+const AISLE: &str = "(item:milk :grocery/aisle ?a)";
 
 /// Two rules conclude one label: from the name, and from the nick of what is
 /// bought.
@@ -88,7 +88,7 @@ const CONTESTED: &str = r#"
 (deduce {:when #{(?i :grocery/name ?n)} :assert #{(?i :grocery/label ?n)}})
 (deduce {:when #{(?i :grocery/nick ?n) (?i :grocery/bought _)} :assert #{(?i :grocery/label ?n)}})"#;
 
-const MILK: &str = "(select (item:milk :grocery/label ?l))";
+const MILK: &str = "(item:milk :grocery/label ?l)";
 
 /// The greatest bid is the best one.
 const BIDS: &str = "
@@ -98,7 +98,7 @@ const BIDS: &str = "
 (assert (item:milk :grocery/bid* 9))
 (deduce {:when #{(?i :grocery/bid* ?n-each) (?n = (max ?n-each))} :assert #{(?i :grocery/best ?n)}})";
 
-const BEST: &str = "(select (item:milk :grocery/best ?n))";
+const BEST: &str = "(item:milk :grocery/best ?n)";
 
 /// Three rules conclude one price, two of them the same price from facts of
 /// their own.
@@ -128,7 +128,7 @@ const DERIVED_TWICE_ON_A_CYCLE: &str = "
 (deduce {:when #{(?i :grocery/quote ?n) (?i :grocery/open _)} :assert #{(?i :grocery/price ?n)}})
 (deduce {:when #{(?i :grocery/like ?x) (?x :grocery/price ?n)} :assert #{(?i :grocery/price ?n)}})";
 
-const PRICE: &str = "(select (item:milk :grocery/price ?n))";
+const PRICE: &str = "(item:milk :grocery/price ?n)";
 
 /// The greatest offer of the shops an item is in, which one rule finds by
 /// each of them, or the quote of an item in any.
@@ -385,7 +385,7 @@ async fn it_does_not_see_a_retraction() -> Result<()> {
         ),
         (
             MISSING,
-            "(select (item:milk :grocery/missing ?m))",
+            "(item:milk :grocery/missing ?m)",
             vec![
                 ("(assert (item:milk :grocery/missing false))", "false"),
                 ("(retract (item:milk :grocery/bought true))", "false"),

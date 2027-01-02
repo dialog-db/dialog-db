@@ -22,7 +22,7 @@ const CLAIMS: &str = r#"
 (rule (_ :t/add! {:title ?t}) (assert (t:heard :t/heard* ?t)))
 "#;
 
-const READ: &str = "(select (?e :t/name ?v)) (select (?e :t/tag* ?v)) (select (?e :t/at {?k ?v}))";
+const READ: &str = "(?e :t/name ?v) (?e :t/tag* ?v) (?e :t/at {?k ?v})";
 
 /// What `text` leaves of a branch that holds a name and two tags, or its
 /// refusal, with what is there after.
@@ -229,7 +229,7 @@ async fn it_sends_every_command_that_names_no_entity() -> Result<()> {
         notebook.submit(CLAIMS).await?;
         notebook.submit(text).await?;
         assert_eq!(
-            notebook.submit("(select (?e :t/heard* ?v))").await?.0,
+            notebook.submit("(?e :t/heard* ?v)").await?.0,
             [r#"(t:heard :t/heard* "x")"#, r#"(t:heard :t/heard* "y")"#],
             "{text}"
         );
@@ -253,9 +253,9 @@ async fn it_warns_of_one_value_beside_another() -> Result<()> {
             matches!(said.as_slice(), [said] if said.message.contains("`:t/tag*` of one entity")),
             "{text}: {said:?}"
         );
-        let every = notebook.submit("(select (t:9 :t/tag* ?v))").await?.0;
+        let every = notebook.submit("(t:9 :t/tag* ?v)").await?.0;
         assert_eq!(every.len(), 2, "{text}: {every:?}");
-        left.push(notebook.submit("(select (t:9 :t/tag ?v))").await?.0);
+        left.push(notebook.submit("(t:9 :t/tag ?v)").await?.0);
     }
     assert_eq!(left[0], left[1]);
     Ok(())
@@ -271,7 +271,7 @@ async fn it_keeps_the_order_of_texts() -> Result<()> {
         let text = format!(r#"(assert (t:1 :t/name "{value}"))"#);
         notebook.submit(&text).await?;
     }
-    let read = "(select (?e :t/name ?v))";
+    let read = "(?e :t/name ?v)";
     assert_eq!(notebook.submit(read).await?.0, [r#"(t:1 :t/name "y")"#]);
     notebook.submit(r#"(retract (t:1 :t/name "y"))"#).await?;
     assert!(notebook.submit(read).await?.0.is_empty());

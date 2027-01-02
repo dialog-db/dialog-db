@@ -20,6 +20,9 @@ use dialog_repository::helpers::arrive;
 mod asking;
 use asking::asking;
 
+#[path = "support/row.rs"]
+mod row;
+
 #[path = "support/session.rs"]
 mod session;
 use session::Notebook;
@@ -31,8 +34,13 @@ use spellings::orders;
 /// The subject of each row, `(x:1 :a/n 3)`'s `x:1`.
 fn subjects(rows: &[String]) -> BTreeSet<String> {
     rows.iter()
-        .filter_map(|row| row.trim_start_matches(['(', '[']).split(' ').next())
-        .map(str::to_string)
+        .map(row::value)
+        .filter_map(|row| {
+            row.trim_start_matches(['(', '['])
+                .split(' ')
+                .next()
+                .map(str::to_string)
+        })
         .collect()
 }
 
@@ -128,14 +136,14 @@ impl Replicas {
                  (deduce {{:when #{{{body}}} :assert #{{(?p :out/r{at}* 1)}}}})"
             );
             self.write(&deduce).await?;
-            let select = format!("(select (?p :out/r{at}* _))");
+            let select = format!("(?p :out/r{at}* _)");
             assert_eq!(self.read(&select).await?, set(expected), "{deduce}");
             let concept = format!(
                 "(concept :out/c{at} :the xyz.out/c{at} :as {{:v natural}})
                                    (rule (deduce (?p :out/c{at}* {{:v 1}})) {body})"
             );
             self.write(&concept).await?;
-            let select = format!("(select (?p :out/c{at}* _))");
+            let select = format!("(?p :out/c{at}* _)");
             assert_eq!(self.read(&select).await?, set(expected), "{concept}");
         }
         Ok(())
@@ -194,13 +202,14 @@ async fn it_reads_a_concepts_plain_value_by_a_constant_and_by_a_fold() -> Result
     )
     .await?;
     for (select, expected) in [
-        ("(select (?t :k/w 5))", vec!["x:1"]),
-        ("(select (?t :k/w 3))", vec![]),
-        ("(select (?t :k/s* 3))", vec!["x:1"]),
+        ("(?t :k/w 5)", vec!["x:1"]),
+        ("(?t :k/w 3)", vec![]),
+        ("(?t :k/s* 3)", vec!["x:1"]),
     ] {
         assert_eq!(replicas.read(select).await?, set(&expected), "{select}");
     }
-    let greatest = "(select {:t ?t :v ?v} (?t :k/s* ?each) (?v = (max ?each)))";
+    let greatest =
+        "(query (deduce (my:row :my/row* {:t ?t :v ?v})) (?t :k/s* ?each) (?v = (max ?each)))";
     let (rows, _) = replicas.main.submit(greatest).await?;
     assert_eq!(rows, ["{:t x:1 :v 5}", "{:t x:2 :v 7}"]);
     replicas
@@ -258,10 +267,7 @@ async fn it_filters_a_read_inside_its_own_cycle_by_the_type_written() -> Result<
             &[],
         )
         .await?;
-        assert_eq!(
-            replicas.read("(select (?p :d/p* ?v))").await?,
-            set(&["t:a"])
-        );
+        assert_eq!(replicas.read("(?p :d/p* ?v)").await?, set(&["t:a"]));
     }
     Ok(())
 }
@@ -355,7 +361,7 @@ async fn it_compares_a_written_number_with_a_derived_float() -> Result<()> {
         (":o/not* ?v", set(&["n:1", "n:3"])),
         (":k/read* {:v ?v}", set(&["n:2"])),
     ] {
-        let select = format!("(select (?t {relation}))");
+        let select = format!("(?t {relation})");
         assert_eq!(replicas.read(&select).await?, found, "{select}");
     }
     Ok(())
@@ -404,8 +410,8 @@ async fn it_reads_one_value_by_claim_one_as_the_facts_do() -> Result<()> {
             .await?;
         for select in [
             asking(&body),
-            format!("(select (?q :o/{name}* ?y))"),
-            format!("(select (?q :k/{name}* {{:v ?y}}))"),
+            format!("(?q :o/{name}* ?y)"),
+            format!("(?q :k/{name}* {{:v ?y}})"),
         ] {
             assert_eq!(
                 replicas.read(&select).await?,

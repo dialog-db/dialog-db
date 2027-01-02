@@ -114,15 +114,15 @@ async fn it_keeps_a_formula_result_concluded_into_a_float_field() -> Result<()> 
     ])
     .await?;
     for read in [
-        "(select (?p :wide/f ?v))",
-        "(select (?p :wide/g ?v))",
-        "(select (?p :dst/f2 ?v))",
-        "(select (?p :dst/g2 ?v))",
+        "(?p :wide/f ?v)",
+        "(?p :wide/g ?v)",
+        "(?p :dst/f2 ?v)",
+        "(?p :dst/g2 ?v)",
     ] {
         let row = one(&mut notebook, read).await?;
         assert!(row.ends_with(" 0.6)"), "{read}: {row}");
     }
-    let (rows, _) = notebook.submit("(select (?p :dst/g2 0.6))").await?;
+    let (rows, _) = notebook.submit("(?p :dst/g2 0.6)").await?;
     assert_eq!(subjects(&rows), ["x:1"]);
     Ok(())
 }
@@ -170,7 +170,7 @@ async fn it_refuses_a_wider_read_flowing_into_a_sized_field() -> Result<()> {
                 ),
                 "{document}: {submitted:?}"
             );
-            for after in ["(select (?p :wide/n ?v))", "(select (?p :app/page ?h))"] {
+            for after in ["(?p :wide/n ?v)", "(?p :app/page ?h)"] {
                 let (rows, _) = notebook.submit(after).await?;
                 assert!(rows.is_empty(), "{document} then {after}: {rows:?}");
             }
@@ -206,7 +206,7 @@ async fn it_reads_a_peers_float_under_unless_in_a_view() -> Result<()> {
             dialog_query::Value::Float(0.1),
         )
         .await?;
-        let (rows, _) = notebook.submit("(select (?p :app/page ?v))").await?;
+        let (rows, _) = notebook.submit("(?p :app/page ?v)").await?;
         assert_eq!(subjects(&rows), answer, "{view}: {rows:?}");
     }
     Ok(())
@@ -224,7 +224,7 @@ async fn it_draws_a_peers_float_arriving_in_a_subscription() -> Result<()> {
     .await?;
     let mut page = notebook
         .page(
-            "(select (x:1 :app/page {:html ?h}))",
+            "(x:1 :app/page {:html ?h})",
             dialog_html::StringHost::default(),
         )
         .await?;

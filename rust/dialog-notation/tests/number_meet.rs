@@ -145,20 +145,20 @@ async fn it_matches_two_number_types_by_exact_value_in_every_spelling() -> Resul
                         format!(
                             "(concept :d{rule}/any :the xyz.d{rule}/any :as any)\n(rule (deduce (?p :d{rule}/any ?p)) {body})"
                         ),
-                        format!("(select (?p :d{rule}/any ?q))"),
+                        format!("(?p :d{rule}/any ?q)"),
                     ),
                     (
                         format!(
                             "(concept :r{rule}/any :the xyz.r{rule}/any :as any)\n(rule (deduce (?p :r{rule}/any ?x)) {body})"
                         ),
-                        format!("(select (?p :r{rule}/any ?q))"),
+                        format!("(?p :r{rule}/any ?q)"),
                     ),
                     (
                         format!(
                             "(concept :c{rule}/k :the demo.c{rule}/k :as {{:x any}})
                                  (rule (deduce (?p :c{rule}/k {{:x ?x}})) {body})"
                         ),
-                        format!("(select (?p :c{rule}/k {{:x ?v}}))"),
+                        format!("(?p :c{rule}/k {{:x ?v}})"),
                     ),
                 ] {
                     let (_, said) = notebook.submit(&install).await?;
@@ -193,14 +193,14 @@ async fn it_concludes_the_number_both_reads_hold() -> Result<()> {
         )
         .await?;
     assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
-    let (rows, _) = notebook.submit("(select (?p :dst/n ?x))").await?;
+    let (rows, _) = notebook.submit("(?p :dst/n ?x)").await?;
     assert_eq!(subjects(&rows), set(&["x:1", "x:2"]), "{rows:?}");
     assert!(
         rows.iter()
             .any(|row| row.starts_with("(x:1") && row.ends_with(" 3)")),
         "{rows:?}"
     );
-    let (rows, _) = notebook.submit("(select (?p :dst/i ?x))").await?;
+    let (rows, _) = notebook.submit("(?p :dst/i ?x)").await?;
     assert_eq!(subjects(&rows), set(&["x:1", "x:2", "x:3"]), "{rows:?}");
     assert!(
         rows.iter()
@@ -235,20 +235,20 @@ async fn it_answers_each_rule_alike_after_later_rules_are_installed() -> Result<
                 format!(
                     "(concept :d{rule}/any :the xyz.d{rule}/any :as any)\n(rule (deduce (?p :d{rule}/any ?p)) {body})"
                 ),
-                format!("(select (?p :d{rule}/any ?q))"),
+                format!("(?p :d{rule}/any ?q)"),
             ),
             (
                 format!(
                     "(concept :r{rule}/any :the xyz.r{rule}/any :as any)\n(rule (deduce (?p :r{rule}/any ?x)) {body})"
                 ),
-                format!("(select (?p :r{rule}/any ?q))"),
+                format!("(?p :r{rule}/any ?q)"),
             ),
             (
                 format!(
                     "(concept :c{rule}/k :the demo.c{rule}/k :as {{:x any}})
                          (rule (deduce (?p :c{rule}/k {{:x ?x}})) {body})"
                 ),
-                format!("(select (?p :c{rule}/k {{:x ?v}}))"),
+                format!("(?p :c{rule}/k {{:x ?v}})"),
             ),
         ] {
             let (_, said) = notebook.submit(&install).await?;
@@ -457,9 +457,9 @@ async fn it_joins_a_concluded_relation_by_exact_value() -> Result<()> {
                     rule += 1;
                 }
                 let reads: [(&str, Read); 3] = [
-                    ("deduce", |k| format!("(select (?q :k{k}/v* ?p))")),
-                    ("rule", |k| format!("(select (?q :k{k}/vr ?y))")),
-                    ("concept", |k| format!("(select (?q :c{k}/k {{:y ?y}}))")),
+                    ("deduce", |k| format!("(?q :k{k}/v* ?p)")),
+                    ("rule", |k| format!("(?q :k{k}/vr ?y)")),
+                    ("concept", |k| format!("(?q :c{k}/k {{:y ?y}})")),
                 ];
                 for (shape, read) in reads {
                     let found = normalized(
@@ -512,24 +512,39 @@ async fn it_joins_a_concluded_relation_by_exact_value() -> Result<()> {
     // The joins the review found answering a floored float.
     for (read, expected) in [
         (
-            "(select [?q ?y] (?q :a/n ?y) (?p :df/v ?y))",
+            "(query (deduce (my:row :my/row* [?q ?y])) (?q :a/n ?y) (?p :df/v ?y))",
             set(&["n:1", "n:3"]),
         ),
         (
-            "(select [?p ?y] (?p :df/v ?y) (?q :a/n ?y))",
+            "(query (deduce (my:row :my/row* [?p ?y])) (?p :df/v ?y) (?q :a/n ?y))",
             set(&["f:1", "f:3"]),
         ),
-        ("(select [n:2 ?y] (n:2 :a/n ?y) (?p :df/v ?y))", set(&[])),
-        ("(select [?q ?y] (?q :a/i ?y) (?p :df/v ?y))", set(&["i:1"])),
-        ("(select [?p ?y] (?p :df/v ?y) (?q :a/i ?y))", set(&["f:1"])),
-        ("(select [z:9 ?y] (z:9 :a/n ?y) (?p :df/v ?y))", set(&[])),
-        ("(select [?p ?y] (?p :df/v ?y) (z:9 :dn/v ?y))", set(&[])),
         (
-            "(select [z:9 ?y] (z:9 :a/n ?y) (?p :di/v ?y))",
+            "(query (deduce (my:row :my/row* [n:2 ?y])) (n:2 :a/n ?y) (?p :df/v ?y))",
+            set(&[]),
+        ),
+        (
+            "(query (deduce (my:row :my/row* [?q ?y])) (?q :a/i ?y) (?p :df/v ?y))",
+            set(&["i:1"]),
+        ),
+        (
+            "(query (deduce (my:row :my/row* [?p ?y])) (?p :df/v ?y) (?q :a/i ?y))",
+            set(&["f:1"]),
+        ),
+        (
+            "(query (deduce (my:row :my/row* [z:9 ?y])) (z:9 :a/n ?y) (?p :df/v ?y))",
+            set(&[]),
+        ),
+        (
+            "(query (deduce (my:row :my/row* [?p ?y])) (?p :df/v ?y) (z:9 :dn/v ?y))",
+            set(&[]),
+        ),
+        (
+            "(query (deduce (my:row :my/row* [z:9 ?y])) (z:9 :a/n ?y) (?p :di/v ?y))",
             set(&["z:9"]),
         ),
         (
-            "(select [?q ?y] (?q :a/n ?y) (?p :dm/v* ?y))",
+            "(query (deduce (my:row :my/row* [?q ?y])) (?q :a/n ?y) (?p :dm/v* ?y))",
             set(&["n:1", "n:3"]),
         ),
     ] {
@@ -538,9 +553,9 @@ async fn it_joins_a_concluded_relation_by_exact_value() -> Result<()> {
             wrong.push(format!("{read}: {found:?}, not {expected:?}"));
         }
     }
-    let reported = rows(&mut notebook, "(select (?p :df/v ?y))").await?;
+    let reported = rows(&mut notebook, "(?p :df/v ?y)").await?;
     if !reported.iter().any(|row| row == "(f:2 :df/v 4.3)") {
-        wrong.push(format!("(select (?p :df/v ?y)) reports {reported:?}"));
+        wrong.push(format!("(?p :df/v ?y) reports {reported:?}"));
     }
     assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
     Ok(())
@@ -650,7 +665,7 @@ async fn it_concludes_a_met_number_into_either_of_its_types() -> Result<()> {
             ))
             .await?;
         assert_eq!(
-            answered(&mut notebook, &format!("(select (?p :w{at}/v* ?v))")).await?,
+            answered(&mut notebook, &format!("(?p :w{at}/v* ?v)")).await?,
             set(subjects),
             "{body}"
         );
@@ -659,7 +674,7 @@ async fn it_concludes_a_met_number_into_either_of_its_types() -> Result<()> {
         .submit("(rule (deduce (?p :h/i ?y)) (?p :a/i ?x) (?p :a/f ?y) (?x = ?y))")
         .await?;
     assert_eq!(
-        answered(&mut notebook, "(select (?p :h/i ?v))").await?,
+        answered(&mut notebook, "(?p :h/i ?v)").await?,
         set(&["x:1", "x:2", "x:3"])
     );
     Ok(())
@@ -678,22 +693,22 @@ async fn it_concludes_a_tied_number_in_a_deduce_as_the_narrower_type() -> Result
         (
             "any",
             "(?p :a/i ?x) (?p :a/f ?y) (?x = ?y)",
-            "(select (?p :h{at}/v ?v))",
+            "(?p :h{at}/v ?v)",
         ),
         (
             "integer",
             "(?p :a/i ?x) (?p :a/f ?y) (?x = ?y)",
-            "(select (?p :h{at}/v ?v))",
+            "(?p :h{at}/v ?v)",
         ),
         (
             "integer",
             "(?p :a/n ?x) (?p :a/f ?y) (?y = ?x)",
-            "(select (?p :h{at}/v ?v))",
+            "(?p :h{at}/v ?v)",
         ),
         (
             "natural",
             "(?p :a/n ?x) (?p :a/i ?y) (?x = ?y)",
-            "(select (?p :h{at}/v ?v))",
+            "(?p :h{at}/v ?v)",
         ),
     ]
     .into_iter()
@@ -763,7 +778,7 @@ async fn it_keeps_a_deduce_tie_to_a_number_exact() -> Result<()> {
                 continue;
             }
         }
-        let concluded = answered(&mut notebook, &format!("(select (?p :k{at}/v ?v))")).await?;
+        let concluded = answered(&mut notebook, &format!("(?p :k{at}/v ?v)")).await?;
         if selected != set(&["x:1"]) || concluded != selected {
             wrong.push(format!(
                 "{document}: select {selected:?}, deduce {concluded:?}"

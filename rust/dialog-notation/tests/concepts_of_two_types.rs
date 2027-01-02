@@ -3,6 +3,9 @@
 //! answers that definition alone, and one that names none answers both,
 //! whichever came first and however each came.
 
+#[path = "support/row.rs"]
+mod row;
+
 use anyhow::{Result, anyhow};
 use dialog_corpus::Changes;
 use dialog_notation::apply::Writer;
@@ -106,7 +109,7 @@ impl<E: Writer> Desk<'_, E> {
         let mut rows = Vec::new();
         for form in applied.answers.forms {
             let answered = form.answered.map_err(|error| anyhow!("{text}: {error}"))?;
-            rows.extend(answered.iter().map(ToString::to_string));
+            rows.extend(answered.iter().map(row::value));
         }
         rows.sort();
         Ok(rows)
@@ -186,9 +189,9 @@ async fn stands_apart<E: Writer>(desk: Desk<'_, E>, way: usize, turned: bool) ->
         }
     }
     for (select, count) in [
-        ("(select (?t :todo/card {:v ?x}))", 3),
-        ("(select (?t :todo/rank* ?x))", 4),
-        ("(select (?t :todo/one ?x))", 3),
+        ("(?t :todo/card {:v ?x})", 3),
+        ("(?t :todo/rank* ?x)", 4),
+        ("(?t :todo/one ?x)", 3),
     ] {
         let found = desk.submit(select).await?;
         if found.len() != count {
@@ -233,9 +236,9 @@ async fn stands_apart_by_claim<E: Writer>(
     }
     let mut wrong = Vec::new();
     for (at, (name, read)) in [
-        (":todo/card", "(select (?t :todo/card {:v ?x}))"),
-        (":todo/rank*", "(select (?t :todo/rank* ?x))"),
-        (":todo/one", "(select (?t :todo/one ?x))"),
+        (":todo/card", "(?t :todo/card {:v ?x})"),
+        (":todo/rank*", "(?t :todo/rank* ?x)"),
+        (":todo/one", "(?t :todo/one ?x)"),
     ]
     .into_iter()
     .enumerate()
@@ -374,7 +377,7 @@ async fn it_makes_one_rule_of_a_read_of_both() -> Result<()> {
     desk.submit(&claims).await?;
     desk.submit(number).await?;
     desk.submit(reader).await?;
-    let select = "(select (?t :k/copy* ?x))";
+    let select = "(?t :k/copy* ?x)";
     let numbers = ["(todo:1 :k/copy* 3)", "(todo:3 :k/copy* 5)"];
     assert_eq!(desk.submit(select).await?, numbers);
     desk.defined(&claims, 2, [text, text]).await?;

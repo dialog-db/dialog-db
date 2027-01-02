@@ -285,7 +285,7 @@ async fn it_answers_a_listed_fallback() -> Result<()> {
                ({:value ?u :default :todo} coalesce ?v))",
         )
         .await?;
-    let mut answers = notebook.submit("(select (?t :out/v* ?v))").await?.0;
+    let mut answers = notebook.submit("(?t :out/v* ?v)").await?.0;
     answers.sort();
     assert_eq!(answers, ["(t:1 :out/v* :todo)", "(t:2 :out/v* :done)"]);
     Ok(())
@@ -609,7 +609,7 @@ async fn it_runs_what_a_refusal_says_to_write() -> Result<()> {
             ":out/v*"
         };
         let mut held: Vec<String> = notebook
-            .submit(&format!("(select (?t {head} ?v))"))
+            .submit(&format!("(?t {head} ?v)"))
             .await?
             .0
             .iter()

@@ -20,7 +20,7 @@ use crate::phase::document::UNINSTALL;
 use crate::primitive::QUOTE;
 #[cfg(feature = "repository")]
 use crate::supplied::stored::written::Sources;
-use crate::syntax::WHILE;
+use crate::syntax::{ASK, WHILE};
 #[cfg(feature = "repository")]
 use crate::syntax_rules::{Origin, Origins};
 use crate::written::{Path, Segment, Written};
@@ -56,6 +56,9 @@ pub struct Checked {
     /// The claims the document makes and takes back that give way to another
     /// it makes of the name: neither stored nor in force.
     pub(crate) given_up: BTreeSet<Entity>,
+    /// Each form that asks whether the one fact it says holds, with that fact.
+    #[cfg(feature = "repository")]
+    pub(crate) whether: BTreeMap<usize, Syntax>,
     /// Whether the document was checked whole, by [`check`]: a refusal
     /// of any form refuses every form. False for [`check_forms`], where
     /// a refusal refuses its own form alone.
@@ -271,6 +274,10 @@ impl Checked {
                 step_forms: Vec::new(),
                 repeats: Vec::new(),
                 given_up: BTreeSet::new(),
+                #[cfg(feature = "repository")]
+                whether: (parsed.trees.iter().enumerate())
+                    .filter_map(|(at, tree)| Some((at, crate::phase::ask::whether(tree)?.clone())))
+                    .collect(),
                 whole: true,
                 declarations: Vec::new(),
                 declaration_forms: Vec::new(),
@@ -546,7 +553,7 @@ fn check_taken(analyzer: &Analyzer, parsed: crate::parse::Parsed) -> Checked {
                 rules
                     .entry(*origin)
                     .or_default()
-                    .extend(crate::relate::rules(&compiled));
+                    .extend(crate::relate::rules(&compiled, trees.get(*origin)));
                 checked
                     .diagnostics
                     .extend(warned(&compiled, &trees, *origin));
@@ -930,16 +937,21 @@ fn silenced(checked: &mut Checked, trees: &[Syntax], analyzer: &Analyzer) {
     }
 }
 
-/// Each query of a `select` whose report is a fact, `(select (?t
-/// :todo/item {…}) …)`, said as that fact: its rows are the facts an
-/// author could write back (A5). A select of the older spelling reports
-/// no fact and is said as before.
+/// Each question said as what its author could write back (A5): a fact asked
+/// by itself, `(?t :todo/item {…})`, as that fact, and a `(query …)` as what it
+/// concludes.
 fn said(steps: &mut [Step], forms: &[usize], trees: &[Syntax]) {
     for (step, at) in steps.iter_mut().zip(forms) {
         let Some(tree) = trees.get(*at) else {
             continue;
         };
-        if tree.applies() != Some("select") {
+        if let Some(facts) = crate::phase::query::shown(tree) {
+            if let Step::Query(query) = step {
+                query.shows(&facts);
+            }
+            continue;
+        }
+        if tree.applies() != Some(ASK) {
             continue;
         }
         let Some(first) = tree.operand().and_then(|operand| operand.items.first()) else {
@@ -949,7 +961,6 @@ fn said(steps: &mut [Step], forms: &[usize], trees: &[Syntax]) {
         match step {
             Step::Query(query) => {
                 query.said = relations;
-                query.answer = crate::phase::answer::template(tree);
             }
             // A subscription reports one relation, the shape it keeps.
             Step::Subscribed(subscription) => {
@@ -1449,7 +1460,7 @@ fn read_forms(
         let mut rules: BTreeMap<usize, BTreeSet<dialog_corpus::Entity>> = BTreeMap::new();
         for (origin, _, steps) in &compiled {
             let of = rules.entry(*origin).or_default();
-            of.extend(crate::relate::rules(steps));
+            of.extend(crate::relate::rules(steps, trees.get(*origin)));
         }
         let defined = checked.defined(rules, &analysis.repeats);
         let (said, diagnostics) =
@@ -1652,7 +1663,8 @@ fn names(trees: &[Syntax]) -> BTreeMap<String, String> {
 
 /// Each form of `steps` whose report relation is named as one of an
 /// earlier form's is, after another site: the two would derive into one
-/// relation, and the later is refused, naming both.
+/// relation, and the later is refused, naming both. And each query that
+/// takes away what it gives ([`Error::TestsItself`]).
 fn clashes<'s>(
     steps: impl IntoIterator<Item = (&'s Step, usize)>,
     trees: &[Syntax],
@@ -1661,7 +1673,23 @@ fn clashes<'s>(
     let mut named: BTreeMap<String, (String, usize)> = BTreeMap::new();
     let mut shapes: BTreeMap<String, usize> = BTreeMap::new();
     let mut clashes = Vec::new();
+    let mut untrue: BTreeSet<usize> = BTreeSet::new();
     for (step, origin) in steps {
+        // The engine refuses such a rule where it is saved, and a query's is
+        // not, so it is asked here.
+        let laid: &[dialog_query::DeductiveRule] = match step {
+            Step::Deduce(rule) => std::slice::from_ref(&***rule),
+            Step::Query(query) => &query.laid,
+            _ => &[],
+        };
+        let asks = trees.get(origin).and_then(Syntax::applies) == Some(crate::syntax::QUERY);
+        if asks
+            && (laid.iter())
+                .any(|rule| dialog_query::session::ProgramAnalysis::tests_itself(rule).is_some())
+            && untrue.insert(origin)
+        {
+            clashes.push((origin, Error::TestsItself(form(origin))));
+        }
         // Two views of one relation in one document: a page draws one, and
         // no form is before another.
         if let Step::Shaped(shaped) = step
@@ -1761,23 +1789,19 @@ mod tests {
                 let _ = tree.value();
             }
             for deep in [
-                format!("(select (xyz.note {{:of ?n :v {}}}))", list(DEPTH)),
-                format!("(select (xyz.note {{:of ?n :v {}}}))", quoted(DEPTH)),
+                format!("(xyz.note {{:of ?n :v {}}})", list(DEPTH)),
+                format!("(xyz.note {{:of ?n :v {}}})", quoted(DEPTH)),
                 format!("{}x{}", "(".repeat(2000), ")".repeat(2000)),
             ] {
                 let analyzer = Analyzer::new()?;
-                let checked = check(
-                    &analyzer,
-                    &format!("{deep}\n(select (xyz.a {{:of ?a :n ?n}}))"),
-                );
+                let checked = check(&analyzer, &format!("{deep}\n(xyz.a {{:of ?a :n ?n}})"));
                 let refusals: Vec<&Diagnostic> = checked.refusals().collect();
                 assert!(
                     matches!(refusals.as_slice(), [refused] if matches!(&refused.refusal, Some(Error::Read(why)) if why.contains("nested"))
                         && refused.span.is_some()),
                     "{refusals:?}"
                 );
-                let parsed =
-                    crate::parse_document(&format!("{deep}\n(select (xyz.a {{:of ?a :n ?n}}))"));
+                let parsed = crate::parse_document(&format!("{deep}\n(xyz.a {{:of ?a :n ?n}})"));
                 assert_eq!(parsed.trees.len(), 1, "the form beside it is read");
             }
             Ok(())
@@ -1843,18 +1867,18 @@ mod tests {
             assert!(checked.steps.is_empty(), "{text}");
         }
         for text in [
-            "(concept :q/total :the report.quarterly/total :as natural) (select (?x :q/total ?y))",
-            "(concept :l/name :the concept.list/name :as text) (select (?x :l/name ?y))",
-            "(concept :a/n :the xyz.a/n :as natural) (select (?a.b :a/n ?n))",
-            "(concept :a/n :the xyz.a/n :as natural) (select (?a :a/n ?view-of))",
-            "(concept :a/n :the xyz.a/n :as natural) (select (?a :a/n ?source-key))",
-            "(concept :a/n :the xyz.a/n :as natural) (concept :a/m :the xyz.a/m :as natural) (select (?a :a/n ?collect-0 :a/m ?query-row))",
-            "(concept :meta/description :the syntax.meta/description :as text) (select (?rule :meta/description ?text))",
+            "(concept :q/total :the report.quarterly/total :as natural) (?x :q/total ?y)",
+            "(concept :l/name :the concept.list/name :as text) (?x :l/name ?y)",
+            "(concept :a/n :the xyz.a/n :as natural) (?a.b :a/n ?n)",
+            "(concept :a/n :the xyz.a/n :as natural) (?a :a/n ?view-of)",
+            "(concept :a/n :the xyz.a/n :as natural) (?a :a/n ?source-key)",
+            "(concept :a/n :the xyz.a/n :as natural) (concept :a/m :the xyz.a/m :as natural) (?a :a/n ?collect-0 :a/m ?query-row)",
+            "(concept :meta/description :the syntax.meta/description :as text) (?rule :meta/description ?text)",
             // The engine's own `dialog.node` shares a string prefix with
             // `dialog.n` and no segment: the notation leaves it alone.
-            "(concept :probe/node :the dialog.node.probe/node :as entity) (select (?c :probe/node ?node))",
+            "(concept :probe/node :the dialog.node.probe/node :as entity) (?c :probe/node ?node)",
             // Nothing under the namespace the notation had is its own.
-            "(concept :sel/n :the dialog.notation.select/n :as natural) (select (?x :sel/n ?y))",
+            "(concept :sel/n :the dialog.notation.select/n :as natural) (?x :sel/n ?y)",
         ] {
             let analyzer = Analyzer::new()?;
             let checked = check(&analyzer, text);
@@ -1877,8 +1901,8 @@ mod tests {
         // The reader never reads a `[` in a variable, so no document
         // writes a variable the notation makes.
         for text in [
-            "(concept :a/v :the xyz.a/v :as natural) (select (?x[1] :a/v 1))",
-            "(concept :a/v :the xyz.a/v :as natural) (select (?[q1]x :a/v 1))",
+            "(concept :a/v :the xyz.a/v :as natural) (?x[1] :a/v 1)",
+            "(concept :a/v :the xyz.a/v :as natural) (?[q1]x :a/v 1)",
         ] {
             assert!(
                 crate::parse(text)
@@ -1898,11 +1922,15 @@ mod tests {
             "(concept :a/n :the xyz.a/n :as natural) (concept :b/m :the xyz.b/m :as natural)";
         let checked = check(
             &Analyzer::new()?,
-            &format!("{claims} (select [?a ?n] (?a :a/n ?n) (unless (?a :b/m ?a.b)))"),
+            &format!(
+                "{claims} (query (deduce (my:row :my/row* [?a ?n])) (?a :a/n ?n) (unless (?a :b/m ?a.b)))"
+            ),
         );
         let plain = check(
             &Analyzer::new()?,
-            &format!("{claims} (select [?a ?n] (?a :a/n ?n) (unless (?a :b/m ?ab)))"),
+            &format!(
+                "{claims} (query (deduce (my:row :my/row* [?a ?n])) (?a :a/n ?n) (unless (?a :b/m ?ab)))"
+            ),
         );
         assert_eq!(
             checked.refusals().count(),
@@ -1927,8 +1955,8 @@ mod tests {
              (concept :b/n :the xyz.b/n :as natural)
              (concept :c/n :the xyz.c/n :as natural)
              (concept :d/n :the xyz.d/n :as natural)
-             (select {:a ?a :n ?n} (?a :a/n ?n) (?b :b/n ?n))
-             (select {:a ?a :n ?n} (?a :c/n ?n) (?b :d/n ?n))",
+             (query (deduce (my:row :my/row* {:a ?a :n ?n})) (?a :a/n ?n) (?b :b/n ?n))
+             (query (deduce (my:row :my/row* {:a ?a :n ?n})) (?a :c/n ?n) (?b :d/n ?n))",
         );
         drop(short);
         let refusals: Vec<&Diagnostic> = checked.refusals().collect();
@@ -2011,8 +2039,9 @@ mod tests {
             Error::MisplacedSaid(_) => "misplaced-said",
             Error::NameWithin(_) => "name-within",
             Error::Unknown(_) => "unknown",
+            Error::TestsItself(_) => "tests-itself",
             Error::Unshown(..) => "unshown",
-            Error::Conditioned(..) => "conditioned",
+            Error::Bare(..) => "bare",
             Error::SeveralUnless(..) => "several-unless",
             Error::Lacking(..) => "lacking",
             Error::Beyond(..) => "beyond",
@@ -2122,7 +2151,6 @@ mod tests {
             Error::Ambiguous(..) => "ambiguous",
             Error::TwoMeanings(..) => "two-meanings",
             Error::PremisedWrite(_) => "premised-write",
-            Error::Bare(..) => "bare",
             Error::Retired(..) => "retired",
         }
     }
@@ -2159,7 +2187,7 @@ mod tests {
                 "(concept :task/item :the demo.task/item :as {:title text})
                  (rule (deduce (?t :task/item {:title ?x})) (?t :todo/text ?x))",
                 "(rule (deduce (?t :out/n ?x)) (?t :task/item {:title ?x}))",
-                "(select (?t :task/item {:title ?x}))",
+                "(?t :task/item {:title ?x})",
             ],
             // A concept over another concept beside what reads it.
             vec![
@@ -2168,7 +2196,7 @@ mod tests {
                  (rule (deduce (?a :alt/card {:text ?x})) (?a :alt/text ?x))",
                 "(concept :doc/plain :the demo.doc/plain :as {:text any})
                  (rule (deduce (?d :doc/plain {:text ?x})) (?d :alt/card {:text ?x}))",
-                "(select (?d :doc/plain {:text ?x}))",
+                "(?d :doc/plain {:text ?x})",
             ],
         ];
         for forms in documents {
@@ -2367,7 +2395,7 @@ mod tests {
 
         let unknown = check(
             &analyzer,
-            "(concept :a/n :the xyz.a/n :as natural)\n(select {:a ?a :n ?n} (?a :a/n ?n)\n  (frobnicate ?a))",
+            "(concept :a/n :the xyz.a/n :as natural)\n(query (deduce (my:row :my/row* {:a ?a :n ?n})) (?a :a/n ?n)\n  (frobnicate ?a))",
         );
         let [refused] = unknown.diagnostics.as_slice() else {
             panic!("one refusal: {:?}", unknown.diagnostics);
@@ -2384,7 +2412,7 @@ mod tests {
 
         let unsupported = check(
             &analyzer,
-            "(concept :a/n :the xyz.a/n :as natural)\n  (select {:a ?a :n ?n} (?a :a/n ?n) (?n like \"x\"))",
+            "(concept :a/n :the xyz.a/n :as natural)\n  (query (deduce (my:row :my/row* {:a ?a :n ?n})) (?a :a/n ?n) (?n like \"x\"))",
         );
         let [refused] = unsupported.diagnostics.as_slice() else {
             panic!("one refusal: {:?}", unsupported.diagnostics);
@@ -2426,7 +2454,7 @@ mod tests {
         let analyzer = Analyzer::new()?;
         let refused = check(
             &analyzer,
-            "(concept :item/n :the xyz.a/n :as natural)\n(select {:a ?a :n ?n} (?a :item/n ?n) (?n like \"x\"))",
+            "(concept :item/n :the xyz.a/n :as natural)\n(query (deduce (my:row :my/row* {:a ?a :n ?n})) (?a :item/n ?n) (?n like \"x\"))",
         );
         assert!(matches!(
             refused
@@ -2436,7 +2464,7 @@ mod tests {
             Some(Error::UnknownFormula(..))
         ));
         assert!(refused.steps.is_empty());
-        let after = check(&analyzer, "(select (?i :item/n ?n))");
+        let after = check(&analyzer, "(?i :item/n ?n)");
         assert!(matches!(
             after
                 .refusals()
@@ -2575,7 +2603,7 @@ mod tests {
         );
         // Applied, what the other forms defined is in force.
         analyzer.applied(&checked);
-        let after = check(&analyzer, "(select (?t :todo/item {:text ?x :list ?l}))");
+        let after = check(&analyzer, "(?t :todo/item {:text ?x :list ?l})");
         assert_eq!(after.refusals().count(), 0);
         Ok(())
     }
@@ -2586,7 +2614,7 @@ mod tests {
     fn it_keeps_the_other_forms_of_a_document_the_compiler_refuses_a_form_of() -> Result<(), Error>
     {
         let text = "(concept :item/n :the xyz.a/n :as natural)
-(select {:a ?a :n ?n} (?a :item/n ?n) (?n like \"x\"))
+(query (deduce (my:row :my/row* {:a ?a :n ?n})) (?a :item/n ?n) (?n like \"x\"))
 (assert (item:1 :item/n 1))
 ";
         let checked = check_forms(&Analyzer::new()?, text);
@@ -2608,8 +2636,9 @@ mod tests {
     fn it_quotes_the_authors_form_form_by_form_as_whole() -> Result<(), Error> {
         let claims = "(concept :list/name :the xyz.list/name :as text)
                       (concept :list/label :the xyz.list/label :as text)";
-        let text =
-            format!("{claims} (select [?l ?n] (?l :list/name ?n) (unless (?l :list/label ?q)))");
+        let text = format!(
+            "{claims} (query (deduce (my:row :my/row* [?l ?n])) (?l :list/name ?n) (unless (?l :list/label ?q)))"
+        );
         let said = |checked: Checked| {
             checked
                 .diagnostics
@@ -2664,9 +2693,9 @@ mod tests {
         let counts =
             "(rule (deduce (?t :app-c/n ?n)) (?t :b/n ?n) (?t :b/m ?each) (?m = (count ?each)))";
         // Two rules, the second of which the compiler refuses.
-        let refused = "(select {:t ?t :n ?n} (?t :b/n ?n) (?t :b/m ?each) (?m = (count ?each)) (unless (?t :b/o ?q)))";
+        let refused = "(query (deduce (my:row :my/row* {:t ?t :n ?n})) (?t :b/n ?n) (?t :b/m ?each) (?m = (count ?each)) (unless (?t :b/o ?q)))";
         let plain = "(rule (deduce (?t :c/o ?o)) (?t :b/o ?o))";
-        let select = "(select (?t :b/m ?m))";
+        let select = "(?t :b/m ?m)";
         // One whose value is a shape, by which every form is compiled again.
         let shape =
             "(rule (deduce (?t :app-c/v {:l [... (distinct ?n)]})) (?t :b/m _) (?t :b/n* ?n))";
@@ -2730,7 +2759,7 @@ mod tests {
     /// form.
     #[test]
     fn it_says_a_compile_refusal_once_per_form() -> Result<(), Error> {
-        let text = "(concept :b/n :the xyz.b/Name :as text) (select (?t :b/n ?n))";
+        let text = "(concept :b/n :the xyz.b/Name :as text) (?t :b/n ?n)";
         for checked in [
             check(&Analyzer::new()?, text),
             check_forms(&Analyzer::new()?, text),
@@ -2796,7 +2825,9 @@ mod tests {
         for at in 0..50 {
             let select = check(
                 &analyzer,
-                &format!("(select [?t (max ?v)] (?t :c/v* ?v) (?v = {at}))"),
+                &format!(
+                    "(query (deduce (my:row :my/row* [?t (max ?v)])) (?t :c/v* ?v) (?v = {at}))"
+                ),
             );
             assert!(
                 select.refusals().next().is_none(),

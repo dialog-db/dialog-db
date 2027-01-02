@@ -77,9 +77,9 @@ async fn it_reads_an_edition_under_every_type_a_stored_number_is_read_under() ->
         ("text", vec![]),
         ("entity", vec![]),
     ] {
-        let derived = format!("(select (?r :rev/{kind} ?e))");
+        let derived = format!("(?r :rev/{kind} ?e)");
         assert_eq!(values(&mut notebook, &derived).await?, expected, "{kind}");
-        let stored = format!("(select (?r :st/{kind} ?e))");
+        let stored = format!("(?r :st/{kind} ?e)");
         assert_eq!(
             values(&mut notebook, &stored).await?,
             expected[..expected.len().min(4)],
@@ -98,18 +98,10 @@ const REVISIONS: &str = "(concept :rev/edition :the dialog.revision/edition :as 
 async fn it_reads_an_edition_in_a_concept_and_in_a_rule() -> Result<()> {
     let mut notebook = written().await?;
     notebook.submit(REVISIONS).await?;
-    let made = rows(
-        &mut notebook,
-        "(select (?r :rev/made {:edition ?e :issuer ?i}))",
-    )
-    .await?;
+    let made = rows(&mut notebook, "(?r :rev/made {:edition ?e :issuer ?i})").await?;
     // The concept's own definition is a revision too.
     assert_eq!(made.len(), 4, "{made:?}");
-    let one = rows(
-        &mut notebook,
-        "(select (?r :rev/made {:edition 1 :issuer ?i}))",
-    )
-    .await?;
+    let one = rows(&mut notebook, "(?r :rev/made {:edition 1 :issuer ?i})").await?;
     assert_eq!(one.len(), 1, "{one:?}");
 
     notebook
@@ -118,7 +110,7 @@ async fn it_reads_an_edition_in_a_concept_and_in_a_rule() -> Result<()> {
              (rule (deduce (x:1 :rev/late* ?e)) (_ :rev/edition ?e) (?e > 0))",
         )
         .await?;
-    let late = values(&mut notebook, "(select (x:1 :rev/late* ?e))").await?;
+    let late = values(&mut notebook, "(x:1 :rev/late* ?e)").await?;
     assert_eq!(late[..2], ["1", "2"], "{late:?}");
     Ok(())
 }
@@ -128,20 +120,16 @@ async fn it_reads_an_edition_in_a_concept_and_in_a_rule() -> Result<()> {
 async fn it_keeps_a_read_of_the_editions_current() -> Result<()> {
     let mut notebook = written().await?;
     notebook.submit(REVISIONS).await?;
-    let query = notebook.select("(select (?r :rev/edition ?e))")?;
+    let query = notebook.select("(?r :rev/edition ?e)")?;
     let mut live = notebook.branch.subscribe(query.select.clone());
     let changed = live.poll(&notebook.operator).await?;
     assert!(changed.is_some(), "the first poll answers");
-    let before = values(&mut notebook, "(select (?r :rev/edition ?e))")
-        .await?
-        .len();
+    let before = values(&mut notebook, "(?r :rev/edition ?e)").await?.len();
     notebook.submit("(assert (x:1 :x/n 4))").await?;
     let changed = live.poll(&notebook.operator).await?;
     let delta = changed.expect("a revision was made");
     assert_eq!(delta.asserted.len(), 1);
-    let after = values(&mut notebook, "(select (?r :rev/edition ?e))")
-        .await?
-        .len();
+    let after = values(&mut notebook, "(?r :rev/edition ?e)").await?.len();
     assert_eq!(after, before + 1);
     Ok(())
 }
@@ -162,7 +150,7 @@ async fn it_says_of_an_edition_read_as_text_what_it_says_of_a_stored_number() ->
         ] {
             let (rows, diagnostics) = notebook
                 .submit(&format!(
-                    "(concept :{name}/{kind} :the {relation} :as {kind}) (select (?r :{name}/{kind} ?e))"
+                    "(concept :{name}/{kind} :the {relation} :as {kind}) (?r :{name}/{kind} ?e)"
                 ))
                 .await?;
             assert_eq!(rows, Vec::<String>::new(), "{relation} as {kind}");

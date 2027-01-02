@@ -83,7 +83,7 @@ async fn it_reads_a_symbol_by_a_quote_or_a_backtick() -> Result<()> {
             let mut notebook = open(&[&format!("(assert (x:1 :t/{relation} {written}))")]).await?;
             let row = format!("(x:1 :t/{relation} {shown})");
             for asked in ["?x", written, shown] {
-                let select = format!("(select (x:1 :t/{relation} {asked}))");
+                let select = format!("(x:1 :t/{relation} {asked})");
                 assert_eq!(answers(&mut notebook, &select).await?, [&*row], "{select}");
             }
         }
@@ -105,7 +105,7 @@ async fn it_reads_and_shows_a_symbol_inside_a_value() -> Result<()> {
         let mut notebook = open(&[&format!("(assert (x:1 :t/any {written}))")]).await?;
         let row = format!("(x:1 :t/any {shown})");
         for asked in ["?x", written, shown] {
-            let select = format!("(select (x:1 :t/any {asked}))");
+            let select = format!("(x:1 :t/any {asked})");
             assert_eq!(answers(&mut notebook, &select).await?, [&*row], "{select}");
         }
     }
@@ -126,10 +126,10 @@ async fn it_refuses_a_bare_name_where_a_value_stands() -> Result<()> {
         "(assert (x:1 :t/any #{app/greet}))",
         "(assert (x:1 :t/record {:word app/greet :to x:2}))",
         "(retract (x:1 :t/any app/greet))",
-        "(select (?x :t/any app/greet))",
-        "(select [?x ?y] (?x :t/any ?y) (?y = app/greet))",
-        "(select [?x ?y] (?x :t/any ?y) (unless (?y = app/greet)))",
-        "(select [?x ?y] (?x :t/any ?y) (unless (?x :t/any app/greet)))",
+        "(?x :t/any app/greet)",
+        "(query (deduce (my:row :my/row* [?x ?y])) (?x :t/any ?y) (?y = app/greet))",
+        "(query (deduce (my:row :my/row* [?x ?y])) (?x :t/any ?y) (unless (?y = app/greet)))",
+        "(query (deduce (my:row :my/row* [?x ?y])) (?x :t/any ?y) (unless (?x :t/any app/greet)))",
         "(rule (deduce (?x :t/symbol app/greet)) (?x :t/any _))",
         "(rule (deduce (?x :t/text \"a\")) (?x :t/any app/greet))",
         "(rule (_ :t/go! {:to ?x}) (assert (?x :t/any app/greet)))",
@@ -144,7 +144,7 @@ async fn it_refuses_a_bare_name_where_a_value_stands() -> Result<()> {
     }
     let error = refusal(&mut notebook, "(assert (x:1 :t/any greet))").await?;
     assert!(matches!(&error, Error::Unquoted(name) if name == "greet"));
-    let rows = answers(&mut notebook, "(select (?x :t/any ?y))").await?;
+    let rows = answers(&mut notebook, "(?x :t/any ?y)").await?;
     assert_eq!(rows, ["(x:1 :t/any 1)"]);
     Ok(())
 }
@@ -156,7 +156,7 @@ async fn it_refuses_a_name_and_a_symbol_where_an_entity_stands() -> Result<()> {
     let mut notebook = open(&[]).await?;
     for (document, forgotten) in [
         ("(assert (x:1 :t/entity app/home))", "app/home"),
-        ("(select (?x :t/entity app/home))", "app/home"),
+        ("(?x :t/entity app/home)", "app/home"),
         ("(assert (x:1 :t/case open))", "open"),
         (
             "(assert (x:1 :t/record {:word 'a :to app/home}))",
@@ -175,7 +175,7 @@ async fn it_refuses_a_name_and_a_symbol_where_an_entity_stands() -> Result<()> {
     for value in ["'app/home", "`app/home", "\"app/home\""] {
         for document in [
             format!("(assert (x:1 :t/entity {value}))"),
-            format!("(select (?x :t/entity {value}))"),
+            format!("(?x :t/entity {value})"),
         ] {
             let error = refusal(&mut notebook, &document).await?;
             assert!(
@@ -194,12 +194,12 @@ async fn it_refuses_a_name_and_a_symbol_where_an_entity_stands() -> Result<()> {
 async fn it_takes_back_a_symbol_stored_where_an_entity_stands() -> Result<()> {
     let mut notebook = open(&["(assert (x:1 :t/entity :app/home))"]).await?;
     put(&mut notebook, "x:2", "app/home").await?;
-    let found = answers(&mut notebook, "(select (?x :t/entity _))").await?;
+    let found = answers(&mut notebook, "(?x :t/entity _)").await?;
     assert_eq!(found, ["(x:1 :t/entity :app/home)"]);
     notebook
         .submit("(retract (x:2 :t/entity 'app/home)) (concept :t/raw :the xyz.t/entity :as symbol)")
         .await?;
-    let left = answers(&mut notebook, "(select (?x :t/raw _))").await?;
+    let left = answers(&mut notebook, "(?x :t/raw _)").await?;
     assert_eq!(left, [""; 0]);
     Ok(())
 }
@@ -222,7 +222,7 @@ async fn it_reads_and_concludes_a_symbol_in_a_rule() -> Result<()> {
         ])
         .await?;
         assert_eq!(
-            answers(&mut notebook, "(select (?x :t/symbol ?y))").await?,
+            answers(&mut notebook, "(?x :t/symbol ?y)").await?,
             ["(x:1 :t/symbol 'app/found)"],
             "{rule}"
         );
@@ -257,7 +257,7 @@ async fn it_refuses_the_bare_name_a_macro_writes_as_a_value() -> Result<()> {
     notebook.submit("(app/set x:1 'app/greet)").await?;
     notebook.submit("(app/text :t/title xyz.t/title)").await?;
     notebook.submit("(assert (x:1 :t/title \"a\"))").await?;
-    let rows = answers(&mut notebook, "(select (x:1 :t/any ?y))").await?;
+    let rows = answers(&mut notebook, "(x:1 :t/any ?y)").await?;
     assert_eq!(rows, ["(x:1 :t/any 'app/greet)"]);
     Ok(())
 }
@@ -275,9 +275,9 @@ async fn it_keeps_a_symbol_tied_to_a_part_of_a_form() -> Result<()> {
         "(rule (deduce (?x :t/text \"greets\")) (?x :t/any `(app/f ?w ?n)) ('app/greet = ?w))",
     ])
     .await?;
-    let found = answers(&mut notebook, "(select (?x :t/symbol ?y))").await?;
+    let found = answers(&mut notebook, "(?x :t/symbol ?y)").await?;
     assert_eq!(found, ["(x:1 :t/symbol 'app/found)"]);
-    let greets = answers(&mut notebook, "(select (?x :t/text ?y))").await?;
+    let greets = answers(&mut notebook, "(?x :t/text ?y)").await?;
     assert_eq!(greets, ["(x:2 :t/text \"greets\")"]);
     Ok(())
 }
@@ -321,7 +321,7 @@ async fn it_takes_the_example_of_the_guide() -> Result<()> {
     ])
     .await?;
     assert_eq!(
-        answers(&mut notebook, "(select (?l :shop/sorted-by _))").await?,
+        answers(&mut notebook, "(?l :shop/sorted-by _)").await?,
         ["(list:1 :shop/sorted-by 'demo.grocery/quantity)"]
     );
     Ok(())
