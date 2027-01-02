@@ -1326,6 +1326,7 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
         if let Some(named) = super::answer::of_any(tree) {
             *tree = named;
         }
+        super::members::of(tree, &|word| words.builtin(word).is_some());
     }
     // A read folding in its term reads the relation a rule of its own
     // derives, declared here so what reads it is typed by it. It is

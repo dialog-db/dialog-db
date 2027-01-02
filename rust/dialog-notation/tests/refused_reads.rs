@@ -138,7 +138,7 @@ fn it_refuses_several_reads_in_the_same_words() -> Result<()> {
         // A formula's result, and a constant.
         &[
             "(?p :w/n ?x)",
-            "({:of ?n :with 1} math-sum ?y)",
+            "([?n 1] math-sum ?y)",
             "(?p :w/i ?n)",
             "(?q :w/t ?y)",
             "(?q :w/b ?y)",

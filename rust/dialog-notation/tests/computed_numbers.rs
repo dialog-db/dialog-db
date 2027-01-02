@@ -427,7 +427,7 @@ async fn it_asks_the_same_in_a_select_as_in_a_rule() -> Result<()> {
                         .collect();
                     premises.push(format!("(?c :c/{read} {value})"));
                     if divides {
-                        premises.push("({:of 6 :by ?n} math-quotient ?q)".to_string());
+                        premises.push("([6 ?n] math-quotient ?q)".to_string());
                     }
                     let refused = if made != "count" && optional && matches!(read, "i" | "f") {
                         Some("may be missing")

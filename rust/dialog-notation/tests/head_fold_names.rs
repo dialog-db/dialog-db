@@ -100,11 +100,7 @@ const SELECTS: &[(&str, &[&str])] = &[
     ),
     (
         "(query (deduce (my:row :my/row* {:t ?t :m (max ?n)})) %)",
-        &[
-            "(?t :c/v* ?a)",
-            "(?t :c/w* ?b)",
-            "({:of ?a :with ?b} math-sum ?n)",
-        ],
+        &["(?t :c/v* ?a)", "(?t :c/w* ?b)", "([?a ?b] math-sum ?n)"],
     ),
     // Premises alike but for how their variables join them.
     (
@@ -148,8 +144,8 @@ const SELECTS: &[(&str, &[&str])] = &[
         "(query (deduce (my:row :my/row* {:t ?t :m (max ?v)})) %)",
         &[
             "(?t :c/v* ?v) (?t :c/f* ?f)",
-            "({:of ?f :with 1} math-sum ?a)",
-            "({:of ?f :with 1.0} math-sum ?b)",
+            "([?f 1] math-sum ?a)",
+            "([?f 1.0] math-sum ?b)",
         ],
     ),
     // The type of one number tells apart the variables beside it.

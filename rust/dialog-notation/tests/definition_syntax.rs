@@ -57,10 +57,10 @@ const DEFINITIONS: [&str; 10] = [
     "(rule (deduce (?i :item/card {:name ?n :price (option ?p)})) (?i :item/name ?n) \
      (?i :item/price (option ?p)))",
     "(rule (deduce (?s :item/count (count ?i))) (?s :item/name _) (?i :item/label ?n) (?s :item/name ?n))",
-    "(rule (?i :item/price ?a) ({:of ?a :with 1} math-sum ?b) (?b < 9) \
+    "(rule (?i :item/price ?a) ([?a 1] math-sum ?b) (?b < 9) \
      (assert (?i :item/price ?b)))",
     "(deduce {:when #{(?i :item/name ?n :in _) (?i :item/tag* ?t)} \
-     :assert #{(?i :item/label ?n)}})",
+     :assert #{(?i :item/label* ?n)}})",
     "(rule (deduce (?i :item/bought false)) (?i :item/name _) \
      (unless (?i :item/price _ :item/tag* :small)))",
 ];
@@ -389,9 +389,7 @@ async fn tells_one_absent_fact_from_two<E: Writer>(desk: Desk<'_, E>) -> Result<
     for concluded in ["(deduce _)", "(assert _)"] {
         let pattern =
             format!("`(rule {concluded} (unless (_ :item/price 4) (_ :item/bought true)) ... _)");
-        let refused = desk
-            .refused(&format!("(?def :syntax {pattern})"))
-            .await?;
+        let refused = desk.refused(&format!("(?def :syntax {pattern})")).await?;
         assert!(
             matches!(refused, Error::SeveralUnless(_, _, Some(_))),
             "{refused:?}"

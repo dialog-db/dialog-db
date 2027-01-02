@@ -1037,7 +1037,11 @@ fn it_refuses_each_fold_it_cannot_make_and_stages_nothing() -> Result<()> {
 (concept :nb/block :the app.nb.block :as {{text entity}})"
     );
     type Expected = fn(&Error) -> bool;
-    let cases: [(&str, Expected); 3] = [
+    let cases: [(&str, Expected); 4] = [
+        (
+            "(query (deduce (my:row :my/row* {:b ?b :m ?m :l ?l})) (?b :board/name ?m) (?b :board/score* ?each :in ?l) (?n = (count ?each)))",
+            |error| matches!(error, Error::Unsupported(message) if message.contains("for each value of several variables")),
+        ),
         (
             "(query (deduce (my:row :my/row* {:n ?n :k ?k})) (?n :nb/name ?k) (?n :nb/block* {?k (count ?c)}))",
             |error| matches!(error, Error::Refused(message) if message.contains("(count ?c) is not a term")),

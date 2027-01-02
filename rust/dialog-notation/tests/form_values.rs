@@ -188,7 +188,8 @@ async fn it_reads_the_record_of_a_call_exactly_unless_dots_say_more() -> Result<
         ("{:item ?i ... _}", &both),
         ("{:item ?i ... ?rest}", &both),
     ] {
-        let select = format!("(query (deduce (my:row :my/row* [?f ?i])) (?f :t/form `(app/buy {record})))");
+        let select =
+            format!("(query (deduce (my:row :my/row* [?f ?i])) (?f :t/form `(app/buy {record})))");
         assert_eq!(
             &answers(&mut notebook, &select).await?,
             expected,
@@ -442,7 +443,7 @@ async fn it_checks_a_form_as_it_checks_a_tuple() -> Result<()> {
         "(rule (deduce (?x :t/form `(f ?tag))) (?x :t/tag* ?tag))",
         "(rule (deduce (?x :t/form ?form)) (?x :t/tag* ?tag) (?form = `(f ?tag)))",
         "(rule (deduce (?x :t/form ?form)) (?x :t/who ?who) (?form = `(f ?form)))",
-        "(rule (deduce (?x :t/size ?n)) (?x :t/who ?who) (?form = `(f ?who)) ({:augend ?form :addend 1} math-sum ?n))",
+        "(rule (deduce (?x :t/size ?n)) (?x :t/who ?who) (?form = `(f ?who)) ([?form 1] math-sum ?n))",
         "(rule (deduce (?x :t/word ?form)) (?x :t/who ?who) (?form = `(f ?who)) (?form = 5))",
     ] {
         let error = refusal(&mut notebook, document).await?;

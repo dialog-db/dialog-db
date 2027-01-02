@@ -19,6 +19,7 @@ use crate::written::{Path, Segment};
 
 use super::claim::Relations;
 use super::core::Member;
+use super::resolve::{AnyLayer, Stands};
 use super::{Refusal, Refusals, apply, formula_parts, is_fact};
 
 /// Whether `item` is a primitive resolver fact, `(_ claim-one {:the … :of … :is …})`.
@@ -267,11 +268,16 @@ fn lowered(
     relations: &Relations,
     places: &mut Places,
 ) -> Result<Option<Syntax>, Refusals> {
+    let mut operand = tree.operand().cloned().unwrap_or_default();
+    let layers = AnyLayer::of(&operand.items);
+    for item in &mut operand.items {
+        place(item, &layers, relations);
+    }
     let asking = Asking {
         relations,
         keys: RefCell::new(super::compile::Keys::default()),
+        layers: RefCell::new(layers),
     };
-    let mut operand = tree.operand().cloned().unwrap_or_default();
     if !operand.terms.is_empty() {
         return Err((
             Path::new(),
@@ -399,7 +405,7 @@ fn lowered(
     let checked = checked.as_slice();
     // What the premises say together, as in a rule: the checks of
     // `super::resolve::resolve`, what the first to refuse refuses said.
-    let checks: [&dyn Fn() -> Vec<(Syntax, Error)>; 7] = [
+    let checks: [&dyn Fn() -> Vec<(Syntax, Error)>; 8] = [
         // Arithmetic whose operands are no one kind of number.
         &|| super::view::arithmetic_misfit(checked, &[], relations),
         &|| super::resolve::tied_across_number_types(checked, relations),
@@ -412,6 +418,8 @@ fn lowered(
         &|| super::view::made_of_no_such_value(checked, relations),
         // One value read as two types no value is of.
         &|| super::resolve::read_as_disjoint_types(checked, relations),
+        // A comparison of two values never before or after one another.
+        &|| super::view::never_ordered(checked, relations),
         // Arithmetic not of one number type.
         &|| super::view::arithmetic_mixed(checked, &[], &[], &[], relations),
     ];
@@ -517,6 +525,20 @@ fn lowered(
         items.extend(premises.iter().cloned());
     }
     Ok(Some(apply("rule", items)))
+}
+
+/// Put `item`, a part of a select, in the layer it is read in where that is
+/// any ([`AnyLayer::placed`]), and so each premise of an `unless`.
+fn place(item: &mut Syntax, layers: &AnyLayer, relations: &Relations) {
+    if let Some(placed) = layers.placed(item, relations) {
+        *item = placed;
+    } else if item.applies() == Some("unless")
+        && let Some(operand) = item.operand_mut()
+    {
+        for item in &mut operand.items {
+            place(item, layers, relations);
+        }
+    }
 }
 
 /// `tree`, a fact's value, with a `_` that is the value, or a member of
@@ -727,6 +749,8 @@ struct Asking<'a> {
     /// The keys of its reads of an entry at any key, each its own
     /// ([`super::compile::Keys`]).
     keys: RefCell<super::compile::Keys>,
+    /// What the select writes `:in _`, or in a layer nothing else of it names.
+    layers: RefCell<AnyLayer>,
 }
 
 /// Which premises of a select are read.
@@ -982,7 +1006,7 @@ impl Asking<'_> {
 
     /// A fact of one relation read, as the analyzer reads it.
     fn fact(&self, member: &Member, side: Side) -> Result<Syntax, Refusal> {
-        let fact =
+        let mut fact =
             super::resolve::body(member, self.relations).map_err(|(at, error)| match error {
                 // A select's head of no subject reports nothing, whatever
                 // it reads: that is what is wrong with it, before what it
@@ -999,6 +1023,11 @@ impl Asking<'_> {
                 }
                 error => (at, error),
             })?;
+        let stands = match side {
+            Side::Holds => Stands::Holds,
+            Side::Unless => Stands::Unless,
+        };
+        self.layers.borrow_mut().name(&mut fact, member, stands)?;
         match side {
             Side::Holds => super::compile::engine_asked(&self.keys.borrow_mut().apart(&fact)),
             Side::Unless => super::compile::asked_absent(&fact),

@@ -167,20 +167,34 @@ One definition, shared, gives each device an answer of its own. The definition i
 
 ## Reading more than one layer
 
-Two spellings read across layers, and both say so:
+A pattern that leaves `:in` out reads `:memory` and nothing else. To read in any layer, put a `_` where the layer's name would be:
 
 ```clj
-(app:grocery :grocery/here ?shop :in ?layer)   ; a value for each layer that holds one
-(app:grocery :grocery/here ?shop :in _)        ; one value, out of all layers
+(app:grocery :grocery/here ?shop :in _)
 ```
 
-With a variable, the answer has a row for each layer that holds a value; the rows show the fact and not the layer. With `_`, a plain read gives one value, picked between the layers as a read picks between two stored facts, and a starred read gives every layer's.
+`_` is any layer, as it is any entity in the place of the entity. The answer has a row for each layer that holds a value. On Bob's phone that is one row, since only his session holds a shop. If `:memory` held one too, there would be two. A starred read gives each value once, whichever layers hold it.
 
-The value `_` picks is not always the one written last. Layers share no clock. Each counts its own commits, and the pick goes to the value whose layer had counted higher when it was written. Say `:memory` holds a shop too, written long ago, and Bob then enters the bakery in a session that has seen few commits. The answer is the old shop until the session has counted further, and what it counts may be about anything. A program that cares which layer wins names it, `:in :session`, or reads each with `:in ?layer` and chooses.
+Use a variable to know which layer a value is in:
 
-For a relation that takes `any` type of value, one layer may hold a text and another a number. A value written in a question that says `:in _`, such as `"Eggs"`, is looked for among the texts alone, and is found. The same value in a variable that another premise gives is looked for among all of them, and is not found where the number is the one picked.
+```clj
+(query (deduce (my:row :my/row* {:shop ?shop :layer ?layer}))
+  (app:grocery :grocery/here ?shop :in ?layer))
+```
 
-Both include the channel. A question with neither never sees a command.
+```clj
+{:shop shop:bakery :layer :session}
+```
+
+A variable that nothing else names reads just as `_` does.
+
+Each layer has its own value, so a relation that holds one value in a layer can hold several across them. A rule that concludes one value from `:in _` is therefore refused, and the error says so. Name the layer that should answer, `:in :session`, or conclude with a star, or pick one of the values with `max` or `min`.
+
+Under `unless`, `:in _` asks whether any layer holds a value at all: `(unless (?app :grocery/here _ :in _))` holds where none does. To ask there for one value, such as `shop:bakery`, name the layer.
+
+`:in _` includes the channel. A pattern that leaves `:in` out never sees a command.
+
+A retraction takes `:in _` as well, and takes the fact back from every layer that holds it: `(retract (app:grocery :grocery/here _ :in _))`. In a rule, a retraction names its layer, and so does everything that is asserted.
 
 ## Which layer
 

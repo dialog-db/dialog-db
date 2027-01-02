@@ -80,7 +80,7 @@ async fn it_fills_a_record_or_a_list_for_each_answer() -> Result<()> {
             &[r#"{:a [1 "Rye" {:b item:2}] :s #{"Rye"} :k true}"#],
         ),
         (
-            "(query (deduce (my:row :my/row* {:x ?x})) (item:1 :g/pos ?p) ({:of ?p :with 1} math-sum ?x))",
+            "(query (deduce (my:row :my/row* {:x ?x})) (item:1 :g/pos ?p) ([?p 1] math-sum ?x))",
             &["{:x 3}"],
         ),
         (r#"(query (deduce (my:row :my/row* {:i ?i})) (?i :g/name "Zed"))"#, &[]),

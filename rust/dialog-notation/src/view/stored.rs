@@ -248,21 +248,11 @@ impl Body {
         Ok(variable)
     }
 
-    /// What `formula` gives of the record `input`.
-    fn formula(
-        &mut self,
-        what: &str,
-        formula: &str,
-        input: Vec<(String, Syntax)>,
-    ) -> Result<Syntax, Error> {
+    /// What `formula` gives of `input`.
+    fn formula(&mut self, what: &str, formula: &str, input: Syntax) -> Result<Syntax, Error> {
         let output = self.fresh(what);
         self.push(&Premise::Formula {
-            input: Syntax::Map(
-                input
-                    .into_iter()
-                    .map(|(key, value)| (Syntax::Reference(key), value))
-                    .collect(),
-            ),
+            input,
             name: formula.into(),
             output: output.clone(),
         })?;
@@ -392,7 +382,10 @@ impl Split<'_> {
             Syntax::Blank => body.formula(
                 "of",
                 "entity-from",
-                vec![("relation".into(), keyword(&self.shaped.name))],
+                Syntax::Map(vec![(
+                    Syntax::Reference("relation".into()),
+                    keyword(&self.shaped.name),
+                )]),
             )?,
             written => written.clone(),
         };
@@ -532,7 +525,7 @@ impl Split<'_> {
                         let joined = body.formula(
                             "joined",
                             "collection-concatenate",
-                            vec![("first".into(), first), ("second".into(), rows)],
+                            Syntax::Tuple(vec![first, rows]),
                         )?;
                         held.push(crate::pattern::rest(joined));
                     } else {

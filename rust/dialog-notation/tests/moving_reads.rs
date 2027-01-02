@@ -7,6 +7,10 @@
 // no race to lose.
 #![allow(deprecated)]
 
+#[path = "support/elects.rs"]
+mod elects;
+use elects::elects;
+
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
@@ -87,7 +91,8 @@ const CHAIN: &str = "
 /// A rule for each relation, each unless an earlier one has a value. The rows
 /// are those 0.5.0 answered for the same facts, in one layer and with each
 /// group in a layer of its own: what was stored, the session, and what a query
-/// adds. A read of 0.5.0 named no layer and read every one, which `:in _` says.
+/// adds. A read of 0.5.0 named no layer and elected among them all, as [`elects`] has
+/// it.
 #[dialog_common::test]
 async fn it_says_several_relations_read_as_one_as_a_rule_for_each() -> Result<()> {
     let groups = [
@@ -115,7 +120,7 @@ async fn it_says_several_relations_read_as_one_as_a_rule_for_each() -> Result<()
         let concepts = ["a", "b", "c", "other", "to"]
             .map(|name| format!("(concept :x/{name} :the xyz.x/{name} :as text)"));
         space.submit(&concepts.concat()).await?;
-        space.submit(CHAIN).await?;
+        space.submit(&elects(&concepts.concat(), CHAIN)).await?;
         for (group, layer) in groups.iter().zip(layers) {
             let facts: String = (group.iter())
                 .map(|fact| format!("(assert ({fact}{layer}))"))

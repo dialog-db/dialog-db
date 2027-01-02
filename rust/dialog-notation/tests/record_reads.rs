@@ -281,7 +281,7 @@ async fn it_reads_a_listed_member_by_its_cases() -> Result<()> {
             .submit(
                 "(rule (deduce (?s :s/out ?v))
                    (?s :s/note {:rank _ :state (option ?c)})
-                   ({:source ?c :fallback :none} coalesce ?v))",
+                   ({:value ?c :default :none} coalesce ?v))",
             )
             .await?;
         for value in stored {

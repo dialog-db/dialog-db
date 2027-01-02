@@ -567,15 +567,15 @@ async fn it_asks_a_link_that_is_down_twice() -> Result<()> {
 /// then with what is computed of the numbers they give.
 const BESIDE: [&str; 10] = [
     "(?p :a/v ?x) (?p :b/v ?f)",
-    "(?p :a/v ?u) (?p :b/v ?f) ({:of ?u :with ?f} math-sum ?x)",
-    "(?p :a/v ?u) (?p :b/v ?f) ({:of ?u :with ?f} math-sum ?s) ({:of ?s :with 1} math-sum ?x)",
+    "(?p :a/v ?u) (?p :b/v ?f) ([?u ?f] math-sum ?x)",
+    "(?p :a/v ?u) (?p :b/v ?f) ([?u ?f] math-sum ?s) ([?s 1] math-sum ?x)",
     "(?p :a/v ?x) (?p :b/v ?f) (?x <= ?f)",
     "(?p :a/v ?x) (?p :b/v ?f) (unless (?x <= ?f))",
-    "(?p :a/v ?x) (?p :b/v ?f) (unless ({:of ?x :with ?f} math-sum 10))",
+    "(?p :a/v ?x) (?p :b/v ?f) (unless ([?x ?f] math-sum 10))",
     "(?p :a/v ?x) (?p :b/v (option ?f))",
-    "(?p :a/v ?u) (?p :b/v (option ?f)) ({:source ?f :fallback 3} coalesce ?x)",
+    "(?p :a/v ?u) (?p :b/v (option ?f)) ({:value ?f :default 3} coalesce ?x)",
     "(?p :a/v (option ?u)) (?p :b/v ?x)",
-    "(?p :a/v (option ?u)) (?p :b/v ?f) ({:source ?u :fallback ?f} coalesce ?x)",
+    "(?p :a/v (option ?u)) (?p :b/v ?f) ({:value ?u :default ?f} coalesce ?x)",
 ];
 
 /// Beside a relation a rule derives, a rule that compares drives from what is

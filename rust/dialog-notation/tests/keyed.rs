@@ -492,8 +492,8 @@ async fn it_refuses_a_key_tied_to_two_constants_in_every_order() -> Result<()> {
 /// where it is written.
 #[dialog_common::test]
 async fn it_names_the_same_unusable_key_in_every_order() -> Result<()> {
-    let coalesced = r#"({:source ?u :fallback "zz"} coalesce ?k)"#;
-    let through = r#"({:source ?u :fallback ?f} coalesce ?k)"#;
+    let coalesced = r#"({:value ?u :default "zz"} coalesce ?k)"#;
+    let through = r#"({:value ?u :default ?f} coalesce ?k)"#;
     for (listing, key, ties) in [
         (":l/at*", "zz", vec![r#"(?k = "zz")"#]),
         (":l/named*", "a b", vec![r#"(?j = "a b")"#, "(?k = ?j)"]),
@@ -542,7 +542,7 @@ async fn it_names_the_same_unusable_key_in_every_order() -> Result<()> {
 /// key, and where it falls back nothing is written.
 #[dialog_common::test]
 async fn it_writes_the_constant_a_coalesced_key_is_tied_to() -> Result<()> {
-    let coalesced = r#"({:source ?u :fallback "zz"} coalesce ?k)"#;
+    let coalesced = r#"({:value ?u :default "zz"} coalesce ?k)"#;
     let premises = [r#"(?k = "N1")"#, "(?t :r/key (option ?u))", coalesced];
     let forward = premises.join(" ");
     let backward = premises.iter().rev().copied().collect::<Vec<_>>().join(" ");
@@ -580,7 +580,7 @@ async fn it_refuses_a_key_a_coalesce_cannot_give_for_what_it_is() -> Result<()> 
         notebook.submit(LISTS).await?;
         let rule = format!(
             "(induce {{:when #{{(_ :e/add! {{:item ?t}}) (?t :r/key (option ?u))
-                              ({{:source (text ?u) :fallback {key:?}}} coalesce ?k)}}
+                              ({{:value (text ?u) :default {key:?}}} coalesce ?k)}}
                        :assert #{{(l:1 {listing} {{?k ?t}})}}}})"
         );
         let error = notebook.submit(&rule).await.expect_err(&rule);
@@ -603,7 +603,7 @@ async fn it_writes_an_induce_keyed_by_a_constant_its_listing_holds() -> Result<(
             ("?k".to_string(), format!("(?k = ?j) (?j = {key:?})")),
             (
                 "?k".to_string(),
-                format!("(?t :r/key (option ?u)) ({{:source ?u :fallback {key:?}}} coalesce ?k)"),
+                format!("(?t :r/key (option ?u)) ({{:value ?u :default {key:?}}} coalesce ?k)"),
             ),
         ] {
             let mut notebook = Notebook::open().await?;
@@ -638,7 +638,7 @@ async fn it_reports_a_match_keyed_by_a_text_its_listing_cannot_hold() -> Result<
             "(?t :r/key ?k)",
             "(?t :r/derived* ?k)",
             "(?t :r/keyed {:k ?k})",
-            "(?t :r/key ?m) ({:first ?m :second \"\"} text-concatenate ?k)",
+            "(?t :r/key ?m) ([?m \"\"] text-concatenate ?k)",
         ] {
             let mut notebook = Notebook::open().await?;
             notebook.submit(LISTS).await?;
@@ -684,10 +684,7 @@ async fn it_reports_a_match_keyed_by_a_text_its_listing_cannot_hold() -> Result<
 #[dialog_common::test]
 async fn it_refuses_a_command_that_gives_a_key_its_listing_cannot_hold() -> Result<()> {
     for (listing, bad, good) in [(":l/at*", "zz", "N1"), (":l/named*", "a b", "a")] {
-        for (key, tie) in [
-            ("?k", ""),
-            ("?m", "({:first ?m :second \"\"} text-concatenate ?k)"),
-        ] {
+        for (key, tie) in [("?k", ""), ("?m", "([?m \"\"] text-concatenate ?k)")] {
             let mut notebook = Notebook::open().await?;
             notebook.submit(LISTS).await?;
             notebook

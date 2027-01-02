@@ -157,7 +157,7 @@ async fn it_drops_in_the_layer_each_row_is_read_in() -> Result<()> {
 async fn it_drops_nothing_for_a_value_absent_in_every_row() -> Result<()> {
     let absent = "(query (deduce (my:row :my/row* [?x ?v])) (?x :g/a ?v) (?x :g/none (option ?o)) (unless (?x :g/mark ?o)))";
     answers("", absent, numbered, |_| true).await?;
-    let absent = "(query (deduce (my:row :my/row* [?x ?v])) (?x :g/a ?v) (?x :g/none (option ?o)) (unless (?x :g/mark ?o :in _)))";
+    let absent = "(query (deduce (my:row :my/row* [?x ?v])) (?x :g/a ?v) (?x :g/none (option ?o)) (unless (?x :g/mark ?o :in :session)))";
     answers("", absent, numbered, |_| true).await
 }
 
@@ -380,12 +380,18 @@ fn random_premises(rng: &mut Rng, selects: bool) -> (String, String, String) {
             true => rng.one(&["", " :in ?l", " :in ?l", " :in _"]),
             false => rng.one(&["", "", " :in _", " :in :session"]),
         };
+        // Which value any layer holds is not asked under `unless`.
+        let named = if layer == " :in _" && is != "_" {
+            ""
+        } else {
+            layer
+        };
         let read = match rng.below(if selects { 12 } else { 6 }) {
             0 | 1 => format!("(?x :h/m* {is}{layer})"),
             2 => format!("(?x :h/d* {is}{layer})"),
             3 => format!("(?x :h/e* {is})"),
             4 => format!("(_ :h/m* {is}{layer})"),
-            5 => format!("(?x :h/p {is}{layer})"),
+            5 => format!("(?x :h/p {is}{named})"),
             6 | 7 => format!("(?x :h/pair {{:a {is} :b {other}}})"),
             8 | 9 => format!("(?x :h/part {{:a {is} :b {other}}})"),
             _ => format!("(?x :h/log* {{\"k\" {is}}}{layer})"),

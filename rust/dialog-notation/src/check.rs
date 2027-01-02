@@ -2087,6 +2087,7 @@ mod tests {
             Error::Contested(..) => "contested",
             Error::Misnamed(..) => "misnamed",
             Error::Disjoint(..) => "disjoint",
+            Error::Unordered(..) => "unordered",
             Error::Supplants(..) => "supplants",
             Error::Overlapping(..) => "overlapping",
             Error::ClaimlessConcept(..) => "undeclared-conclusion",

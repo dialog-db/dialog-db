@@ -63,13 +63,13 @@ fn it_refuses_what_a_coalesce_may_give_that_is_not_listed() -> Result<()> {
     let source = "(?t :c/r {:m (option ?u) :n ?n})";
     for (premises, named) in [
         (
-            vec![source, "({:source ?u :fallback :huge} coalesce ?v)"],
+            vec![source, "({:value ?u :default :huge} coalesce ?v)"],
             ":huge",
         ),
         (
             vec![
                 source,
-                "({:source ?u :fallback :huge} coalesce ?w)",
+                "({:value ?u :default :huge} coalesce ?w)",
                 "(?v = ?w)",
             ],
             ":huge",
@@ -77,8 +77,8 @@ fn it_refuses_what_a_coalesce_may_give_that_is_not_listed() -> Result<()> {
         (
             vec![
                 source,
-                "({:source ?u :fallback :huge} coalesce ?w)",
-                "({:source ?w :fallback :done} coalesce ?v)",
+                "({:value ?u :default :huge} coalesce ?w)",
+                "({:value ?w :default :done} coalesce ?v)",
             ],
             ":huge",
         ),
@@ -86,7 +86,7 @@ fn it_refuses_what_a_coalesce_may_give_that_is_not_listed() -> Result<()> {
             vec![
                 source,
                 "(?f = :huge)",
-                "({:source ?u :fallback ?f} coalesce ?v)",
+                "({:value ?u :default ?f} coalesce ?v)",
             ],
             ":huge",
         ),
@@ -94,7 +94,7 @@ fn it_refuses_what_a_coalesce_may_give_that_is_not_listed() -> Result<()> {
             vec![
                 source,
                 "(?t :c/keyword ?f)",
-                "({:source ?u :fallback ?f} coalesce ?v)",
+                "({:value ?u :default ?f} coalesce ?v)",
             ],
             "keyword",
         ),
@@ -102,22 +102,16 @@ fn it_refuses_what_a_coalesce_may_give_that_is_not_listed() -> Result<()> {
             vec![
                 source,
                 "(?t :c/wide ?f)",
-                "({:source ?u :fallback ?f} coalesce ?v)",
+                "({:value ?u :default ?f} coalesce ?v)",
             ],
             "#[:done :todo :huge]",
         ),
         (
-            vec![
-                "(?t :c/any ?u)",
-                "({:source ?u :fallback :done} coalesce ?v)",
-            ],
+            vec!["(?t :c/any ?u)", "({:value ?u :default :done} coalesce ?v)"],
             "any",
         ),
         (
-            vec![
-                "(?t :k/any ?u)",
-                "({:source ?u :fallback :done} coalesce ?v)",
-            ],
+            vec!["(?t :k/any ?u)", "({:value ?u :default :done} coalesce ?v)"],
             "any",
         ),
     ] {
@@ -158,7 +152,7 @@ fn it_refuses_a_fallback_of_another_type() -> Result<()> {
         ] {
             let text = format!(
                 "(rule (deduce {write}) {source} {premise} \
-                 ({{:source ?u :fallback {fallback}}} coalesce ?v))"
+                 ({{:value ?u :default {fallback}}} coalesce ?v))"
             );
             let error = refused(&text)?;
             assert!(
@@ -232,7 +226,7 @@ fn it_refuses_a_set_where_a_concept_takes_a_member() -> Result<()> {
 /// are held to it alike.
 #[dialog_common::test]
 fn it_refuses_an_unlisted_fallback_a_rule_writes_or_a_page_sends() -> Result<()> {
-    let premises = "(?t :c/r {:m (option ?u) :n ?n}) ({:source ?u :fallback :huge} coalesce ?v)";
+    let premises = "(?t :c/r {:m (option ?u) :n ?n}) ({:value ?u :default :huge} coalesce ?v)";
     let command = "(concept :c/set :the xyz.c/set :as {:to #[:done :todo]})
                    (concept :c/page :the xyz.c/page :as {:html any})";
     for text in [
@@ -261,12 +255,12 @@ fn it_refuses_an_unlisted_fallback_a_rule_writes_or_a_page_sends() -> Result<()>
 #[dialog_common::test]
 fn it_takes_what_a_coalesce_gives_that_is_listed() -> Result<()> {
     for premises in [
-        "(?t :c/r {:m (option ?u) :n ?n}) ({:source ?u :fallback :todo} coalesce ?v)",
-        "(?t :c/some ?f) (?t :c/r {:m (option ?u) :n ?n}) ({:source ?u :fallback ?f} coalesce ?v)",
-        "(?t :c/any (#[:done] ?u)) ({:source ?u :fallback :todo} coalesce ?v)",
-        "(?t :c/text _) (?t :c/any (option (#[:done] ?u))) ({:source ?u :fallback :todo} coalesce ?v)",
+        "(?t :c/r {:m (option ?u) :n ?n}) ({:value ?u :default :todo} coalesce ?v)",
+        "(?t :c/some ?f) (?t :c/r {:m (option ?u) :n ?n}) ({:value ?u :default ?f} coalesce ?v)",
+        "(?t :c/any (#[:done] ?u)) ({:value ?u :default :todo} coalesce ?v)",
+        "(?t :c/text _) (?t :c/any (option (#[:done] ?u))) ({:value ?u :default :todo} coalesce ?v)",
         "(?t :c/one ?v) (?t :c/r {:m (option ?u) :n ?n}) \
-         ({:source ?u :fallback :huge} coalesce ?v)",
+         ({:value ?u :default :huge} coalesce ?v)",
     ] {
         for write in LISTED {
             let text = format!("(rule (deduce {write}) {premises})");
@@ -274,7 +268,7 @@ fn it_takes_what_a_coalesce_gives_that_is_listed() -> Result<()> {
             assert!(error.is_none(), "{text}: {error:?}");
         }
     }
-    let premises = "(?t :c/r {:m (option ?u) :n ?n}) ({:source ?u :fallback :huge} coalesce ?v)";
+    let premises = "(?t :c/r {:m (option ?u) :n ?n}) ({:value ?u :default :huge} coalesce ?v)";
     assert!(refused(&format!("(rule (deduce (?t :out/any* ?v)) {premises})"))?.is_none());
     Ok(())
 }
@@ -288,7 +282,7 @@ async fn it_answers_a_listed_fallback() -> Result<()> {
         .submit(
             "(assert (t:1 :c/r {:n 1})) (assert (t:2 :c/r {:m :done :n 1}))
              (rule (deduce (?t :out/v* ?v)) (?t :c/r {:m (option ?u) :n ?n})
-               ({:source ?u :fallback :todo} coalesce ?v))",
+               ({:value ?u :default :todo} coalesce ?v))",
         )
         .await?;
     let mut answers = notebook.submit("(?t :out/v* ?v)").await?.0;
@@ -310,7 +304,7 @@ const RECORDS: &str = "(concept :c/z :the xyz.c/z :as natural)
 /// place is.
 #[dialog_common::test]
 fn it_refuses_an_unlisted_fallback_in_a_record_an_equality_writes() -> Result<()> {
-    let given = "(?t :c/r {:m (option ?u) :n _}) ({:source ?u :fallback :huge} coalesce ?v)";
+    let given = "(?t :c/r {:m (option ?u) :n _}) ({:value ?u :default :huge} coalesce ?v)";
     for text in [
         format!("(rule (deduce (?t :out/s* ?r)) {given} (?r = {{:s ?v}}))"),
         format!("(rule (deduce (?t :out/s* ?r)) (?r = {{:s ?v}}) {given})"),
@@ -349,7 +343,7 @@ fn it_holds_a_record_a_coalesce_gives_whole() -> Result<()> {
         ("(?f = {:a \"none\"})", "?f", true),
         ("(?t :c/text ?x) (?f = {:a ?x})", "?f", true),
     ] {
-        let given = format!("({{:source ?u :fallback {fallback}}} coalesce ?v)");
+        let given = format!("({{:value ?u :default {fallback}}} coalesce ?v)");
         for premises in [
             format!("{source} {premise} {given}"),
             format!("{given} {premise} {source}"),
@@ -368,7 +362,7 @@ fn it_holds_a_record_a_coalesce_gives_whole() -> Result<()> {
     // A record of fewer members goes where the others may be missing.
     let text = format!(
         "{RECORDS} (rule (deduce (?t :out/more* ?v)) {source} (?t :rec/more* ?f) \
-         ({{:source ?u :fallback ?f}} coalesce ?v))"
+         ({{:value ?u :default ?f}} coalesce ?v))"
     );
     assert_eq!(refused(&text)?, None);
     Ok(())
@@ -379,8 +373,8 @@ fn it_holds_a_record_a_coalesce_gives_whole() -> Result<()> {
 fn it_takes_what_two_give_where_one_of_them_fits() -> Result<()> {
     let source = "(?t :c/r {:m (option ?u) :n _})";
     let (huge, done) = (
-        "({:source ?u :fallback :huge} coalesce ?v)",
-        "({:source ?u :fallback :done} coalesce ?v)",
+        "({:value ?u :default :huge} coalesce ?v)",
+        "({:value ?u :default :done} coalesce ?v)",
     );
     for premises in [[source, huge, done], [done, huge, source]] {
         let text = format!("(rule (deduce (?t :out/v* ?v)) {})", premises.join(" "));
@@ -396,16 +390,16 @@ fn it_holds_what_a_ring_of_coalesces_is_given() -> Result<()> {
     let listed = ["(?t :c/z _)", "(?t :c/r {:m (option ?u) :n _})"];
     let records = ["(?t :c/z _)", "(?t :rec/a* (option ?u))"];
     let rings: [&[&str]; 4] = [
-        &["({:source ?v :fallback @} coalesce ?v)"],
-        &["({:source ?v :fallback @} coalesce ?w)", "(?w = ?v)"],
+        &["({:value ?v :default @} coalesce ?v)"],
+        &["({:value ?v :default @} coalesce ?w)", "(?w = ?v)"],
         &[
-            "({:source ?v :fallback @} coalesce ?w)",
-            "({:source ?w :fallback @} coalesce ?v)",
+            "({:value ?v :default @} coalesce ?w)",
+            "({:value ?w :default @} coalesce ?v)",
         ],
         &[
-            "({:source ?v :fallback @} coalesce ?w)",
-            "({:source ?w :fallback @} coalesce ?x)",
-            "({:source ?x :fallback @} coalesce ?v)",
+            "({:value ?v :default @} coalesce ?w)",
+            "({:value ?w :default @} coalesce ?x)",
+            "({:value ?x :default @} coalesce ?v)",
         ],
     ];
     for ring in rings {
@@ -420,7 +414,7 @@ fn it_holds_what_a_ring_of_coalesces_is_given() -> Result<()> {
                 premises.push("(?f = {:a 2})".into());
                 premises.push("(?g = {:a \"none\"})".into());
             }
-            premises.push(format!("({{:source ?u :fallback {given}}} coalesce ?v)"));
+            premises.push(format!("({{:value ?u :default {given}}} coalesce ?v)"));
             premises.extend(ring.iter().map(|premise| premise.replace('@', good)));
             let turned: Vec<String> = premises.iter().rev().cloned().collect();
             for premises in [&premises, &turned] {
@@ -451,16 +445,16 @@ fn it_holds_what_a_ring_of_coalesces_is_given() -> Result<()> {
 #[dialog_common::test]
 fn it_refuses_a_ring_that_falls_back_to_itself() -> Result<()> {
     for ring in [
-        &["({:source ?v :fallback ?v} coalesce ?v)"][..],
+        &["({:value ?v :default ?v} coalesce ?v)"][..],
         &[
-            "({:source ?w :fallback ?w} coalesce ?v)",
-            "({:source ?v :fallback ?v} coalesce ?w)",
+            "({:value ?w :default ?w} coalesce ?v)",
+            "({:value ?v :default ?v} coalesce ?w)",
         ],
     ] {
         let mut premises = vec![
             "(?t :c/z _)",
             "(?t :c/r {:m (option ?u) :n _})",
-            "({:source ?u :fallback :todo} coalesce ?v)",
+            "({:value ?u :default :todo} coalesce ?v)",
         ];
         premises.extend(ring);
         let turned: Vec<&str> = premises.iter().rev().copied().collect();
@@ -499,7 +493,7 @@ fn it_refuses_a_key_that_names_no_member() -> Result<()> {
             "(?t :c/z _)".to_string(),
             format!("(?t :rec/{name}* (option ?u))"),
             format!("(?f = {fallback})"),
-            "({:source ?u :fallback ?f} coalesce ?v)".to_string(),
+            "({:value ?u :default ?f} coalesce ?v)".to_string(),
         ];
         let turned: Vec<String> = given.iter().rev().cloned().collect();
         for premises in [&given[..], &turned] {
@@ -529,13 +523,13 @@ fn it_checks_a_long_chain_of_coalesces() -> Result<()> {
         let steps: String = (0..60)
             .map(|at| {
                 let (next, after) = (at + 1, at + 2);
-                format!("({{:source ?v{next} :fallback ?v{after}}} coalesce ?v{at})")
+                format!("({{:value ?v{next} :default ?v{after}}} coalesce ?v{at})")
             })
             .collect();
         let text = format!(
             "(rule (deduce (?t :out/v* ?v0)) (?t :c/z _) (?t :c/r {{:m (option ?u) :n _}}) {steps}
-               ({{:source ?u :fallback :todo}} coalesce ?v60)
-               ({{:source ?u :fallback {last}}} coalesce ?v61))"
+               ({{:value ?u :default :todo}} coalesce ?v60)
+               ({{:value ?u :default {last}}} coalesce ?v61))"
         );
         let error = refused(&format!("{RECORDS} {text}"))?;
         assert_eq!(error.is_none(), fits, "{error:?}");
@@ -553,25 +547,25 @@ async fn it_runs_what_a_refusal_says_to_write() -> Result<()> {
     };
     for (refusal, said, followed, answers) in [
         (
-            record("({:source ?u :fallback {:a 1}} coalesce ?v)"),
+            record("({:value ?u :default {:a 1}} coalesce ?v)"),
             "tie the whole to a variable by `=`",
-            record("(?f = {:a \"fb\"}) ({:source ?u :fallback ?f} coalesce ?v)"),
+            record("(?f = {:a \"fb\"}) ({:value ?u :default ?f} coalesce ?v)"),
             vec!["{:a \"fb\"}", "{:a \"kept\"}"],
         ),
         (
-            record("({:source ?u :fallback 7} coalesce ?v)"),
+            record("({:value ?u :default 7} coalesce ?v)"),
             "write a value of {:a text} in its place, and tie the whole to a variable by `=`",
-            record("(?f = {:a \"fb\"}) ({:source ?u :fallback ?f} coalesce ?v)"),
+            record("(?f = {:a \"fb\"}) ({:value ?u :default ?f} coalesce ?v)"),
             vec!["{:a \"fb\"}", "{:a \"kept\"}"],
         ),
         // A source read as any is narrowed, and a fallback is not.
         (
-            record("(?t :rec/any* ?f) ({:source ?u :fallback ?f} coalesce ?v)"),
+            record("(?t :rec/any* ?f) ({:value ?u :default ?f} coalesce ?v)"),
             "read ?f by its members and the type of each, `{:a (text ?a)}`, and tie a record of \
              them to it by `=`",
             record(
                 "(?t :rec/any* {:a (text ?a)}) (?f = {:a ?a}) \
-                 ({:source ?u :fallback ?f} coalesce ?v)",
+                 ({:value ?u :default ?f} coalesce ?v)",
             ),
             vec!["{:a \"word\"}"],
         ),
@@ -579,18 +573,18 @@ async fn it_runs_what_a_refusal_says_to_write() -> Result<()> {
         // of `:a`.
         (
             "(rule (deduce (?t :out/v* ?v)) (?t :c/z _) (?t :c/text (option ?u)) \
-             ({:source ?u :fallback :done} coalesce ?v))"
+             ({:value ?u :default :done} coalesce ?v))"
                 .into(),
             "no read of ?u is a value of #[:done :todo], so give another variable",
             "(rule (deduce (?t :out/v* ?v)) (?t :c/z _) (?t :c/one (option ?u)) \
-             ({:source ?u :fallback :done} coalesce ?v))"
+             ({:value ?u :default :done} coalesce ?v))"
                 .into(),
             vec![":done"],
         ),
         (
-            record("(?t :rec/b* ?f) ({:source ?u :fallback ?f} coalesce ?v)"),
+            record("(?t :rec/b* ?f) ({:value ?u :default ?f} coalesce ?v)"),
             "no read of ?f is a value of {:a text}, so give another variable",
-            record("(?t :rec/a* ?f) ({:source ?u :fallback ?f} coalesce ?v)"),
+            record("(?t :rec/a* ?f) ({:value ?u :default ?f} coalesce ?v)"),
             vec!["{:a \"kept\"}"],
         ),
     ] {
@@ -635,26 +629,26 @@ fn it_says_which_part_does_not_fit_and_what_to_write() -> Result<()> {
     for (text, said) in [
         (
             "(rule (deduce (?t :out/n* ?v)) (?t :c/z _) (?t :c/n (option ?u)) \
-             ({:source ?u :fallback \"none\"} coalesce ?v))",
-            "a `coalesce` gives ?v, and its fallback is `\"none\"`, which is text: write a value of \
+             ({:value ?u :default \"none\"} coalesce ?v))",
+            "a `coalesce` gives ?v, and its default is `\"none\"`, which is text: write a value of \
              natural in its place",
         ),
         (
             "(rule (deduce (?t :out/v* ?v)) (?t :c/r {:m (option ?u) :n _}) (?t :c/keyword ?f) \
-             ({:source ?u :fallback ?f} coalesce ?v))",
-            "its fallback is ?f, read as keyword: read ?f as the cases where it is read, \
+             ({:value ?u :default ?f} coalesce ?v))",
+            "its default is ?f, read as keyword: read ?f as the cases where it is read, \
              `(#[:done :todo] ?f)`",
         ),
         (
             "(rule (deduce (?t :out/v* ?v)) (?t :c/z _) (?t :c/any (option ?u)) \
-             ({:source ?u :fallback :done} coalesce ?v))",
-            "its source is ?u, read as any: read ?u as the cases where it is read, \
+             ({:value ?u :default :done} coalesce ?v))",
+            "its value is ?u, read as any: read ?u as the cases where it is read, \
              `(#[:done :todo] ?u)`",
         ),
         (
-            "(rule (deduce (?t :out/v* ?v)) (?t :c/one ?u) ({:source ?u :fallback :huge} coalesce ?v))",
-            "its fallback is `:huge`: write one of the cases in its place. Its source ?u is \
-             always there, so the fallback is given only where ?u is read as `(option ?u)`",
+            "(rule (deduce (?t :out/v* ?v)) (?t :c/one ?u) ({:value ?u :default :huge} coalesce ?v))",
+            "its default is `:huge`: write one of the cases in its place. Its value ?u is \
+             always there, so the default is given only where ?u is read as `(option ?u)`",
         ),
     ] {
         let error = refused(&format!("{RECORDS} {text}"))?;
@@ -664,7 +658,7 @@ fn it_says_which_part_does_not_fit_and_what_to_write() -> Result<()> {
     // A record read whole is not narrowed, as a member read by name is.
     let error = refused(&format!(
         "{RECORDS} (rule (deduce (?t :out/a* ?v)) (?t :c/z _) (?t :rec/a* (option ?u)) \
-         (?t :rec/any* ?f) ({{:source ?u :fallback ?f}} coalesce ?v))"
+         (?t :rec/any* ?f) ({{:value ?u :default ?f}} coalesce ?v))"
     ))?;
     let shown = error.map(|error| error.to_string()).unwrap_or_default();
     assert!(
@@ -674,9 +668,9 @@ fn it_says_which_part_does_not_fit_and_what_to_write() -> Result<()> {
     // What it tells the author to write is taken.
     for text in [
         "(rule (deduce (?t :out/v* ?v)) (?t :c/z _) (?t :c/any (option (#[:done :todo] ?u))) \
-         ({:source ?u :fallback :done} coalesce ?v))",
+         ({:value ?u :default :done} coalesce ?v))",
         "(rule (deduce (?t :out/v* ?v)) (?t :c/r {:m (option ?u) :n _}) \
-         (?t :c/keyword (#[:done :todo] ?f)) ({:source ?u :fallback ?f} coalesce ?v))",
+         (?t :c/keyword (#[:done :todo] ?f)) ({:value ?u :default ?f} coalesce ?v))",
     ] {
         assert_eq!(refused(&format!("{RECORDS} {text}"))?, None, "{text}");
     }
@@ -694,7 +688,7 @@ fn it_holds_a_fallback_tied_to_a_float_in_any_order() -> Result<()> {
         "(?t :c/z _)",
         "(?t :c/float (option ?u))",
         "(?t :c/int ?f)",
-        "({:source ?u :fallback ?f} coalesce ?v)",
+        "({:value ?u :default ?f} coalesce ?v)",
     ];
     for tied in [
         ["(?t :c/float ?g)", "(?f = ?g)"],
@@ -722,7 +716,7 @@ async fn it_writes_of_any_only_what_the_claim_holds() -> Result<()> {
         notebook
             .submit(&format!(
                 "(rule (deduce {head}) (?t :c/z _) (?t :c/any (option ?u))
-                   ({{:source ?u :fallback 7}} coalesce ?v))
+                   ({{:value ?u :default 7}} coalesce ?v))
                  (assert (t:1 :c/z 1)) (assert (t:1 :c/any 4))
                  (assert (t:2 :c/z 1)) (assert (t:2 :c/any \"text\"))
                  (assert (t:3 :c/z 1))"

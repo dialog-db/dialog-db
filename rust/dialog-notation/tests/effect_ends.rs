@@ -324,7 +324,7 @@ where
     Peer<S, Session>: Writer,
 {
     let rules = r#"(rule (_ :g/add! {:item ?i :title ?t}) (assert (?i :g/title ?t)))
-        (rule (_ :g/add! {:item ?i}) (?i :g/count ?n) ({:of ?n :with 1} math-sum ?m) (assert (?i :g/count ?m)))"#;
+        (rule (_ :g/add! {:item ?i}) (?i :g/count ?n) ([?n 1] math-sum ?m) (assert (?i :g/count ?m)))"#;
     let mut desk = replica(&operator, &repository, rules).await?;
     desk.submit("(assert (i:milk :g/count 0))").await?;
     for count in 1..=2 {
@@ -467,7 +467,7 @@ async fn fires_on_an_optional_read<S: PeerSpace + 'static>(
 where
     Peer<S, Session>: Writer,
 {
-    let rules = r#"(rule (?i :g/title ?t) (?i :g/shelf (option ?s)) ({:source ?s :fallback "none"} coalesce ?a)
+    let rules = r#"(rule (?i :g/title ?t) (?i :g/shelf (option ?s)) ({:value ?s :default "none"} coalesce ?a)
         (unless (?i :g/note ?a)) (assert (?i :g/note ?a)))"#;
     let mut desk = replica(&operator, &repository, rules).await?;
     let steps = [
@@ -560,7 +560,7 @@ where
     Peer<S, Session>: Writer,
 {
     // The command is heard by an effect that counts what it hears.
-    let hears = "(rule (_ :g/ask! {:item ?i}) (?i :g/count ?n) ({:of ?n :with 1} math-sum ?m) (assert (?i :g/count ?m)))";
+    let hears = "(rule (_ :g/ask! {:item ?i}) (?i :g/count ?n) ([?n 1] math-sum ?m) (assert (?i :g/count ?m)))";
     let asks =
         "(rule (?i :g/title ?t) (unless (?i :g/note _)) (unless (?i :g/asked ?t :in :session))
         (assert (:g/ask! {:item ?i :title ?t})) (assert (?i :g/asked ?t :in :session)))";
@@ -671,7 +671,7 @@ where
     Peer<S, Session>: Writer,
 {
     let rules =
-        "(rule (_ :g/ask! {:item ?i}) (?i :g/count ?n) ({:of ?n :with 1} math-sum ?m) (assert (?i :g/count ?m)))
+        "(rule (_ :g/ask! {:item ?i}) (?i :g/count ?n) ([?n 1] math-sum ?m) (assert (?i :g/count ?m)))
         (rule (?i :g/title ?t) (unless (?i :g/asked ?t :in :session))
         (assert (:g/ask! {:item ?i :title ?t})) (assert (?i :g/asked ?t :in :session)))";
     let name = dialog_peer::helpers::unique_name("branch");

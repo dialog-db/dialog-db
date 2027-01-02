@@ -1961,7 +1961,7 @@ const COUNTER: &str = "
     (concept :counter/increment :the xyz.counter/increment :as {:counter entity})
     (induce {:when   #{(_ :counter/increment! {:counter ?c})
                        (?c :counter/count ?n)
-                       ({:of ?n :with 1} math-sum ?m)}
+                       ([?n 1] math-sum ?m)}
              :assert #{(?c :counter/count ?m)}})";
 
 /// `:counter/increment!` is declared, and sent it is issued: the rule
@@ -2232,7 +2232,7 @@ async fn it_derives_a_relation_and_reports_rows_of_several_premises() -> Result<
                  (?a :shop/offer {:price (natural ?p)})
                  (?b :shop/offer {:price (natural ?q)})
                  (?p < ?q)
-                 ({:of ?p :with ?q} math-sum ?t))"#,
+                 ([?p ?q] math-sum ?t))"#,
         )
         .await?;
 
@@ -3360,7 +3360,7 @@ async fn it_reports_a_formula_in_the_head_of_each_rows_own_values() -> Result<()
            (?a :todo/hours ?p)
            (?b :todo/hours ?q)
            (?p < ?q)
-           ({:of ?p :with ?q} math-sum ?t)
+           ([?p ?q] math-sum ?t)
            (?t <= 4))
          (?a :tour/morning* {:with ?b :total ?t})",
     )
@@ -4294,7 +4294,7 @@ async fn it_folds_a_selects_rows_by_a_max_in_its_head() -> Result<()> {
         ),
         // A value a formula makes is a value a premise binds.
         (
-            "(query (deduce (my:row :my/row* {:t ?t :m (max ?n)})) (?t :c/v* ?x) ({:of ?x :with 1} math-sum ?n))",
+            "(query (deduce (my:row :my/row* {:t ?t :m (max ?n)})) (?t :c/v* ?x) ([?x 1] math-sum ?n))",
             vec!["{:t c:1 :m 4}", "{:t c:2 :m 8}"],
         ),
         (
@@ -4319,7 +4319,7 @@ async fn it_folds_a_selects_rows_by_a_max_in_its_head() -> Result<()> {
         ),
         // A formula reading `?v` leaves the rows as they are.
         (
-            "(query (deduce (my:row :my/row* {:t ?t :v (max ?v)})) (?t :c/v* ?v) ({:of ?v :with 1} math-sum ?n))",
+            "(query (deduce (my:row :my/row* {:t ?t :v (max ?v)})) (?t :c/v* ?v) ([?v 1] math-sum ?n))",
             vec!["{:t c:1 :v 3}", "{:t c:2 :v 7}"],
         ),
         // A head has no type of its own: a value read of `any` is shown.

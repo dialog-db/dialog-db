@@ -78,8 +78,8 @@ async fn it_reads_a_member_naming_no_layer_in_the_primary() -> Result<()> {
     let nested = "(concept :todo/outer :the app.todo/outer :as {:title any})
                   (rule (deduce (?t :todo/outer {:title ?x})) (?t :todo/one {:title ?x}))
                   (concept :todo/outermost :the app.todo/outermost :as {:title any})
-                  (rule (deduce (?t :todo/outermost {:title ?x})) (?t :todo/outer {:title ?x} :in _))";
-    for concept in ["one", "many*", "outer", "outermost"] {
+                  (rule (deduce (?t :todo/outermost* {:title ?x})) (?t :todo/outer {:title ?x} :in _))";
+    for concept in ["one", "many*", "outer", "outermost*"] {
         for read in READS {
             assert_eq!(
                 answered(&format!(
@@ -214,8 +214,8 @@ async fn it_tests_a_negated_member_in_the_layer_it_says() -> Result<()> {
     Ok(())
 }
 
-/// A member written `:in _` reads every layer however the concept is read,
-/// so it answers the title elected across them, the session's.
+/// A member written `:in _` reads in any layer however the concept is read,
+/// so it answers the title of each.
 #[dialog_common::test]
 async fn it_reads_a_member_written_in_every_layer_across_them() -> Result<()> {
     let any = "(concept :todo/any :the app.todo/any :as {:title text})
@@ -223,7 +223,10 @@ async fn it_reads_a_member_written_in_every_layer_across_them() -> Result<()> {
     for layer in READS {
         assert_eq!(
             answered(&format!("{any} (?t :todo/any* {{:title ?x}}{layer})")).await?,
-            [r#"(todo:1 :todo/any* {:title "session"})"#],
+            [
+                r#"(todo:1 :todo/any* {:title "memory"})"#,
+                r#"(todo:1 :todo/any* {:title "session"})"#
+            ],
             "read {layer}"
         );
     }
@@ -563,7 +566,7 @@ async fn it_reads_a_record_a_layer_where_nothing_else_names_the_layer() -> Resul
     Ok(())
 }
 
-/// A member written `:in _` reads every layer in each form a definition
+/// A member written `:in _` reads in any layer in each form a definition
 /// takes: a `deduce`, a view, a record read by its members, and an entry of a keyed
 /// relation. Each holds a value in the primary and a newer one in the
 /// session.
@@ -591,27 +594,28 @@ async fn it_reads_every_layer_in_each_form_of_a_definition() -> Result<()> {
     let mut wrong = Vec::new();
     for (definition, read) in [
         (
-            "(rule (deduce (?t :todo/seen ?x)) (?t :todo/title ?x :in _))",
-            "(?t :todo/seen ?x :in :memory)",
+            "(rule (deduce (?t :todo/seen* ?x)) (?t :todo/title ?x :in _))",
+            "(?t :todo/seen* ?x :in :memory)",
         ),
         (
-            "(view/html (?t :todo/page [:p ?x]) (?t :todo/title ?x :in _))",
+            "(view/html (?t :todo/page [:ul ... (distinct [:li ?x])]) (?t :todo/title _ :in _) (?t :todo/title ?x :in _))",
             "(?t :todo/page {:html ?x} :in :memory)",
         ),
         (
             "(concept :rec/part :the app.rec/part :as {:part text})
-             (rule (deduce (?t :rec/part {:part ?x})) (?t :rec/one {:a ?x :b _} :in _))",
-            "(?t :rec/part {:part ?x} :in :memory)",
+             (rule (deduce (?t :rec/part* {:part ?x})) (?t :rec/one {:a ?x :b _} :in _))",
+            "(?t :rec/part* {:part ?x} :in :memory)",
         ),
         (
             r#"(concept :rec/entry :the app.rec/entry :as {:entry text})
-               (rule (deduce (?t :rec/entry {:entry ?x})) (?t :rec/keyed {"k" ?x} :in _))"#,
-            "(?t :rec/entry {:entry ?x} :in :memory)",
+               (rule (deduce (?t :rec/entry* {:entry ?x})) (?t :rec/keyed {"k" ?x} :in _))"#,
+            "(?t :rec/entry* {:entry ?x} :in :memory)",
         ),
     ] {
         notebook.submit(&format!("{declared} {definition}")).await?;
         let (rows, _) = notebook.submit(&format!("{declared} {read}")).await?;
-        if rows.len() != 1 || !rows[0].contains("\"session\"") {
+        let rows = rows.join(" ");
+        if !rows.contains("\"memory\"") || !rows.contains("\"session\"") {
             wrong.push(format!("{definition}: {rows:?}"));
         }
     }
@@ -717,9 +721,8 @@ async fn it_folds_a_member_in_the_layer_it_names() -> Result<()> {
 
 /// A rule's premise reading one value a subject `:in ?layer`, a record by
 /// its members or an entry of a keyed relation, with `?layer` used
-/// nowhere else, reads a row a layer, so an `induce` and a `rule` write
-/// a fact for each: they wrote the session's alone, the variable being
-/// spelled as every layer's.
+/// nowhere else, reads a row a layer, and so does one `:in _`: an `induce`
+/// and a `rule` write a fact for each.
 #[dialog_common::test]
 async fn it_fires_a_rule_for_each_layer_of_a_record_or_an_entry() -> Result<()> {
     let declared = r#"(concept :rec/one :the app.rec/one :as {:a text :b text})
@@ -742,11 +745,11 @@ async fn it_fires_a_rule_for_each_layer_of_a_record_or_an_entry() -> Result<()> 
     ];
     let mut wrong = Vec::new();
     for form in ["induce", "effect"] {
-        for (premise, expected) in [
-            ("(?t :rec/one {:a ?x :b _} :in ?layer)", &both[..]),
-            (r#"(?t :rec/keyed {"k" ?x} :in ?layer)"#, &both[..]),
-            ("(?t :rec/one {:a ?x :b _} :in _)", &both[1..]),
-            (r#"(?t :rec/keyed {"k" ?x} :in _)"#, &both[1..]),
+        for premise in [
+            "(?t :rec/one {:a ?x :b _} :in ?layer)",
+            r#"(?t :rec/keyed {"k" ?x} :in ?layer)"#,
+            "(?t :rec/one {:a ?x :b _} :in _)",
+            r#"(?t :rec/keyed {"k" ?x} :in _)"#,
         ] {
             let mut notebook = Notebook::open().await?;
             let declared = format!("{declared} {}", rule(form, premise));
@@ -766,7 +769,7 @@ async fn it_fires_a_rule_for_each_layer_of_a_record_or_an_entry() -> Result<()> 
                 .submit(&format!("{declared} (?t :todo/seen* ?x)"))
                 .await?
                 .0;
-            if rows != expected {
+            if rows != both {
                 wrong.push(format!("{form} of {premise}: {rows:?}"));
             }
         }

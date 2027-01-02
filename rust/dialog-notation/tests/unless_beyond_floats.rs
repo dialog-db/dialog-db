@@ -51,25 +51,21 @@ const PREMISES: [(&str, &str, &[&str]); 15] = [
     ("9007199254740993", "(?p :a/f ?r)", &["t:beyond", "t:edge"]),
     (
         "9007199254740993",
-        "({:of ?y :with 0.0} math-sum ?r)",
+        "([?y 0.0] math-sum ?r)",
         &["t:beyond", "t:edge"],
     ),
     // A sum of written numbers alone is exact, and `0.0` is `0` (#2344): it is
     // the number itself, which no float is.
-    ("9007199254740993", "({:of ?r :with 0.0} math-sum ?y)", &[]),
+    ("9007199254740993", "([?r 0.0] math-sum ?y)", &[]),
     (
         "9007199254740993",
-        "({:of ?n :by 1} math-quotient ?r)",
+        "([?n 1] math-quotient ?r)",
         &["t:beyond", "t:edge"],
     ),
     // A natural holds it, so there it is met exactly.
     ("9007199254740993", "(?n = ?r)", &["t:beyond"]),
     ("9007199254740993", "(?p :a/n ?r)", &["t:beyond"]),
-    (
-        "9007199254740993",
-        "({:of ?n :with 0} math-sum ?r)",
-        &["t:beyond"],
-    ),
+    ("9007199254740993", "([?n 0] math-sum ?r)", &["t:beyond"]),
     // Numbers a float holds, or reads as the one written.
     (
         "9007199254740992",

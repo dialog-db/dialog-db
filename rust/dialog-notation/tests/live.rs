@@ -284,13 +284,13 @@ async fn it_meets_no_evaluation_error_from_data_a_views_premises_cannot_use() ->
         (
             "(concept :item/v :the app.item/v :as any)
              (view/html (?i :item/page ?p)
-               (?i :item/v ?v) ({:of ?v :with 1} math-sum ?w) (?p = [:b ?w]))",
+               (?i :item/v ?v) ([?v 1] math-sum ?w) (?p = [:b ?w]))",
             r#"(assert (item:1 :item/v "seven")) (assert (item:2 :item/v 7))"#,
         ),
         (
             "(concept :item/n :the app.item/v :as integer)
              (view/html (?i :item/page ?p)
-               (?i :item/n ?v) ({:of ?v :with 1} math-sum ?w) (?p = [:b ?w]))",
+               (?i :item/n ?v) ([?v 1] math-sum ?w) (?p = [:b ?w]))",
             r#"(concept :item/raw :the app.item/raw :as text)
                (assert (item:2 :item/n 7))"#,
         ),

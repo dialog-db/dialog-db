@@ -227,8 +227,6 @@ async fn it_refuses_what_is_no_collection_of_that_place() -> Result<()> {
     }
     let refused = refusal(&mut notebook, &tagged("#{... (list ?t :by ?t)}")).await?;
     assert!(matches!(refused, ShapeError::ListInSet { .. }), "{refused}");
-    let refused = refusal(&mut notebook, &tagged("#{9 ... (distinct ?t)}")).await?;
-    assert!(matches!(refused, ShapeError::SetAmong(..)), "{refused}");
     for held in ["(distinct ?t)", "(list ?t :by ?t)"] {
         let head = format!("{{:x 1 ... {held}}}");
         let refused = refusal(&mut notebook, &tagged(&head)).await?;

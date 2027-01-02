@@ -892,10 +892,7 @@ async fn it_runs_a_rule_of_two_that_a_peer_or_a_migration_brings() -> Result<()>
                  (concept :rule/set-aside :the dialog.rule/set-aside :as any)",
             )
             .await?;
-        for aside in [
-            "(?rule :rule/quarantined* _)",
-            "(?rule :rule/set-aside* _)",
-        ] {
+        for aside in ["(?rule :rule/quarantined* _)", "(?rule :rule/set-aside* _)"] {
             let (rows, _) = notebook.submitted(aside).await?;
             assert!(rows.is_empty(), "{from}: {rows:?}");
         }

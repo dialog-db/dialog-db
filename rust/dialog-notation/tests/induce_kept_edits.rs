@@ -219,7 +219,7 @@ where
 {
     let mut desk = notebook(&operator, &repository).await?;
     let by_shelf = r#"(induce {:when #{(?i :g/title _) (?i :g/shelf (option ?shelf))
-        ({:source ?shelf :fallback "none"} coalesce ?label)}
+        ({:value ?shelf :default "none"} coalesce ?label)}
         :assert #{(?i :g/label ?label)}})"#;
     desk.submit(by_shelf).await?;
     for id in ["i:milk", "i:eggs"] {
@@ -247,7 +247,7 @@ where
     Peer<S, Session>: Writer,
 {
     let mut desk = notebook(&operator, &repository).await?;
-    let counts = r#"(induce {:when #{(?i :g/count ?n) (?n < 4) ({:of ?n :with 1} math-sum ?m)}
+    let counts = r#"(induce {:when #{(?i :g/count ?n) (?n < 4) ([?n 1] math-sum ?m)}
         :assert #{(?i :g/count ?m)}})"#;
     desk.submit(counts).await?;
     desk.submit("(assert (i:milk :g/count 0))").await?;

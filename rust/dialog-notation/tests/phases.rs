@@ -1004,7 +1004,7 @@ fn it_spells_every_kind_of_engine_premise_both_ways() -> Result<()> {
             "optional attribute",
         ),
         ("(?done boolean-not ?flipped)", "formula"),
-        ("({:of ?n :with 1} math-sum ?total)", "formula"),
+        ("([?n 1] math-sum ?total)", "formula"),
         ("(?a = ?b)", "=="),
         ("(?n < 10)", "<"),
         ("(?n <= 10)", "<="),
@@ -1012,7 +1012,7 @@ fn it_spells_every_kind_of_engine_premise_both_ways() -> Result<()> {
         ("(?n >= 10)", ">="),
         (r#"(?name starts-with "Oat")"#, "starts-with"),
         ("(text ?name)", "type"),
-        ("({:source ?a :fallback ?b} coalesce ?c)", "coalesce"),
+        ("({:value ?a :default ?b} coalesce ?c)", "coalesce"),
         ("(?node tree-block {:bytes ?bytes})", "resolver"),
         ("(?key key-part {:kind ?kind})", "formula"),
     ] {
