@@ -2663,14 +2663,14 @@ mod tests {
                       (concept :app-c/v :the app.c/v :as {:l any})";
         let declared = 6;
         let counts =
-            "(rule (deduce (?t :app-c/n ?n)) (?t :b/n ?n) (?t :b/m ?each) (?m = (count ?each)))";
+            "(rule (deduce (?t :app-c/n ?n)) (?t :b/n ?n) (?t :b/m* ?each) (?m = (count ?each)))";
         // Two rules, the second of which the compiler refuses.
-        let refused = "(select {:t ?t :n ?n} (?t :b/n ?n) (?t :b/m ?each) (?m = (count ?each)) (unless (?t :b/o ?q)))";
+        let refused = "(select {:t ?t :n ?n} (?t :b/n ?n) (?t :b/m* ?each) (?m = (count ?each)) (unless (?t :b/o ?q)))";
         let plain = "(rule (deduce (?t :c/o ?o)) (?t :b/o ?o))";
         let select = "(select (?t :b/m ?m))";
         // One whose value is a shape, by which every form is compiled again.
         let shape =
-            "(rule (deduce (?t :app-c/v {:l [... (distinct ?n)]})) (?t :b/m _) (?t :b/n ?n))";
+            "(rule (deduce (?t :app-c/v {:l [... (distinct ?n)]})) (?t :b/m _) (?t :b/n* ?n))";
         let steps = |checked: &Checked, at: usize| -> Vec<String> {
             let steps = checked.steps.iter().zip(&checked.step_forms);
             let of = steps.filter(|(_, form)| **form == at);
