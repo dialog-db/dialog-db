@@ -469,7 +469,7 @@ mod tests {
         let rule = page.rule().expect("a rule").this();
         let now = compiled(&rule, &forms[2], &later, Lowers::Now)?;
         // It is the kept one, and what it places is not lowered for it.
-        assert_eq!(now, [page.clone()]);
+        assert_eq!(now, std::slice::from_ref(&page));
         assert!(now[0].is_lowered() && page.is_lowered());
         assert!(!later["app.list/view"].is_lowered());
         Ok(())
