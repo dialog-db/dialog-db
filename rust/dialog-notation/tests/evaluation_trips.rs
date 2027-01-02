@@ -1949,6 +1949,60 @@ async fn it_waits_no_longer_to_follow_a_view_than_to_keep_one() -> Result<()> {
     Ok(())
 }
 
+/// A page over a record with two rules reads them side by side. On a replica
+/// that holds nothing, a page of one subject waits as long as over one rule. A
+/// page of every subject waits one trip more where it does not show what the
+/// rules count: with one rule the count is not read, and with two it says which
+/// of them gives a subject its record. A session that knows the one rule asks
+/// for what it reads at once; of two it reads the subjects first.
+#[tokio::test(start_paused = true)]
+async fn it_reads_two_rules_of_a_record_side_by_side_for_a_page() -> Result<()> {
+    let _alone = simulation::counting().await;
+    let claims = "(concept :k400/card :the app.k400/card :as any)
+        (concept :k400/view :the app.k400/view :as {:html any})";
+    let one = "(rule (deduce (?t :k400/card {:n ?v :all (count ?x)})) (?t :k7/v ?v) (?t :k8/v ?x))";
+    let two = "(rule (deduce (?t :k400/card {:n ?v :all (count ?x)})) (?t :k7/v ?v) (?t :k9/v ?x))";
+    let mut wrong = Vec::new();
+    for (field, of, known, waits) in [
+        (":n", "id:7-3", false, [5, 5]),
+        (":n", "id:7-3", true, [2, 2]),
+        (":n", "?t", false, [5, 6]),
+        (":n", "?t", true, [2, 4]),
+        (":all", "id:7-3", false, [5, 5]),
+        (":all", "id:7-3", true, [2, 2]),
+        (":all", "?t", false, [6, 6]),
+        (":all", "?t", true, [3, 4]),
+    ] {
+        let page = format!("(view/html (?t :k400/view [:p ?n]) (?t :k400/card {{{field} ?n}}))");
+        let mut waited = Vec::new();
+        for rules in [one.to_string(), format!("{one}\n{two}")] {
+            let text = format!("{claims}\n{rules}\n{page}");
+            let device = device(Before::Evaluated, &text, 1, true).await?;
+            let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+            let written = if known { text.as_str() } else { claims };
+            for told in [device.claims.as_str(), written] {
+                let told = compiler::check(&analyzer, told);
+                assert_eq!(told.refusals().next(), None);
+                analyzer.applied(&told);
+            }
+            let live = Live::from(&device.branch);
+            simulation::lockstep(true);
+            let started = tokio::time::Instant::now();
+            let shown = format!("(select ({of} :k400/view {{:html ?html}}))");
+            let mut followed = live.follow(&analyzer, &shown, &device.session).await?;
+            let first = followed.poll(&device.session).await?;
+            assert!(matches!(first, Shown::Drawn { .. }), "{first:?}");
+            waited.push(started.elapsed().as_millis());
+            simulation::lockstep(false);
+        }
+        if waited != waits {
+            wrong.push((field, of, known, waited, waits));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+    Ok(())
+}
+
 /// The first select of a value a rule builds waits no longer for what it
 /// gathers, by the program that wrote the rule: it knows which rules the select
 /// goes through and what they read, and asks for all of it at once. One that
@@ -2056,6 +2110,40 @@ async fn it_waits_no_longer_to_tell_of_a_count_it_competes_with() -> Result<()> 
         "{:?}",
         applied.diagnostics
     );
+    Ok(())
+}
+
+/// Whether the space holds another rule for a name is asked for beside what the
+/// commit waits for too. A save of a rule waits as long with the warning taken
+/// out of the program, which was counted by hand: 3, 4, 3, 4, 5 and 6 for the
+/// first rule for a name, and 5, 6, 5, 6, 7 and 8 for a second for the count of
+/// [`TREE`].
+#[tokio::test(start_paused = true)]
+async fn it_waits_no_longer_to_tell_of_a_second_rule() -> Result<()> {
+    let _alone = simulation::counting().await;
+    let first = "(concept :g/first :the app.g/first :as natural)
+        (rule (deduce (?t :g/first (count ?x))) (_ :g/parent ?t) (?x :g/parent ?t))";
+    let second = "(rule (deduce (?t :g/size (count ?x)))
+        (_ :g/parent ?t) (?x :g/parent ?t) (?x :g/anc ?t))";
+    let mut wrong = Vec::new();
+    let rules = [
+        ("first", first, [[3, 4], [3, 4], [5, 6]]),
+        ("second", second, [[5, 5], [5, 5], [7, 7]]),
+    ];
+    for (rule, text, waits) in rules {
+        for ((layers, ahead), [told, looked_up]) in OVER.into_iter().zip(waits) {
+            for (names, expected) in [(Names::Told, told), (Names::Stored, looked_up)] {
+                let all = Claims::AndTree;
+                let cost = cost_of("k", all, Before::Nothing, text, names, layers, ahead).await?;
+                // Seen with `--nocapture`.
+                println!("{rule}, {layers} layers, ahead {ahead}, {names:?}: {cost:?}");
+                if cost.trips != expected {
+                    wrong.push((rule, layers, ahead, names, cost.trips, expected));
+                }
+            }
+        }
+    }
+    assert_eq!(wrong, []);
     Ok(())
 }
 

@@ -324,7 +324,7 @@ fn holds(at: usize) -> Syntax {
 
 /// The word `part` gathers by, where it does: `count` of `(count ?t)`, and
 /// `spread` of a spread of rows, `... (list ROW :by ?at)`.
-fn gathers_by(part: &Syntax) -> Option<&'static str> {
+pub(crate) fn gathers_by(part: &Syntax) -> Option<&'static str> {
     if crate::pattern::rest_of(part).is_some() {
         return Some(SPREAD);
     }

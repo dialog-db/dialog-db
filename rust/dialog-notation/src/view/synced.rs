@@ -67,7 +67,7 @@ mod from_branch {
     use crate::syntax::Syntax;
     use crate::view::answering::Answering;
     use crate::view::kept;
-    use crate::view::shape::{Shaped, reached, selected};
+    use crate::view::shape::{Shaped, reached, says_html, selected};
     use crate::{Analyzer, Checked, Diagnostic, Error, Segment, Step};
 
     /// The most views read for one document: each a view reads is asked for
@@ -193,6 +193,9 @@ mod from_branch {
         why: Option<Undrawn>,
         /// The views before it, each with why.
         refused: Vec<(&'a Entity, Undrawn)>,
+        /// Whether other rules answer beside the list or record it came to,
+        /// so that a page reads what all of them say, as any read does.
+        shared: bool,
     }
 
     impl<'a> Open<'a> {
@@ -204,6 +207,7 @@ mod from_branch {
                 left: None,
                 why: None,
                 refused: Vec::new(),
+                shared: false,
             };
             open.look(found);
             open
@@ -234,7 +238,8 @@ mod from_branch {
 
         /// Have `analyzer` keep the shape of the first view that is drawn, and
         /// say which: `None` while a form waits for a relation of `open`, and
-        /// `Some(None)` where no view is.
+        /// `Some(None)` where no view is, or where what it builds is no view and
+        /// other rules answer beside it.
         ///
         /// A form waits for what it reads and for nothing else.
         fn settle(
@@ -254,6 +259,10 @@ mod from_branch {
                         return None;
                     }
                     match shape(self.relation, view, form, self.held.drawn, analyzer, lowers) {
+                        Ok(shaped) if !shaped.is_view() && self.held.rules.len() > 1 => {
+                            self.shared = true;
+                            return Some(None);
+                        }
                         Ok(shaped) => {
                             analyzer.keep_shape(&shaped);
                             return Some(Some(&view.rule));
@@ -533,21 +542,6 @@ mod from_branch {
         !crate::phase::fold::is_folded(relation) && (claims.is_empty() || claims.iter().any(built))
     }
 
-    /// Whether `value`, what a read finds, is a record with markup.
-    fn says_html(value: &Syntax) -> bool {
-        match value {
-            Syntax::Map(entries) => entries
-                .iter()
-                .any(|(key, _)| matches!(key, Syntax::Reference(name) if name == "html")),
-            Syntax::Application(_, operand) => operand
-                .items
-                .iter()
-                .chain(operand.terms.values())
-                .any(says_html),
-            _ => false,
-        }
-    }
-
     /// The names of relations written in `tree`, each with no star.
     fn labels(tree: &Syntax, into: &mut BTreeSet<String>) {
         if let Some(name) = tree.as_label() {
@@ -723,6 +717,7 @@ mod from_branch {
                     continue;
                 };
                 match one.settle(found, &open, analyzer, lowers) {
+                    Some(_) if one.shared => {}
                     Some(drawn) => {
                         if let Some(message) = message(relation, one.held, drawn, &one.refused) {
                             said.insert(relation.to_string(), message);
