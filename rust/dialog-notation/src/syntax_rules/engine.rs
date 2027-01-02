@@ -32,7 +32,9 @@ use super::{Eval, fit, record, stored};
 use crate::check::check;
 use crate::live::Reader;
 use crate::pattern::every::{GaveUp, every};
-use crate::pattern::{Binding, Bindings, Order, bounded, fill_in, optional, rest_of, row_key};
+use crate::pattern::{
+    Binding, Bindings, Order, bounded, dots, fill_in, optional, rest_of, row_key,
+};
 use crate::phase;
 use crate::phase::claim::APPROVED;
 use crate::phase::expand::{DEEPEST, FORM_WORK, GROWTH, SPARE, STEPS, several};
@@ -1473,6 +1475,16 @@ impl Rules {
         }
     }
 
+    /// The words the forms that `rules` take apply, each once.
+    pub(super) fn words_of(&self, rules: &[usize]) -> Vec<String> {
+        let words = rules.iter().flat_map(|rule| &self.lowered[*rule].words);
+        words
+            .cloned()
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect()
+    }
+
     /// What each of `rules` is called ([`said_as`](Self::said_as)): the
     /// names of [`Expanded::through`], in order.
     pub fn names(&self, rules: &[usize]) -> Vec<String> {
@@ -2598,12 +2610,16 @@ impl Rules {
 
     /// The refusal of `form`, which no rule concludes anything of: it names
     /// the keys a rule of its word would take it with, where it leaves out
-    /// those and fits otherwise.
+    /// those and fits otherwise, and else the keys no such rule takes, where
+    /// it fits without them.
     fn unfit(&self, form: &Syntax) -> Error {
-        let patterns = self.written.read.iter().flat_map(lower::Read::patterns);
         let written = form;
         let form = &written.structured();
-        for pattern in patterns.filter(|pattern| pattern.applies() == form.applies()) {
+        let patterns = || {
+            let patterns = self.written.read.iter().flat_map(lower::Read::patterns);
+            patterns.filter(|pattern| pattern.applies() == form.applies())
+        };
+        for pattern in patterns() {
             let mut keys = Vec::new();
             let without = lacking(form, pattern, &mut keys);
             if keys.is_empty() {
@@ -2612,6 +2628,18 @@ impl Rules {
             let (fits, _) = bounded(FORM_WORK, || every(form, &without, Order::Written));
             if fits.is_ok_and(|ways| !ways.is_empty()) {
                 return Error::Lacking(written.to_string(), keys.join(" and "));
+            }
+        }
+        for pattern in patterns() {
+            let mut beyond = Beyond::default();
+            let within = beyond.without(form, pattern);
+            let Some(wider) = beyond.wider else {
+                continue;
+            };
+            let (fits, _) = bounded(FORM_WORK, || every(&within, pattern, Order::Written));
+            if fits.is_ok_and(|ways| !ways.is_empty()) {
+                let keys = beyond.keys.join(" and ");
+                return Error::Beyond(written.to_string(), keys, wider);
             }
         }
         Error::Unknown(written.to_string())
@@ -2951,7 +2979,7 @@ impl Rules {
                     .into(),
             );
         }
-        // The other expansions join the `unless` it is written in.
+        // Each of the other expansions stands in an `unless` beside it.
         let unless = path
             .split_last()
             .and_then(|(_, around)| phase::node_at(form, around));
@@ -3558,6 +3586,60 @@ fn lacking(form: &Syntax, pattern: &Syntax, keys: &mut Vec<String>) -> Syntax {
     }
 }
 
+/// What a form says that a pattern of its word does not take.
+#[derive(Default)]
+struct Beyond {
+    /// The keys, as written.
+    keys: Vec<String>,
+    /// The pattern's first record that lacks one, taking any other key.
+    wider: Option<String>,
+}
+
+impl Beyond {
+    /// `form` without the keys that no record of `pattern` in their place
+    /// names, where that record takes no others.
+    fn without(&mut self, form: &Syntax, pattern: &Syntax) -> Syntax {
+        match (form, pattern) {
+            (Syntax::Application(operator, given), Syntax::Application(_, asked)) => {
+                let aligned = (asked.items.iter())
+                    .take_while(|item| rest_of(item).is_none())
+                    .count();
+                let items = given.items.iter().enumerate();
+                let items = items.map(|(at, part)| match asked.items.get(at) {
+                    Some(item) if at < aligned => self.without(part, item),
+                    _ => part.clone(),
+                });
+                let items = items.collect();
+                let terms = given.terms.clone();
+                Syntax::Application(operator.clone(), Parameters { items, terms })
+            }
+            (Syntax::Map(given), Syntax::Map(asked))
+                if !select::is_set(pattern) && !asked.iter().any(|(key, _)| dots(key)) =>
+            {
+                let mut kept = Vec::with_capacity(given.len());
+                let before = self.keys.len();
+                for (key, part) in given {
+                    match asked.iter().find(|(other, _)| other == key) {
+                        Some((_, held)) => kept.push((key.clone(), self.without(part, held))),
+                        None => self.keys.push(match phase::member(key) {
+                            Some(name) => format!("`:{name}`"),
+                            None => format!("`{key}`"),
+                        }),
+                    }
+                }
+                if self.keys.len() > before && self.wider.is_none() {
+                    let named = pattern.to_string();
+                    let named = named.strip_suffix('}').unwrap_or(&named);
+                    let between = if asked.is_empty() { "" } else { " " };
+                    self.wider = Some(format!("{named}{between}...}}"));
+                }
+                Syntax::Map(kept)
+            }
+            _ => form.clone(),
+        }
+    }
+}
+
 /// The refusal of `form`, whose patterns or whose template ran out of
 /// the budget one form may spend.
 fn spent(form: &Syntax, through: &[String]) -> Error {
@@ -3838,19 +3920,34 @@ impl Walk {
         }
     }
 
-    /// The form at `site`, which stands under `(unless …)`, once more beside
-    /// itself there: each part of an `unless` is denied by itself.
+    /// The form at `site`, which stands under `(unless …)`, once more in an
+    /// `unless` of its own after the premises around that one: an `unless`
+    /// takes one premise, and each of several is denied by itself.
     fn denied(&mut self, site: &Site, place: String) -> Result<Site, Error> {
         let form = &mut self.forms[site.within];
         let node = phase::node_at(form, &site.path).cloned();
-        let around = &site.path[..site.path.len().saturating_sub(1)];
-        let unless = part_mut(form, around).and_then(Syntax::operand_mut);
-        let (Some(node), Some(unless)) = (node, unless) else {
+        let around = &site.path[..site.path.len().saturating_sub(2)];
+        let premises = part_mut(form, around);
+        let (Some(node), Some(premises)) = (node, premises) else {
             return Err(Error::Read("a denied premise stands in no `unless`".into()));
         };
-        let mut path = around.to_vec();
-        path.push(Segment::Item(unless.items.len()));
-        unless.items.push(node);
+        let unless = phase::apply("unless", vec![node]);
+        let at = match premises {
+            Syntax::Map(entries) => {
+                entries.push((Syntax::Reference(String::new()), unless));
+                Segment::Value(entries.len() - 1)
+            }
+            Syntax::Application(_, operand) => {
+                operand.items.push(unless);
+                Segment::Item(operand.items.len() - 1)
+            }
+            _ => {
+                return Err(Error::Read(
+                    "a denied premise stands among no premises".into(),
+                ));
+            }
+        };
+        let path = phase::joined(&around.to_vec(), [at, Segment::Item(0)]);
         Ok(Site {
             path,
             place,

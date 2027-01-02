@@ -10,8 +10,7 @@
 //! ```
 //!
 //! A rule is one or the other, never both. What must not hold is written
-//! among its premises, `(unless P)`; one of several, `(unless P Q)`, says
-//! that neither holds. A top-level `(assert FACT)` or `(retract FACT)`
+//! among its premises, `(unless P)`, each in its own. A top-level `(assert FACT)` or `(retract FACT)`
 //! writes once and has no premises, and a command on its own,
 //! `(:todo/add! {:text "milk"})`, is the `assert` of it. Any other key of
 //! a rule's map, and any attribute after a write's fact, is a fact about
@@ -454,16 +453,15 @@ impl Core {
             };
             for (index, part) in parts.into_iter().enumerate() {
                 let path = [at.as_slice(), &[Segment::Value(index)]].concat();
-                match negated(part).filter(|_| name == "when") {
-                    Some(premises) => {
-                        for (index, premise) in premises.iter().enumerate() {
-                            let path = [path.as_slice(), &[Segment::Item(index)]].concat();
-                            let mut fact = Vec::new();
-                            placed(premise, path, &mut fact);
-                            core.unless.push(fact);
-                        }
+                match name == "when" && negates(part) {
+                    true => {
+                        let premise =
+                            super::negated::one(part).map_err(|error| (path.clone(), error))?;
+                        let mut fact = Vec::new();
+                        placed(premise, super::joined(&path, [Segment::Item(0)]), &mut fact);
+                        core.unless.push(fact);
                     }
-                    None => placed(part, path, into),
+                    false => placed(part, path, into),
                 }
             }
         }
@@ -503,11 +501,13 @@ pub(crate) fn together(mut forms: Vec<Syntax>) -> Syntax {
     }
 }
 
-/// The premises `part`, a member of a rule's `:when`, says do not hold,
-/// where it is `(unless premise…)`.
-fn negated(part: &Syntax) -> Option<&[Syntax]> {
-    let operand = part.operand().filter(|_| part.applies() == Some(UNLESS))?;
-    operand.terms.is_empty().then_some(&operand.items)
+/// Whether `part`, a member of a rule's `:when`, says what must not hold,
+/// `(unless premise)`.
+fn negates(part: &Syntax) -> bool {
+    part.applies() == Some(UNLESS)
+        && part
+            .operand()
+            .is_some_and(|operand| operand.terms.is_empty())
 }
 
 /// Put `part`, written at `path`, into `into`. A part that is a set is
