@@ -29,7 +29,7 @@ mod named;
 use named::said as said_as;
 #[cfg(feature = "repository")]
 pub(crate) use named::{as_authored, as_lowered, as_stored, misspelled};
-pub(crate) use named::{binds, names_a_gather, told_of};
+pub(crate) use named::{binds, names_a_gather, picks_whole, told_of};
 
 use std::collections::BTreeMap;
 
