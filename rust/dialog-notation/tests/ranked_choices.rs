@@ -339,7 +339,7 @@ async fn it_refuses_what_has_no_place_in_the_order() -> Result<()> {
     let apart = "(?t :t/level (#[:high :mid] ?s))";
     for ranks in [
         format!("(select [?t] {apart} (?s > :mid))"),
-        format!("(select [?t] (?t :t/name _ :t/level (#[:high :mid] ?s)) (?s > :mid))"),
+        "(select [?t] (?t :t/name _ :t/level (#[:high :mid] ?s)) (?s > :mid))".to_string(),
         format!("(select {{:m (max ?s)}} {apart})"),
         format!("(select [... {{?s ?t}}] {apart})"),
         format!("(rule (deduce (?t :o/any ?s)) {apart} (?s > :mid))"),
