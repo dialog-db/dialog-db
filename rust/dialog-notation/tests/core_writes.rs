@@ -423,14 +423,13 @@ fn it_gives_one_rule_whatever_the_order_and_the_names() -> Result<()> {
             "(induce {:when #{(?invocation :n/a ?invocation-2)}
                       :assert #{(:n/copy {:x ?invocation-2} :in :memory) (:n/note {:x ?invocation-2} :in :memory)}})",
         ][..],
-        // What must not hold, before, between and after what must, one
-        // form each or together.
+        // What must not hold, before, between and after what must.
         &[
             r#"(induce {:when #{(?n :n/a ?x) (?n :n/b ?y) (unless (?n :n/tag* "s")) (unless (?n :n/tag* "t"))}
                        :assert #{(?n :n/note {:x ?y})}})"#,
             r#"(induce {:when #{(unless (?n :n/tag* "t")) (?n :n/b ?y) (unless (?n :n/tag* "s")) (?n :n/a ?x)}
                        :assert #{(?n :n/note {:x ?y})}})"#,
-            r#"(induce {:when #{(unless (?m :n/tag* "s") (?m :n/tag* "t")) (?m :n/a ?q) (?m :n/b ?r)}
+            r#"(induce {:when #{(unless (?m :n/tag* "t")) (unless (?m :n/tag* "s")) (?m :n/a ?q) (?m :n/b ?r)}
                        :assert #{(?m :n/note {:x ?r})}})"#,
         ],
     ] {
@@ -463,7 +462,7 @@ async fn it_reads_what_must_not_hold_among_the_premises() -> Result<()> {
     let mut notebook = notebook().await?;
     notebook
         .submit(
-            r#"(deduce {:when   #{(?n :n/a ?x) (unless (?n :n/tag* "s") (?n :n/tag* "t"))}
+            r#"(deduce {:when   #{(?n :n/a ?x) (unless (?n :n/tag* "s")) (unless (?n :n/tag* "t"))}
                        :assert #{(?n :n/b ?x)}})
                (assert (n:1 :n/a "one"))
                (assert (n:2 :n/a "two")) (assert (n:2 :n/tag* "s"))

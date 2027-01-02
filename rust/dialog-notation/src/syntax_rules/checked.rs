@@ -1005,6 +1005,13 @@ fn left_out(analyzer: &Analyzer, trees: &[Syntax], about: &[usize]) -> Vec<(usiz
     if !headless.is_empty() {
         return headless;
     }
+    let several: Vec<(usize, Error)> = about
+        .iter()
+        .filter_map(|at| Some((*at, lower::template_unless(trees.get(*at)?)?)))
+        .collect();
+    if !several.is_empty() {
+        return several;
+    }
     let mut marked = Vec::new();
     let mut words = None;
     for at in about {
@@ -1296,7 +1303,12 @@ fn compiled(
                 }));
                 for (nth, form) in expanded.forms.into_iter().enumerate() {
                     let headless = (!as_written)
-                        .then(|| phase::answer::written_headless(&form))
+                        .then(|| {
+                            phase::answer::written_headless(&form).or_else(|| {
+                                let words = rules.words_of(&expanded.through);
+                                phase::negated::written(&form, bare, &words)
+                            })
+                        })
                         .flatten();
                     if let Some(error) = headless {
                         said.push(Diagnostic::refused(

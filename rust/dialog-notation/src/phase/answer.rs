@@ -164,7 +164,7 @@ pub(crate) fn written_headless(form: &Syntax) -> Option<Error> {
 /// apart, `?due-1f0c55a2b9e4`. A stored rule numbers its variables, and one is
 /// said as `?x3`.
 #[cfg(feature = "repository")]
-fn untagged(name: &str) -> String {
+pub(super) fn untagged(name: &str) -> String {
     let own = match name.rsplit_once('-') {
         Some((own, tag)) if tag.len() == 12 && tag.chars().all(|c| c.is_ascii_hexdigit()) => own,
         _ => return name.to_string(),
