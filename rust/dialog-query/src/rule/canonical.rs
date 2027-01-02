@@ -40,7 +40,7 @@
 use std::borrow::Cow;
 use std::cell::OnceCell;
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::iter;
 use std::mem;
@@ -51,7 +51,7 @@ use std::sync::{Arc, OnceLock};
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use crate::attribute::The;
+use crate::attribute::{self, The};
 use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
 use crate::concept::query::ConceptQuery;
 use crate::constraint::{Constraint, Equality};
@@ -2262,6 +2262,43 @@ fn digest(premise: &Premise) -> u64 {
     hasher.finish()
 }
 
+/// A digest two premises [`same_premise`] finds one always share, which tells
+/// apart more than [`digest`] does: reads of other attributes that bind the
+/// same terms, and premises whose terms sit in shapes. A record's fields that
+/// nothing else names are all reads of one entity into a blank, so a rule may
+/// hold thousands of premises of one [`digest`].
+///
+/// Only what two premises that are one agree in goes into it: the attributes a
+/// concept reads, whatever it names its fields and in any order, and the
+/// terms, whatever they are bound under.
+fn attributed(premise: &Premise, digest: u64) -> u64 {
+    let (Premise::Assert(proposition) | Premise::Unless(Negation(proposition))) = premise;
+    let hashed = |hash: &dyn Fn(&mut DefaultHasher)| {
+        let mut hasher = DefaultHasher::new();
+        hash(&mut hasher);
+        hasher.finish()
+    };
+    let mut read = 0u64;
+    if let Proposition::Concept(query) = proposition {
+        for (_, field) in query.predicate.with().iter() {
+            read = read.wrapping_add(hashed(&|hasher| match field.the() {
+                The::Relation(relation) => (0u8, relation.as_str()).hash(hasher),
+                The::Collection { domain, keyed } => {
+                    let dictionary = matches!(keyed, attribute::Keyed::Dictionary);
+                    (1u8, domain.as_str(), dictionary).hash(hasher)
+                }
+            }));
+        }
+    }
+    let parameters = premise.parameters();
+    if parameters.has_shapes() {
+        for term in parameters.leaves() {
+            read = read.wrapping_add(hashed(&|hasher| (2u8, term).hash(hasher)));
+        }
+    }
+    hashed(&|hasher| (digest, read).hash(hasher))
+}
+
 /// How many premises a rule has before the search for one written twice
 /// digests them first. Below it every pair is compared, which costs less
 /// than digesting each premise does: [`same_premise`] tells apart two
@@ -2306,12 +2343,15 @@ fn digested_repeats(premises: &[Premise]) -> Result<bool, TypeError> {
     if sorted.windows(2).all(|pair| pair[0] != pair[1]) {
         return Ok(false);
     }
-    for (at, premise) in premises.iter().enumerate() {
-        for (earlier, known) in premises[..at].iter().zip(&digests) {
-            if *known == digests[at] && same_premise(earlier, premise)? {
+    let mut known: HashMap<u64, Vec<&Premise>> = HashMap::new();
+    for (premise, digest) in premises.iter().zip(digests) {
+        let alike = known.entry(attributed(premise, digest)).or_default();
+        for earlier in alike.iter() {
+            if same_premise(earlier, premise)? {
                 return Ok(true);
             }
         }
+        alike.push(premise);
     }
     Ok(false)
 }
@@ -2414,17 +2454,21 @@ pub(crate) fn distinct(premises: Vec<Premise>) -> Result<Vec<Premise>, TypeError
         }
         return Ok(once);
     }
-    let mut once: Vec<(u64, Premise)> = Vec::with_capacity(premises.len());
+    let mut once: Vec<Premise> = Vec::with_capacity(premises.len());
+    // Where in `once` the premises of each digest are.
+    let mut known: HashMap<u64, Vec<usize>> = HashMap::with_capacity(premises.len());
     'premises: for premise in premises {
-        let digest = digest(&premise);
-        for (known, earlier) in &once {
-            if *known == digest && same_premise(earlier, &premise)? {
+        let digest = attributed(&premise, digest(&premise));
+        let alike = known.entry(digest).or_default();
+        for at in alike.iter() {
+            if same_premise(&once[*at], &premise)? {
                 continue 'premises;
             }
         }
-        once.push((digest, premise));
+        alike.push(once.len());
+        once.push(premise);
     }
-    Ok(once.into_iter().map(|(_, premise)| premise).collect())
+    Ok(once)
 }
 
 /// `premises` with the layer slots of each concept premise read as what
@@ -3313,6 +3357,71 @@ mod tests {
         let twice = descriptor(vec![absent.clone(), absent]);
         assert_eq!(once.this(), twice.this(), "one identity, under unless");
         assert_eq!(once.encode(), twice.encode(), "one body, under unless");
+    }
+
+    /// The premises written twice are found by a digest as they are by
+    /// comparing every pair, whatever two that are one name their fields and
+    /// whichever they say first: reads of one and of two attributes, of a
+    /// collection, and that hold a map.
+    #[dialog_common::test]
+    fn it_finds_by_a_digest_what_every_pair_finds() {
+        use crate::premise::Premise;
+        use crate::proposition::Proposition;
+        let mut seed = 3usize;
+        let mut draw = |below: usize| {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345) & 0x7fff_ffff;
+            (seed >> 8) % below
+        };
+        let (mut repeated, mut renamed) = (0, 0);
+        for _ in 0..600 {
+            let premises: Vec<Premise> = (0..4 + draw(12))
+                .map(|_| {
+                    let mut with = serde_json::Map::new();
+                    let mut terms = serde_json::Map::new();
+                    terms.insert("this".into(), json!({ "?": { "name": "this" } }));
+                    for _ in 0..1 + draw(2) {
+                        let name = ["one", "two", "three"][draw(3)];
+                        let variable = match draw(3) {
+                            0 => json!({ "?": { "name": "x" } }),
+                            _ => json!({ "?": {} }),
+                        };
+                        let the = match draw(4) {
+                            0 => json!({ "domain": "social.list", "keyed": "dictionary" }),
+                            at => json!(format!("social/knows{at}")),
+                        };
+                        with.insert(name.into(), json!({ "the": the, "as": "text:" }));
+                        terms.insert(name.into(), variable);
+                    }
+                    let read = json!({ "assert": { "with": with }, "where": terms });
+                    let read: Proposition = serde_json::from_value(read).expect("a read");
+                    match draw(5) {
+                        0 => Premise::Unless(Negation(read)),
+                        _ => Premise::Assert(read),
+                    }
+                })
+                .collect();
+            let mut once: Vec<Premise> = Vec::new();
+            for premise in &premises {
+                let mut same = false;
+                for known in &once {
+                    same |= super::same_premise(known, premise).expect("compares");
+                }
+                match same {
+                    true => renamed += usize::from(!once.contains(premise)),
+                    false => once.push(premise.clone()),
+                }
+            }
+            let pairs = super::pairwise_repeats(&premises).expect("compares");
+            let digests = super::digested_repeats(&premises).expect("compares");
+            assert_eq!(pairs, digests, "{premises:?}");
+            assert_eq!(super::distinct(premises).expect("compares"), once);
+            repeated += usize::from(pairs);
+        }
+        assert!(
+            repeated > 50 && repeated < 590,
+            "{repeated} repeat a premise"
+        );
+        assert!(renamed > 50, "{renamed} repeat one under other names");
     }
 
     /// An absence test written twice, its optional field bound to a

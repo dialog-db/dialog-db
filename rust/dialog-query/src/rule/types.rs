@@ -968,15 +968,29 @@ impl TypeEnv {
     /// The one variable that stands for all it is tied to by `equalities`, for
     /// each variable that is.
     fn standing(equalities: &[(VarId, VarId)]) -> HashMap<VarId, VarId> {
+        // Each variable leads to one that stands for it, by any number of
+        // steps, and the one that stands for all leads to itself. What is
+        // passed on the way is led past the next, so the ways stay short.
+        fn of(stands: &mut HashMap<VarId, VarId>, mut var: VarId) -> VarId {
+            loop {
+                let next = *stands.entry(var).or_insert(var);
+                if next == var {
+                    return var;
+                }
+                let after = stands.get(&next).copied().unwrap_or(next);
+                stands.insert(var, after);
+                var = after;
+            }
+        }
         let mut stands: HashMap<VarId, VarId> = HashMap::new();
         for (a, b) in equalities {
-            let of = |var: &VarId| stands.get(var).copied().unwrap_or(*var);
-            let (kept, other) = (of(a), of(b));
-            stands.insert(*a, kept);
-            stands.insert(*b, kept);
-            for stand in stands.values_mut().filter(|stand| **stand == other) {
-                *stand = kept;
-            }
+            let (kept, other) = (of(&mut stands, *a), of(&mut stands, *b));
+            stands.insert(other, kept);
+        }
+        let tied: Vec<VarId> = stands.keys().copied().collect();
+        for var in tied {
+            let stand = of(&mut stands, var);
+            stands.insert(var, stand);
         }
         stands
     }
@@ -3416,6 +3430,43 @@ mod tests {
                     Err(InferenceError::Conflict { .. })
                 ),
                 "{premises:?}"
+            );
+        }
+    }
+
+    /// One variable stands for all that equalities tie together, and it is the
+    /// one that following them in turn leaves, each giving way to the one
+    /// before it.
+    #[dialog_common::test]
+    fn it_has_one_variable_stand_for_all_it_is_tied_to() {
+        fn one_by_one(equalities: &[(VarId, VarId)]) -> HashMap<VarId, VarId> {
+            let mut stands: HashMap<VarId, VarId> = HashMap::new();
+            for (a, b) in equalities {
+                let of = |var: &VarId| stands.get(var).copied().unwrap_or(*var);
+                let (kept, other) = (of(a), of(b));
+                stands.insert(*a, kept);
+                stands.insert(*b, kept);
+                for stand in stands.values_mut().filter(|stand| **stand == other) {
+                    *stand = kept;
+                }
+            }
+            stands
+        }
+        let mut ctx = Context::new();
+        let vars: Vec<VarId> = (0..12).map(|_| ctx.fresh()).collect();
+        let mut seed = 7usize;
+        let mut draw = |below: usize| {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345) & 0x7fff_ffff;
+            (seed >> 8) % below
+        };
+        for _ in 0..500 {
+            let equalities: Vec<_> = (0..draw(14))
+                .map(|_| (vars[draw(12)], vars[draw(12)]))
+                .collect();
+            assert_eq!(
+                TypeEnv::standing(&equalities),
+                one_by_one(&equalities),
+                "{equalities:?}"
             );
         }
     }
