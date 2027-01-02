@@ -343,8 +343,8 @@ mod tests {
     use dialog_corpus::{Entity, Value};
 
     use super::{
-        Entry, FORMS_HELD, Kept, MOST, ReadRules, Stored, derives_entities, form_of, stored,
-        take_read, was_read, weight,
+        Entry, FORMS_HELD, Kept, MOST, ReadRules, Stored, compiled, derives_entities, form_of,
+        stored, take_read, was_read, weight,
     };
     use crate::phase::compile::{Lowers, Shapes};
     use crate::view::shape::{Shaped, shapes_reached};
@@ -452,6 +452,29 @@ mod tests {
         let mut more = shapes.clone();
         more.insert("app.other/value".into(), shapes["app.card/view"].clone());
         assert!(found(&mut kept, page, PAGE, &more));
+        Ok(())
+    }
+
+    /// A page lowers the view it draws. Those it places are lowered only where
+    /// each has to stand alone, which a form kept without it is asked for then.
+    #[test]
+    fn it_lowers_a_view_when_it_is_asked_to() -> Result<(), Error> {
+        const PAGE: &str = "app.board/page";
+        let (forms, shapes) = forms("[:i ?ct]")?;
+        let mut later = Shapes::new();
+        for (form, name) in forms.iter().zip(["app.card/view", "app.list/view", PAGE]) {
+            let rule = shapes[name].rule().expect("a rule").this();
+            let shaped = compiled(&rule, form, &later, Lowers::Later)?;
+            assert_eq!(shaped, [shapes[name].clone()]);
+            assert!(!shaped[0].is_lowered(), "{name}");
+            later.insert(name.into(), shaped[0].clone());
+        }
+        let rule = later[PAGE].rule().expect("a rule").this();
+        let now = compiled(&rule, &forms[2], &later, Lowers::Now)?;
+        // It is the kept one, and what it places is not lowered for it.
+        assert_eq!(now, [later[PAGE].clone()]);
+        assert!(now[0].is_lowered() && later[PAGE].is_lowered());
+        assert!(!later["app.list/view"].is_lowered());
         Ok(())
     }
 

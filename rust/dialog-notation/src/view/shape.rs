@@ -2561,6 +2561,12 @@ impl Shaped {
         self.once.0.lowers.get_or_init(|| self.lowers()).clone()
     }
 
+    /// Whether it was found already whether it can be lowered.
+    #[cfg(all(test, feature = "repository"))]
+    pub(crate) fn is_lowered(&self) -> bool {
+        self.once.0.lowers.get().is_some()
+    }
+
     /// How much it weighs by `weigh`, found once for it and its copies. A rule
     /// weighs by the bytes it is stored in, [`RULE`] for each: to have one
     /// written out takes longer than to compile it.
