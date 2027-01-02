@@ -286,10 +286,13 @@ impl Equality {
     /// `[9 ... ?rest]` builds one tuple from the tuple `["a" "b"]` and from the
     /// set `#{"a" "b"}`, so `?list = [9 ... ?rest]` holds of both. Which of
     /// them `?rest` is, the premise that reads it says, whether it runs before
-    /// or after this. Where no other reads it, it is the tuple.
+    /// or after this. Where no other reads it, it is the tuple. A variable it
+    /// meets already it goes on to: a body planned a few premises at a time is
+    /// told of the others before.
     pub(crate) fn meeting(mut self, read: &HashSet<String>) -> Self {
+        let met = |name: &String| read.contains(name) || self.meets.contains(name);
         let runs = self.tuple_runs().into_iter().map(str::to_string);
-        self.meets = runs.filter(|name| read.contains(name)).collect();
+        self.meets = runs.filter(met).collect();
         self
     }
 
@@ -344,7 +347,9 @@ impl Equality {
     /// `#{9 ... ?rest}` of a `?rest` that holds the `9` too. Where `run` has a
     /// value already, the set is the one its parts are of that.
     pub(crate) fn holding(&mut self, run: &str, constants: Vec<Value>) {
-        self.holds.push((run.to_string(), constants));
+        if !self.holds.iter().any(|(held, _)| held == run) {
+            self.holds.push((run.to_string(), constants));
+        }
     }
 
     /// This equality as it takes sets that share `run` after their `...` apart,

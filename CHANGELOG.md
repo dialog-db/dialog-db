@@ -222,7 +222,7 @@ What this changes for you:
   whose `?names` is a tuple, though each condition is true of them, and found them
   where no condition read `?all`. It finds them now. So does a set written in the
   fact, `(?s :s/all #{9 ... ?names})`, one inside another value, and rules already
-  stored.
+  stored, a rule that reads itself among them.
 - It also finds the set that holds the `9` itself, `#{9 "a"}` as `?names` and as
   `?all`.
 - Under `unless` the same rows are left out, where they were kept.

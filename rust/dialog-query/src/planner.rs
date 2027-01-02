@@ -583,6 +583,16 @@ fn meet(premises: &mut [Premise]) {
     }
 }
 
+/// The premises of a body, lowered, with what is taken after a `...` settled by
+/// what all of them read, for a caller that plans them a few at a time.
+pub(crate) fn collected(mut premises: Vec<Premise>) -> Vec<Premise> {
+    let scope = Environment::new();
+    meet(&mut premises);
+    gather(&mut premises, &scope);
+    share(&mut premises, &scope);
+    premises
+}
+
 /// Make each set of `premises` that takes members after `...` the set of what
 /// its parts are, where other premises read every variable of it
 /// ([`Equality::making`]).

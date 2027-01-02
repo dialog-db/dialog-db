@@ -346,6 +346,52 @@ async fn it_leaves_out_what_a_set_under_unless_finds_among_many() -> Result<()> 
     Ok(())
 }
 
+/// A rule that reads itself finds the same: its premises are planned a few at a
+/// time, and each way to write a condition still says what it says beside all
+/// the others.
+#[dialog_common::test]
+async fn it_finds_a_tuple_in_a_set_in_a_rule_that_reads_itself() -> Result<()> {
+    let mut notebook = open().await?;
+    let facts = r#"
+        (concept :l/part :the demo.l/part :as any)
+        (concept :l/all :the demo.l/all :as any)
+        (concept :l/list :the demo.l/list :as any)
+        (concept :l/other :the demo.l/other :as any)
+        (concept :l/first :the demo.l/first :as boolean)
+        (assert (l:1 :l/first true))
+        (assert (l:1 :l/all #{9 "a" "b"})) (assert (l:1 :l/list [9 "a" "b"]))
+        (assert (l:2 :l/part ["b" "a"])) (assert (l:2 :l/all #{9 8 "c"})) (assert (l:2 :l/list [9 "c"]))
+        (assert (l:3 :l/part #{"a" "b"})) (assert (l:4 :l/part #{"c" 8})) (assert (l:5 :l/part ["c" 8 "c"]))
+        (assert (l:6 :l/part #{"d"}))
+        (assert (l:7 :l/other #{8 "a" "b"}))
+        (assert (l:7 :l/all #{8 9 "c"})) (assert (l:8 :l/other #{8 9 "c"})) (assert (l:9 :l/other #{"c" 9}))"#;
+    answers(&mut notebook, facts).await?;
+    let sets = vec!["[l:1]", "[l:2]", "[l:3]", "[l:4]", "[l:5]"];
+    for (at, (premises, found)) in [
+        ("(?l :l/part ?part) (?m :l/all ?all) (?all = #{9 ... ?part})", sets.clone()),
+        ("(?all = #{9 ... ?part}) (?m :l/all ?all) (?l :l/part ?part)", sets.clone()),
+        ("(?m :l/all #{9 ... ?part}) (?l :l/part ?part)", sets),
+        ("(?m :l/list ?all) (?all = [9 ... ?part]) (?l :l/part ?part)", vec!["[l:1]", "[l:3]"]),
+        (
+            "(?m :l/all ?all) (?l :l/other ?other) (?all = #{9 ... ?rest}) (?other = #{8 ... ?rest})",
+            vec!["[l:1]", "[l:7]", "[l:8]"],
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let rules = format!(
+            "(concept :o/r{at} :the demo.o/r{at} :as boolean)
+             (rule (deduce (?l :o/r{at}* true)) (?l :l/first true))
+             (rule (deduce (?l :o/r{at}* true)) (?m :o/r{at}* true) {premises})"
+        );
+        answers(&mut notebook, &rules).await?;
+        let select = format!("(select [?l] (?l :o/r{at}* true))");
+        assert_eq!(answers(&mut notebook, &select).await?, found, "{premises}");
+    }
+    Ok(())
+}
+
 /// A rule that writes finds the tuple too, where the command that runs it
 /// names what is read and where it brings one of the two.
 #[dialog_common::test]
