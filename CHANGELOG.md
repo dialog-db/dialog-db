@@ -208,7 +208,7 @@ Only a program that uses the Rust API meets these:
 - A premise read as a whole number or a decimal, `uint` with `decimal`, gives a
   stored 1.5 as 1 ([#1844](https://github.com/dialog-db/dialog-db/issues/1844)).
 
-### A page composed of views is checked with half the work at a program's start
+### A page composed of views is checked without doing its work several times
 
 [#2864](https://github.com/dialog-db/dialog-db/pull/2864).
 
