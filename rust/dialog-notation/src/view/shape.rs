@@ -273,6 +273,17 @@ pub enum ShapeError {
          across every layer"
     )]
     Undetermined(String),
+    /// What a record shows beside the greatest or the least of something, `{:age
+    /// (max ?age) :name ?name}`, where its subject has several: the variable, the
+    /// field that is gathered, and the record picked whole by it, which the
+    /// author may have meant.
+    #[error(
+        "one subject has one value here, and ?{0} can take several for one subject: an aggregate \
+         only affects what is inside its own parentheses, so {1} says nothing of which ?{0}. For \
+         the one that goes with it write the record inside it, `{2}`; for an answer for each \
+         ?{0}, star the relation"
+    )]
+    Unpicked(String, String, String),
     /// An entry of a keyed collection holding one value a key whose value,
     /// the variable, the premises do not determine from its subject and its
     /// key together. An entry takes no `(max ?x)`, `(count ?x)` or
@@ -585,6 +596,9 @@ impl ShapeError {
             ShapeError::Unkeyed(repeat, key) => ShapeError::Unkeyed(say(&repeat), key),
             ShapeError::Unread(repeat) => ShapeError::Unread(say(&repeat)),
             ShapeError::Beside(gather, of) => ShapeError::Beside(say(&gather), of),
+            ShapeError::Unpicked(of, gather, pick) => {
+                ShapeError::Unpicked(of, say(&gather), say(&pick))
+            }
             ShapeError::Nameless {
                 row,
                 shown,
@@ -4136,9 +4150,10 @@ fn source(premise: &Syntax) -> bool {
 /// determine from what is `given` of a fact the head concludes: its subject,
 /// its layer and, of an entry of a keyed collection, its key. One definition
 /// would give one subject, or one entry of it, several candidates there. A
-/// head that elects, `(max ?rank)` or `(min ?rank)`, picks one whole
-/// candidate itself, and has none; an aggregate gathers what it holds into
-/// one value.
+/// head that elects, `(max ?rank)` or `(max {…} :by ?rank)`, picks one whole
+/// candidate itself, and has none; an aggregate, `(max ?rank)` in a field of a
+/// record among them, gathers what it holds into one value, and says nothing
+/// of what stands beside it.
 pub(crate) fn undetermined(
     given: &[&Syntax],
     value: &Syntax,
@@ -4168,19 +4183,9 @@ fn bare(tree: &Syntax, into: &mut Vec<String>) {
     }
 }
 
-/// Whether `tree` holds an election, `(max ?x)` or `(min ?x)`.
+/// Whether `tree` is an election, `(max ?x)` or `(min ?x)`.
 fn elects(tree: &Syntax) -> bool {
-    match tree {
-        form if crate::phase::is_data(form) => false,
-        Syntax::Application(operator, operand) => {
-            matches!(&**operator, Syntax::Reference(word) if word == "max" || word == "min")
-                || operand.items.iter().any(elects)
-                || operand.terms.values().any(elects)
-        }
-        Syntax::Map(entries) => entries.iter().any(|(_, value)| elects(value)),
-        Syntax::Tuple(items) => items.iter().any(elects),
-        _ => false,
-    }
+    matches!(tree.applies(), Some("max" | "min"))
 }
 
 /// The layer variables of the reads among `premises` read `:in ?layer`
@@ -5379,6 +5384,10 @@ pub(crate) fn as_gathered(gather: spread::Gather, held: Option<&Value>) -> Synta
         (spread::Gather::Distinct, _) => set_of(std::iter::empty()),
         (spread::Gather::Count, None) => Syntax::Constant(Value::UnsignedInt(0)),
         (spread::Gather::Count, Some(count)) => Syntax::Constant(count.clone()),
+        // A view gathers by neither.
+        (spread::Gather::Max | spread::Gather::Min, held) => {
+            held.map_or(Syntax::Blank, |held| Syntax::Constant(held.clone()))
+        }
     }
 }
 
