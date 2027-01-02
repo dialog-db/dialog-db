@@ -313,9 +313,9 @@ async fn it_takes_the_greatest_for_a_variable_like_any_other() -> Result<()> {
         let select = format!("(select {{:board ?b :held ?held :top ?top}} {when})");
         assert_eq!(answers("", &select).await?, expected, "{select}");
 
-        let rule = format!("(rule (deduce (?b :out/one {{:held ?held :top ?top}})) {when})");
+        let rule = format!("(rule (deduce (?b :out/one* {{:held ?held :top ?top}})) {when})");
         let concluded = "(select {:board ?b :held ?held :top ?top} \
-                         (?b :out/one {:held ?held :top ?top}))";
+                         (?b :out/one* {:held ?held :top ?top}))";
         assert_eq!(answers(&rule, concluded).await?, expected, "{rule}");
     }
     Ok(())
