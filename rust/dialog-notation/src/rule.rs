@@ -221,6 +221,13 @@ pub(crate) fn lenient(form: &Syntax) -> Cow<'_, Syntax> {
     }
 }
 
+/// Whether `form`, which stands by itself in a text, is a question, which writes
+/// nothing: a fact, `(?t :todo/title ?title)`, or a `(query …)`. It is told by
+/// how it is written, so a use of a macro that comes to one is not.
+pub fn is_question(form: &Syntax) -> bool {
+    matches!(form.applies(), Some(ASKED | "select")) || crate::phase::ask::stands_alone(form)
+}
+
 /// What `form`, which stands by itself, asks, as the later phases read it: a
 /// fact, [`ASK`], or a rule that is not kept, [`QUERY`]. `None` where it asks
 /// nothing.

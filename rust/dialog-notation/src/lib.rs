@@ -265,6 +265,7 @@ pub use parse::{Parsed, parse, parse_document, parse_written};
 pub use pattern::collected::CollectedError;
 pub use print::print;
 pub use relate::Meta;
+pub use rule::is_question;
 pub use syntax::{Parameters, Said, Syntax};
 #[cfg(feature = "repository")]
 pub use syntax_rules::{StoredRules, check, check_forms, check_trees};

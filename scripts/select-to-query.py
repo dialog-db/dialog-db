@@ -24,9 +24,9 @@ import os
 import re
 import sys
 
-KINDS = (".rs", ".clj", ".md", ".mjs", ".js", ".ts", ".tsx", ".html", ".txt", ".json", ".yaml")
+KINDS = (".rs", ".clj", ".md", ".mjs", ".js", ".ts", ".tsx", ".html", ".txt", ".json", ".yaml", ".swift")
 SKIPPED = {"target", ".git", "node_modules", "dist"}
-OPEN = re.compile(r"\(select(?=[\s\\(\[{?])")
+OPEN = re.compile(r"\(select(?=[\s\\])")
 PLACEHOLDER = re.compile(r"\{\w*\}")
 # What stands between two parts: space, and in a string its escaped ends of
 # lines.
