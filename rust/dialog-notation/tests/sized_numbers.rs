@@ -269,11 +269,11 @@ fn it_keeps_the_identity_of_a_quotient() {
     for (kind, identity) in [
         (
             "natural8",
-            "deduce:1:ERNNPLi9JJaTG1zYgFNjt9ta9ZJhXVCoeztLiZXQ9bpS",
+            "deduce:1:J3Q16tBgHRWCYF1xaDN4vsFj68h7RdTtuXCrjeiTvRxx",
         ),
         (
             "natural",
-            "deduce:1:Fb9wKJBuf5S7C1WNagh8NUVSFffqwJnsa9TiZvrHZxfB",
+            "deduce:1:WPvdz81zXKT1z9SLTnbwSpaeW6jqBaF1UVRbuA2z69N",
         ),
     ] {
         let text = format!(
