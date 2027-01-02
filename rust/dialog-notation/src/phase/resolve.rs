@@ -80,10 +80,10 @@ use std::collections::BTreeSet;
 
 use dialog_corpus::Value;
 
-use crate::Error;
 use crate::compile::ENGINE_FORMULAS;
 use crate::syntax::Syntax;
 use crate::written::Segment;
+use crate::{Error, Instead};
 
 use super::claim::{Claim, Field, Relations, Type};
 use super::compile::key_name;
@@ -427,14 +427,22 @@ fn resolve_given(core: &Core, relations: &Relations, judge: Judged) -> Result<Re
         }
     }
     refused.extend(judged);
+    let mut warnings = unmet(core, relations);
     if refused.is_empty() && judge == Judged::Whole {
-        refused.extend(several(core, &primitive));
+        for refusal in several(core, &primitive) {
+            match &refusal.1 {
+                error @ Error::SeveralWritten(..) if relations.moving() => {
+                    warnings.push(error.to_string());
+                }
+                _ => refused.push(refusal),
+            }
+        }
     }
     Refusals::gathered(refused)?;
     Ok(Resolved {
         primitive,
         uses,
-        warnings: unmet(core, relations),
+        warnings,
     })
 }
 
@@ -447,9 +455,21 @@ fn several(core: &Core, primitive: &Definition) -> Vec<Refusal> {
     };
     let parts = |at: usize| fact_parts(&core.assert[at].form);
     let value = |at: usize| core.assert[at].written(&[Segment::Item(1)]);
-    let starred = several.starred.into_iter().filter_map(|(at, hole)| {
-        let (_, relation, _) = parts(at)?;
-        let error = Error::SeveralWritten(relation.to_string(), hole);
+    let undetermined = several.undetermined.into_iter().filter_map(|(at, hole)| {
+        let (subject, relation, _) = parts(at)?;
+        let name = relation.to_string();
+        let mut every = core.assert[at].form.clone();
+        if let Syntax::Application(operator, operand) = &mut every {
+            let starred = super::keyword(crate::with_star(&name).trim_start_matches(':'));
+            match (subject, operand.items.first_mut()) {
+                (Some(_), Some(relation)) => *relation = starred,
+                _ => **operator = starred,
+            }
+        }
+        let every = every.to_string();
+        let subject = subject.map_or("?each".to_string(), ToString::to_string);
+        let one = format!("({subject} :app/one (max ?{hole}))");
+        let error = Error::SeveralWritten(name, hole, Box::new(Instead { every, one }));
         Some((value(at), error))
     });
     let constants = several.constants.into_iter().filter_map(|(before, at)| {
@@ -457,7 +477,7 @@ fn several(core: &Core, primitive: &Definition) -> Vec<Refusal> {
         let error = Error::TwoWritten(relation.to_string(), one.to_string(), two.to_string());
         Some((value(at), error))
     });
-    starred.chain(constants).collect()
+    undetermined.chain(constants).collect()
 }
 
 /// What is wrong with the parts of `core` taken together, each of its
