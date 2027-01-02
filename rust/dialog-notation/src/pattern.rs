@@ -1010,7 +1010,7 @@ fn present(pattern: &Syntax) -> &Syntax {
 }
 
 /// Whether `key` is the key that takes a map's other entries, `...`.
-fn dots(key: &Syntax) -> bool {
+pub(crate) fn dots(key: &Syntax) -> bool {
     matches!(key, Syntax::Reference(name) if name == REST)
 }
 

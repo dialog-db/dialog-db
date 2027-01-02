@@ -381,6 +381,7 @@ impl Error {
             Error::Conditioned(fact, select) => Error::Conditioned(say(&fact), say(&select)),
             Error::Unshown(a, fact) => Error::Unshown(say(&a), fact.map(|fact| say(&fact))),
             Error::Lacking(a, keys) => Error::Lacking(say(&a), keys),
+            Error::Beyond(a, keys, wider) => Error::Beyond(say(&a), keys, wider),
             // A relation is shown as it was written.
             Error::Undeclared(a) => Error::Undeclared(a),
             Error::Modified(a) => Error::Modified(a),
@@ -1115,6 +1116,14 @@ pub enum Error {
     /// needs: the keys, as written, `:note`.
     #[error("nothing says what {0} is without {1}: a rule of its word would take it with that")]
     Lacking(String, String),
+    /// A form, the one given, says keys that no rule of its word takes, as
+    /// written, `:note`; and the record of a rule's pattern that would take
+    /// them, `{:item ?item ...}`.
+    #[error(
+        "{0} says {1}, which no rule of its word takes. To take any other key, end the record in \
+         the rule's pattern with `...`, `{2}`"
+    )]
+    Beyond(String, String, String),
     /// A fact names a relation, the one given as written, `:grocery/done`,
     /// that no `claim` declares.
     #[error("{0} is a relation no concept declares: declare it, `{claim}`", claim = declaration(.0))]

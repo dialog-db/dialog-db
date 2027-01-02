@@ -32,7 +32,9 @@ use super::{Eval, fit, record, stored};
 use crate::check::check;
 use crate::live::Reader;
 use crate::pattern::every::{GaveUp, every};
-use crate::pattern::{Binding, Bindings, Order, bounded, fill_in, optional, rest_of, row_key};
+use crate::pattern::{
+    Binding, Bindings, Order, bounded, dots, fill_in, optional, rest_of, row_key,
+};
 use crate::phase;
 use crate::phase::claim::APPROVED;
 use crate::phase::expand::{DEEPEST, FORM_WORK, GROWTH, SPARE, STEPS, several};
@@ -2598,12 +2600,16 @@ impl Rules {
 
     /// The refusal of `form`, which no rule concludes anything of: it names
     /// the keys a rule of its word would take it with, where it leaves out
-    /// those and fits otherwise.
+    /// those and fits otherwise, and else the keys no such rule takes, where
+    /// it fits without them.
     fn unfit(&self, form: &Syntax) -> Error {
-        let patterns = self.written.read.iter().flat_map(lower::Read::patterns);
         let written = form;
         let form = &written.structured();
-        for pattern in patterns.filter(|pattern| pattern.applies() == form.applies()) {
+        let patterns = || {
+            let patterns = self.written.read.iter().flat_map(lower::Read::patterns);
+            patterns.filter(|pattern| pattern.applies() == form.applies())
+        };
+        for pattern in patterns() {
             let mut keys = Vec::new();
             let without = lacking(form, pattern, &mut keys);
             if keys.is_empty() {
@@ -2612,6 +2618,18 @@ impl Rules {
             let (fits, _) = bounded(FORM_WORK, || every(form, &without, Order::Written));
             if fits.is_ok_and(|ways| !ways.is_empty()) {
                 return Error::Lacking(written.to_string(), keys.join(" and "));
+            }
+        }
+        for pattern in patterns() {
+            let mut beyond = Beyond::default();
+            let within = beyond.without(form, pattern);
+            let Some(wider) = beyond.wider else {
+                continue;
+            };
+            let (fits, _) = bounded(FORM_WORK, || every(&within, pattern, Order::Written));
+            if fits.is_ok_and(|ways| !ways.is_empty()) {
+                let keys = beyond.keys.join(" and ");
+                return Error::Beyond(written.to_string(), keys, wider);
             }
         }
         Error::Unknown(written.to_string())
@@ -3555,6 +3573,60 @@ fn lacking(form: &Syntax, pattern: &Syntax, keys: &mut Vec<String>) -> Syntax {
             Syntax::Map(entries)
         }
         _ => pattern.clone(),
+    }
+}
+
+/// What a form says that a pattern of its word does not take.
+#[derive(Default)]
+struct Beyond {
+    /// The keys, as written.
+    keys: Vec<String>,
+    /// The pattern's first record that lacks one, taking any other key.
+    wider: Option<String>,
+}
+
+impl Beyond {
+    /// `form` without the keys that no record of `pattern` in their place
+    /// names, where that record takes no others.
+    fn without(&mut self, form: &Syntax, pattern: &Syntax) -> Syntax {
+        match (form, pattern) {
+            (Syntax::Application(operator, given), Syntax::Application(_, asked)) => {
+                let aligned = (asked.items.iter())
+                    .take_while(|item| rest_of(item).is_none())
+                    .count();
+                let items = given.items.iter().enumerate();
+                let items = items.map(|(at, part)| match asked.items.get(at) {
+                    Some(item) if at < aligned => self.without(part, item),
+                    _ => part.clone(),
+                });
+                let items = items.collect();
+                let terms = given.terms.clone();
+                Syntax::Application(operator.clone(), Parameters { items, terms })
+            }
+            (Syntax::Map(given), Syntax::Map(asked))
+                if !select::is_set(pattern) && !asked.iter().any(|(key, _)| dots(key)) =>
+            {
+                let mut kept = Vec::with_capacity(given.len());
+                let before = self.keys.len();
+                for (key, part) in given {
+                    match asked.iter().find(|(other, _)| other == key) {
+                        Some((_, held)) => kept.push((key.clone(), self.without(part, held))),
+                        None => self.keys.push(match phase::member(key) {
+                            Some(name) => format!("`:{name}`"),
+                            None => format!("`{key}`"),
+                        }),
+                    }
+                }
+                if self.keys.len() > before && self.wider.is_none() {
+                    let named = pattern.to_string();
+                    let named = named.strip_suffix('}').unwrap_or(&named);
+                    let between = if asked.is_empty() { "" } else { " " };
+                    self.wider = Some(format!("{named}{between}...}}"));
+                }
+                Syntax::Map(kept)
+            }
+            _ => form.clone(),
+        }
     }
 }
 

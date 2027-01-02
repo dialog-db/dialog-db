@@ -1995,6 +1995,7 @@ mod tests {
             Error::Unshown(..) => "unshown",
             Error::Conditioned(..) => "conditioned",
             Error::Lacking(..) => "lacking",
+            Error::Beyond(..) => "beyond",
             Error::Undeclared(_) => "undeclared",
             Error::Modified(_) => "modified",
             Error::Unclaimed(_) => "unclaimed",
