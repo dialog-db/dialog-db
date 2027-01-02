@@ -86,9 +86,8 @@ type Known = BTreeSet<String>;
 
 impl InductiveRule {
     /// Each relation this rule asserts as one value that what it writes to does
-    /// not settle: its entity, its layer and its key, what the commands that
-    /// fire the rule bring, and what is read as one value of any entity, which
-    /// is taken for one. None of a rule that reads a source of rows, or the
+    /// not settle: its entity, its layer and its key, and what the commands that
+    /// fire the rule bring. None of a rule that reads a source of rows, or the
     /// entries of a keyed collection as fields of a concept, which is not
     /// judged.
     pub fn several_written(&self) -> Vec<SeveralWritten> {
@@ -218,43 +217,21 @@ fn on_channel(layer: Option<&Value>) -> bool {
     matches!(layer, Some(Value::Entity(layer)) if is_channel(layer))
 }
 
-/// What `read` gives before anything is known: what a command brings, and what
-/// is read as one value of any entity.
+/// What `read` gives before anything is known: what a command brings.
 fn given(read: &Proposition) -> Vec<String> {
-    let of_read = |query: &DynamicAttributeQuery| {
-        let command = on_channel(query.layer().as_constant());
-        let anyone = query.of().is_blank() && reads_one(query, &Known::new());
-        (command, anyone)
-    };
     match read {
-        Proposition::Attribute(query) => match of_read(query) {
-            (true, _) => named(query.of()).chain(named(query.is())).collect(),
-            (_, true) => named(query.is()).collect(),
-            _ => Vec::new(),
-        },
-        Proposition::Concept(query) => {
-            let this = query.terms.get("this");
-            let fields = query.predicate.with();
-            // Fields read together are of one entity, which what each holds
-            // is found by.
-            let anyone = this.is_none_or(Term::is_blank) && fields.iter().count() == 1;
-            (fields.iter())
-                .filter_map(|(name, field)| {
-                    let attribute = field.descriptor();
-                    let layer = attribute.layer();
-                    let command = on_channel(layer.and_then(Term::as_constant));
-                    let one = attribute.cardinality() == Cardinality::One
-                        && layer.is_none_or(|layer| layer.name().is_none());
-                    (command || anyone && one).then_some((name, command))
-                })
-                .flat_map(|(name, command)| {
-                    let this = this.filter(|_| command);
-                    this.into_iter()
-                        .chain(query.terms.get(name))
-                        .flat_map(named)
-                })
-                .collect()
+        Proposition::Attribute(query) if on_channel(query.layer().as_constant()) => {
+            named(query.of()).chain(named(query.is())).collect()
         }
+        Proposition::Concept(query) => (query.predicate.with().iter())
+            .filter(|(_, field)| {
+                let attribute = field.descriptor();
+                on_channel(attribute.layer().and_then(Term::as_constant))
+            })
+            .flat_map(|(name, _)| [query.terms.get("this"), query.terms.get(name)])
+            .flatten()
+            .flat_map(named)
+            .collect(),
         _ => Vec::new(),
     }
 }
