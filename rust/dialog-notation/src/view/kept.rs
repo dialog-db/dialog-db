@@ -192,11 +192,6 @@ pub(crate) fn compiled(
         return Ok(Vec::new());
     }
     let steps = crate::compile::compiled_with(form, shapes, lowers)?;
-    // A rule that builds nothing in parts, `{:name ?n :age ?a}` say, comes to
-    // itself with no shape: the rule it was made of, and no view.
-    let plain = steps
-        .iter()
-        .any(|step| matches!(step, Step::Deduce(own) if own.this() == *rule));
     let shaped = steps.into_iter().filter_map(|step| match step {
         Step::Shaped(shaped) => Some(*shaped),
         _ => None,
@@ -208,23 +203,10 @@ pub(crate) fn compiled(
         true => &SHAPELESS,
         false => &FORMS,
     };
-    let entry = Entry {
-        plain,
-        ..Entry::new(rule, form, &by, &shaped)
-    };
+    let entry = Entry::new(rule, form, &by, &shaped);
     let weight = entry.weight();
     open(kept).keep(entry, weight);
     Ok(shaped)
-}
-
-/// Whether `form`, written beside `rule`, was [`compiled`] under `shapes` to
-/// that rule with no shape: a rule that is read as any other, and no view to
-/// draw or to refuse.
-pub(crate) fn is_plain(rule: &Entity, form: &Syntax, shapes: &Shapes) -> bool {
-    let by = shapes_reached(form, shapes);
-    open(&SHAPELESS)
-        .find(|entry| entry.is_of(rule, form, &by))
-        .is_some_and(|entry| entry.plain)
 }
 
 /// The entries of `kept`. Those left by a panic are whole, so they are good.
@@ -262,8 +244,6 @@ struct Entry {
     /// The shapes it reached, by their relations.
     by: Shapes,
     shaped: Vec<Shaped>,
-    /// Whether it came to the rule itself, with no shape.
-    plain: bool,
 }
 
 impl Entry {
@@ -276,7 +256,6 @@ impl Entry {
                 .map(|(relation, shaped)| (relation.to_string(), (*shaped).clone()))
                 .collect(),
             shaped: shaped.to_vec(),
-            plain: false,
         }
     }
 

@@ -949,20 +949,6 @@ impl SetPattern {
         }
     }
 
-    /// The variables this set takes members into after `...`. `None` where it
-    /// takes none into one, where it asks more of them than that, and where it
-    /// takes nothing apart ([`is_built`](Self::is_built)).
-    pub(crate) fn gathered(&self) -> Option<Vec<&str>> {
-        if self.built {
-            return None;
-        }
-        let runs = self.parts.iter().filter(|part| part.run);
-        let names: Option<Vec<&str>> = runs
-            .map(|part| part.pattern.as_term().and_then(Term::name))
-            .collect();
-        names.filter(|names| !names.is_empty())
-    }
-
     /// Whether this is the set of what its parts are
     /// ([`SetPattern::of`]), where a set pattern parts a set.
     pub fn is_built(&self) -> bool {

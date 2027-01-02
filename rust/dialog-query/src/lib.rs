@@ -228,10 +228,6 @@ mod optional_premise_tests;
 /// Concept fields that elect their claim, pinned as tests.
 #[cfg(test)]
 mod selective_tests;
-/// An equality with a pattern beside reads of both its sides, pinned as
-/// tests.
-#[cfg(test)]
-mod taken_apart_tests;
 
 mod sort_order;
 pub use sort_order::*;

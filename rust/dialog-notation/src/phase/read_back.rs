@@ -161,11 +161,8 @@ fn fact(tree: &Syntax, domain: &str, of: &Syntax, operand: &Parameters) -> Resul
             kind => {
                 read.is = match (cases.take(), inner) {
                     (Some(said), of) => stated(&Type::of_cell(&said)?, of.clone()),
-                    // A value written out has the type it carries. A float is
-                    // typed all the same: `1.0` is the `1` read as one.
-                    (None, Syntax::Constant(value))
-                        if kind != "float" && compile::carried(value) == Some(kind) =>
-                    {
+                    // A value written out has the type it carries.
+                    (None, Syntax::Constant(value)) if compile::carried(value) == Some(kind) => {
                         inner.clone()
                     }
                     (None, of) => apply(kind, vec![of.clone()]),

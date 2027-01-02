@@ -194,8 +194,7 @@ mod from_branch {
         /// The views before it, each with why.
         refused: Vec<(&'a Entity, Undrawn)>,
         /// Whether other rules answer beside the list or record it came to,
-        /// or it is a rule that builds nothing in parts, so that a page reads
-        /// what the rules say, as any read does.
+        /// so that a page reads what all of them say, as any read does.
         shared: bool,
     }
 
@@ -267,12 +266,6 @@ mod from_branch {
                         Ok(shaped) => {
                             analyzer.keep_shape(&shaped);
                             return Some(Some(&view.rule));
-                        }
-                        // A rule that builds nothing in parts is no view:
-                        // what reads it is answered by it as by any rule.
-                        Err(_) if is_plain(view, form, analyzer) => {
-                            self.shared = true;
-                            return Some(None);
                         }
                         Err(why) => self.why = Some(why),
                     }
@@ -842,13 +835,6 @@ mod from_branch {
             }
         };
         Some(message)
-    }
-
-    /// Whether `form`, one of `view`, came to the rule it is written beside
-    /// with no shape ([`kept::is_plain`]), as `{:name ?name :age ?age}` of two
-    /// facts does: a rule another view reads, and none itself.
-    fn is_plain(view: &View, form: &Syntax, analyzer: &Analyzer) -> bool {
-        kept::is_plain(&view.rule, form, analyzer.shapes())
     }
 
     /// That the form of `view` is another rule than the one it was made of.
