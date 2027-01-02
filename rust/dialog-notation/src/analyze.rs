@@ -921,13 +921,19 @@ impl Analyzer {
     }
 
     /// This analyzer, for the texts a program makes of the rules an earlier
-    /// release ran. A rule that writes several values under a name with no star
-    /// ([`Error::SeveralWritten`](crate::Error::SeveralWritten)) goes on
-    /// writing them: the check says so as a warning, with the line that keeps
-    /// each of them, where it refuses a person's text. That one refusal is
-    /// relaxed and no other: two constants under one name
-    /// ([`Error::TwoWritten`](crate::Error::TwoWritten)) and all else the check
-    /// refuses are refused.
+    /// release ran. What such a rule did it goes on doing where the check
+    /// refuses only what a person writes anew, and the check says so as a
+    /// warning. Two refusals are relaxed so:
+    ///
+    /// - several values written under a name with no star
+    ///   ([`Error::SeveralWritten`](crate::Error::SeveralWritten)), told with the
+    ///   line that keeps each of them;
+    /// - a comparison of two types that are never ordered
+    ///   ([`Error::Unordered`](crate::Error::Unordered)), which answers nothing
+    ///   and under `unless` leaves nothing out.
+    ///
+    /// All else the check refuses is refused, two constants under one name
+    /// ([`Error::TwoWritten`](crate::Error::TwoWritten)) among it.
     pub fn for_migration(mut self) -> Self {
         self.state.relations.move_rules();
         self.edition = Edition::next();

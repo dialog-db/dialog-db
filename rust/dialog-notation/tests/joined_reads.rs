@@ -600,6 +600,37 @@ fn it_says_what_each_side_of_a_comparison_is() -> Result<()> {
     Ok(())
 }
 
+/// A rule that 0.5 ran is said again as a text where a space is moved. One with
+/// such a comparison is taken, told of, and does what it did: an `unless`
+/// leaves nothing out. A person's text that says the same is refused.
+#[dialog_common::test]
+async fn it_takes_a_rule_that_is_moved_whose_comparison_never_holds() -> Result<()> {
+    let rule = "(rule (deduce (?p :a/seen ?t)) (?p :a/t ?t) (?p :a/n ?n) (unless (?t < ?n)))";
+    let claims = format!("{CLAIMS} (concept :a/seen :the xyz.a/seen :as text)");
+    let refused = refusals(&format!(
+        "(concept :a/seen :the xyz.a/seen :as text) {rule}"
+    ))?;
+    assert!(
+        matches!(refused.as_slice(), [Error::Unordered(..)]),
+        "{refused:?}"
+    );
+    let analyzer = Analyzer::new()?
+        .with_policies(dialog_html::policies())
+        .for_migration();
+    let mut notebook = Notebook::open_analyzed(analyzer).await?;
+    notebook.submit(&claims).await?;
+    notebook.submit("(assert (p:1 :a/t \"a\" :a/n 1))").await?;
+    let (_, said) = notebook.submit(rule).await?;
+    assert!(
+        matches!(said.as_slice(), [said] if said.refusal.is_none()
+            && said.message.contains("(?t < ?n)")),
+        "{said:?}"
+    );
+    let (rows, _) = notebook.submit("(select (?p :a/seen ?t))").await?;
+    assert_eq!(rows, ["(p:1 :a/seen \"a\")"]);
+    Ok(())
+}
+
 /// Only the check refuses such a comparison. A rule stored with one, as an
 /// older build or a peer stores it, runs as it did: what has to hold answers
 /// nothing, and an `unless` leaves nothing out.
