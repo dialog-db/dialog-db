@@ -20,12 +20,12 @@ use dialog_query::rule::source::{Name, SourceMap, Tie};
 use super::fit::{Rule, aligned};
 use super::{Claims, Types, spellings, stored_form, tidy};
 use crate::analyze::Analyzer;
-use crate::pattern::{bounded, replaced};
+use crate::pattern::{bounded, replaced, rest_of};
 use crate::phase::claim::is_open;
 use crate::phase::expand::FORM_WORK;
 use crate::phase::primitive::Definition;
-use crate::phase::{apply, wrapped, written_type};
-use crate::primitive::{QUOTE, TYPES};
+use crate::phase::{apply, is_data, wrapped, written_type};
+use crate::primitive::{LIST, QUOTE, TYPES};
 use crate::rule::Taken;
 use crate::supplied::ungathered::ungathered;
 use crate::supplied::{asked, html, parts};
@@ -80,7 +80,12 @@ impl Sources {
         let stored = Definition::read(&ungathered(&form).unwrap_or(form)).ok()?;
         // A view is fitted as the rule it is.
         let written = html::rule(written).ok()?;
-        bounded(FORM_WORK, || self.claims.map(stored, &written)).0
+        let short = Some(shortened(&written)).filter(|short| *short != written);
+        bounded(FORM_WORK, || {
+            let map = self.claims.map(stored.clone(), &written);
+            map.or_else(|| self.claims.map(stored, &short?))
+        })
+        .0
     }
 }
 
@@ -182,6 +187,22 @@ impl Claims {
         let mut blanks = map.blanks().iter();
         name_blanks(&mut form, &mut blanks);
         Some(unsealed(&form))
+    }
+}
+
+/// `tree` with each tuple that is a list and nothing else, `[... (list ?x :by
+/// ?at)]`, as the list, `(list ?x :by ?at)`: the two say the same, and a stored
+/// rule is shown as the second.
+fn shortened(tree: &Syntax) -> Syntax {
+    match tree {
+        _ if is_data(tree) => tree.clone(),
+        Syntax::Tuple(items) => match items.as_slice() {
+            [item] if rest_of(item).and_then(Syntax::applies) == Some(LIST) => {
+                rest_of(item).unwrap_or(item).clone()
+            }
+            _ => each_changed(tree, &shortened),
+        },
+        _ => each_changed(tree, &shortened),
     }
 }
 
