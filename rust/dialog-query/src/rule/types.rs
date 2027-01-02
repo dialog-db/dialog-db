@@ -37,6 +37,7 @@ use crate::pattern::Pattern;
 use crate::planner::field_kind;
 use crate::planner::fit::{self, Typed};
 use crate::rule::deductive::rename::Rename;
+use crate::selection::Unread;
 use crate::type_system::Type as Kind;
 use crate::type_system::shape::ValueShape;
 use crate::type_system::unifier::{Context, Type as Inferred, UnifyError, VarId, lift};
@@ -185,6 +186,8 @@ pub struct TypeEnv {
     /// The variables the head reads through a sized number type apart from
     /// the body, each with that type ([`Self::concluded`]).
     concluded: BTreeMap<String, Kind>,
+    /// The layers the body reads in and nothing reads ([`Self::unread`]).
+    unread: Unread,
 }
 
 /// The order inference visits the slots of a premise in. A schema holds
@@ -686,6 +689,7 @@ impl TypeEnv {
             narrowings,
             dead_optionality,
             relaxed,
+            unread: Unread::default(),
         };
         types.tie_to_shapes(premises);
         types.typed_slots = fit::typed(premises, &types.by_name);
@@ -2547,6 +2551,12 @@ impl TypeEnv {
             if types.apart.remove(from) {
                 types.apart.insert(to.clone());
             }
+            if types.unread.contains(from) {
+                let unread = types.unread.iter();
+                types.unread = unread
+                    .map(|name| if name == from { to } else { name }.clone())
+                    .collect();
+            }
         }
         types
     }
@@ -2583,7 +2593,21 @@ impl TypeEnv {
             concluded: (self.concluded.iter())
                 .map(|(of, kind)| (name(of), kind.clone()))
                 .collect(),
+            unread: self.unread.iter().map(name).collect(),
         }
+    }
+
+    /// The variables a premise reads its layer by that neither another place
+    /// of the body nor the head names, `?layer` of a read `:in ?layer` that is
+    /// used nowhere else. The read finds what each layer holds, and rows that
+    /// differ in such a variable alone are one to whatever reads the body.
+    pub(crate) fn unread(&self) -> &Unread {
+        &self.unread
+    }
+
+    /// Say which variables nothing reads ([`Self::unread`]).
+    pub(crate) fn leave_unread(&mut self, unread: BTreeSet<String>) {
+        self.unread = unread.into_iter().collect();
     }
 
     /// Record a variable's type directly, bypassing inference. Used

@@ -63,7 +63,7 @@ use crate::pattern::{self, Pattern};
 use crate::premise::Premise;
 use crate::proposition::Proposition;
 use crate::proposition::shaped::Shaped;
-use crate::reduce::ReduceSpec;
+use crate::reduce::{ReduceEntry, ReduceSpec};
 use crate::rule::deductive::rename::{
     Rename, blank_premises, rename_premises, rename_term, variables,
 };
@@ -2362,8 +2362,9 @@ fn blank_layered(query: &ConceptQuery, name: &str, field: &ConceptFieldDescripto
 /// The variables `premises` read a relation in the layer of: such a read finds
 /// the facts stored in each layer, one row a layer, where a blank in its place
 /// finds what rules deduce beside them and elects one value across every layer
-/// (R45, `:in ?layer` against `:in _`), so the variable is not spelled as a
-/// blank though used once.
+/// (R45), so the variable is not spelled as a
+/// blank though used once. The notation writes the variable for `:in ?layer`
+/// and for `:in _`; rules stored before it did hold the blank.
 ///
 /// A concept premise needs no arm here: a layered field it leaves unbound
 /// is given a variable of its own (see [`unjoined`]).
@@ -2382,6 +2383,43 @@ fn layers_read(premises: &[Premise]) -> HashSet<&str> {
         layer.name()
     });
     layers.collect()
+}
+
+/// The variables that a premise of a body reads its layer by and that nothing
+/// else names: no other place of `premises`, no fold of `reduce`, nor the head,
+/// `writes` or else the fields of `conclusion`.
+pub(crate) fn unread_layers(
+    conclusion: &ConceptDescriptor,
+    premises: &[Premise],
+    writes: Option<&Writes>,
+    reduce: &[ReduceEntry],
+) -> BTreeSet<String> {
+    let asserted = premises
+        .iter()
+        .filter(|premise| matches!(premise, Premise::Assert(_)));
+    let mut layers: BTreeSet<String> = asserted.flat_map(Premise::layers).collect();
+    // Most bodies read in no layer a variable names.
+    if layers.is_empty() {
+        return layers;
+    }
+    let named = variables(premises);
+    let once = match writes {
+        Some(writes) => {
+            let in_head = writes.variables();
+            let mut once = once_used_by(premises, &named);
+            once.retain(|name| !in_head.contains(name));
+            once
+        }
+        None => once_used(conclusion, premises, &[], &named),
+    };
+    let folded = |name: &str| {
+        let mut read = reduce
+            .iter()
+            .flat_map(|entry| iter::once(&entry.input).chain(&entry.by).chain(&entry.with));
+        read.any(|term| term.name() == Some(name))
+    };
+    layers.retain(|name| once.contains(name) && !folded(name));
+    layers
 }
 
 /// Whether `premise` is a concept premise binding a required field read

@@ -16,7 +16,7 @@ use crate::optional::OptionalAttributeQuery;
 use crate::recall::Recall;
 use crate::rule::statement::Reach;
 use crate::schema::Requirement;
-use crate::selection::{Match, Run, Selection};
+use crate::selection::{Match, Run, Selection, Unread};
 use crate::source::DerivesRelation;
 use crate::type_system::{Primitive, Type as Kind};
 use crate::types::Any;
@@ -176,7 +176,7 @@ fn asks_a_number(query: &DynamicAttributeQuery, base: &Match) -> bool {
 /// formula, a constraint, or either under `unless`.
 fn is_computed(step: &Plan) -> bool {
     match step {
-        Plan::Formula(..) | Plan::Constraint(..) => !step.repeats(),
+        Plan::Formula(..) | Plan::Constraint(..) => true,
         Plan::Negate(_, inner) => is_computed(inner),
         _ => false,
     }
@@ -273,9 +273,14 @@ pub struct Conjunction {
     /// from what the steps bind ([`Conclusion`]). `None` for most plans.
     pub conclusions: Option<Arc<Vec<Conclusion>>>,
     /// Whether two steps or more can answer one binding with several rows,
-    /// once for each value a blank meets, and so multiply each other's rows. Said by the plan, which is evaluated far more
+    /// once for each value a blank meets, or for each layer a value is in
+    /// where nothing reads which, and so multiply each other's rows: then the
+    /// variables that nothing reads ([`TypeEnv::unread`]), by which no two
+    /// rows are told apart. Said by the plan, which is evaluated far more
     /// often than it is made.
-    pub repeats: bool,
+    ///
+    /// [`TypeEnv::unread`]: crate::rule::types::TypeEnv::unread
+    pub repeats: Option<Unread>,
     /// The plans that begin with each of the other reads this one might as
     /// well have begun with: reads by a value of what no more than how many
     /// facts hold it tells apart. `None` for most plans. Which one runs is
@@ -811,7 +816,7 @@ impl Conjunction {
         Env: crate::Scope<'a>,
     {
         let selection = Box::pin(selection) as Pin<Box<dyn Selection + 'a>>;
-        if self.repeats || self.steps.len() > SEGMENT {
+        if self.repeats.is_some() || self.steps.len() > SEGMENT {
             return self.fold_apart(selection, env, descent);
         }
         let Some(checks) = self.checks else {
@@ -842,11 +847,17 @@ impl Conjunction {
     where
         Env: crate::Scope<'a>,
     {
-        let first = match self.repeats {
-            true => self.steps.iter().position(Plan::repeats),
-            false => None,
-        };
-        let Conjunction { steps, checks, .. } = self;
+        let first = self.repeats.as_ref().and_then(|unread| {
+            let mut steps = self.steps.iter();
+            steps.position(|step| step.repeats(unread))
+        });
+        let Conjunction {
+            steps,
+            checks,
+            repeats,
+            ..
+        } = self;
+        let unread = repeats.unwrap_or_default();
         let count = steps.len();
         let mut steps = steps.into_iter().enumerate();
         let mut nest = |input: Pin<Box<dyn Selection + 'a>>| {
@@ -858,10 +869,10 @@ impl Conjunction {
                         Some(checks) => fitting(selection, checks.step(index)),
                         None => selection,
                     };
-                    let settles = first.is_some_and(|first| index > first) && plan.repeats();
+                    let settles = first.is_some_and(|first| index > first) && plan.repeats(&unread);
                     let rows = plan.evaluate_boxed_within(selection, env, descent.clone());
                     match settles {
-                        true => settled(rows),
+                        true => settled(rows, unread.clone()),
                         false => rows,
                     }
                 })
@@ -977,7 +988,7 @@ impl Conjunction {
                 .and_then(|checks| checks.of_steps(&at)),
             // The whole plan gives the head its numbers, after its last step.
             conclusions: None,
-            repeats: false,
+            repeats: None,
             others: None,
         })
     }
@@ -2202,7 +2213,7 @@ impl Conjunction {
                 return;
             }
 
-            let repeats = self.repeats;
+            let repeats = self.repeats.clone();
             let scans: Vec<MergeInput> = self
                 .steps
                 .iter()
@@ -2499,7 +2510,7 @@ impl Conjunction {
                     let mut out_of_order =
                         unsorted.iter().enumerate().filter(|(_, unsorted)| **unsorted);
                     let leading = match (out_of_order.next(), out_of_order.next()) {
-                        (Some((at, _)), None) if at < scans.len() && !repeats => Some(at),
+                        (Some((at, _)), None) if at < scans.len() && repeats.is_none() => Some(at),
                         (None, _) => None,
                         _ => {
                             inputs = sorted_on(inputs, &unsorted, &variable, &descent).await?;
@@ -2537,14 +2548,14 @@ impl Conjunction {
                     let merged: Pin<Box<dyn Selection + 'a>> = if let Some(at) = leading {
                         Box::pin(held_merge_join(inputs, at, sides, key))
                     } else if sides.is_empty() {
-                        Box::pin(multi_merge_join_repeating(inputs, key, repeats))
+                        Box::pin(multi_merge_join_repeating(inputs, key, repeats.clone()))
                     } else {
                         let left_key = key.clone();
                         Box::pin(left_merge_join(
-                            multi_merge_join_repeating(inputs, key, repeats),
+                            multi_merge_join_repeating(inputs, key, repeats.clone()),
                             sides,
                             left_key,
-                            repeats,
+                            repeats.clone(),
                         ))
                     };
                     // Fold the joined bindings back onto the incoming row
@@ -2772,15 +2783,15 @@ async fn sorted_on<'a>(
     Ok(inputs)
 }
 
-/// `rows`, each run of them that binds the same made one ([`Run`]), as it
-/// ends.
+/// `rows`, each run of them that binds the same but for what `unread` names
+/// made one ([`Run`]), as it ends.
 ///
 /// A step that binds nothing new answers the rows of one binding one after
 /// another, so this is all of them, and no read waits for the rows past the
 /// ones it asks for.
-fn settled<'a>(rows: Pin<Box<dyn Selection + 'a>>) -> Pin<Box<dyn Selection + 'a>> {
+fn settled<'a>(rows: Pin<Box<dyn Selection + 'a>>, unread: Unread) -> Pin<Box<dyn Selection + 'a>> {
     Box::pin(crate::try_stream! {
-        let mut run = Run::default();
+        let mut run = Run::but_for(unread);
         for await row in rows {
             if let Some(row) = run.add(row?) {
                 yield row;
