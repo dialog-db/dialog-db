@@ -67,7 +67,7 @@ Several entities that meet the conditions give several values as well, star or n
   (assert (?shop :shop/stock ?name)))
 ```
 
-What the command brings is one value each time, and so is what is read without a star of what it names. What is read of any entity, `(_ :grocery/user ?who :in :session)`, is taken for one. Two constants under one plain name, `(assert (?item :grocery/label "new" :grocery/label "sale"))`, are an error too, and in a `deduce` as well. A rule that asserts both `:grocery/tag` and `:grocery/tag*` of one item gets a warning.
+What the command brings is one value each time, and so is what is read without a star of what it names. What is read of any entity, `(_ :grocery/user ?who :in :session)`, is taken for one. A record of it with several fields, `(_ :shop/person {:team ?team :name ?name})`, is not: it says what a fact for each field says. Two constants under one plain name, `(assert (?item :grocery/label "new" :grocery/label "sale"))`, are an error too, and in a `deduce` as well. A rule that asserts both `:grocery/tag` and `:grocery/tag*` of one item gets a warning.
 
 The third concept is of a **command**, which nothing in the concept shows. A command is any relation written into the channel, with a `!` after its name (see [Channels](./channels.md)).
 

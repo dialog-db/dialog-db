@@ -902,16 +902,16 @@ async fn a_read_electing_in_its_term_answers_one_value_a_subject_outside_a_view(
     .await?;
     for (select, answered) in [
         (
-            "(b:1 :board/score* (max ?x))",
-            vec!["(b:1 :board/score* 3)"],
+            "(query (deduce (my:row :my/row* {:x ?x})) (b:1 :board/score* ?each) (?x = (max ?each)))",
+            vec!["{:x 3}"],
         ),
         (
-            "(?b :board/score* (max ?x))",
-            vec!["(b:1 :board/score* 3)", "(b:2 :board/score* 5)"],
+            "(query (deduce (my:row :my/row* {:b ?b :x ?x})) (?b :board/score* ?each) (?x = (max ?each)))",
+            vec!["{:b b:1 :x 3}", "{:b b:2 :x 5}"],
         ),
         (
-            "(?b :board/score* (min ?x))",
-            vec!["(b:1 :board/score* 1)", "(b:2 :board/score* 2)"],
+            "(query (deduce (my:row :my/row* {:b ?b :x ?x})) (?b :board/score* ?each) (?x = (min ?each)))",
+            vec!["{:b b:1 :x 1}", "{:b b:2 :x 2}"],
         ),
         (
             "(?b :board/high {:best ?y})",
@@ -928,11 +928,11 @@ async fn a_read_electing_in_its_term_answers_one_value_a_subject_outside_a_view(
     ] {
         assert_eq!(replica.rows(select).await?, answered, "{select}");
     }
-    // `_` is any board, and each answer shows its own.
+    // Of `_`, any board, it is the greatest of all.
     for (select, answered) in [
         (
-            "(_ :board/score* (max ?x))",
-            vec!["(b:1 :board/score* 3)", "(b:2 :board/score* 5)"],
+            "(query (deduce (my:row :my/row* {:x ?x})) (_ :board/score* ?each) (?x = (max ?each)))",
+            vec!["{:x 5}"],
         ),
         ("(_ :board/score* 5)", vec!["(b:2 :board/score* 5)"]),
     ] {
@@ -2528,22 +2528,23 @@ const FOLDED: &str = r#"
   (?b :board/name ?m) (?b :board/score* ?each) (?n = (count ?each))
   (?h = [:p ?m " " ?n]))"#;
 
-/// An aggregator is a read's term in a premise as an elector is
-/// (`track-concept.md` C22): `(?b :board/score* (count ?n))` binds `?n`
-/// to how many scores `?b` has, and `(distinct ?s)` binds the set of
-/// their distinct values, each folded by a stored rule
+/// An aggregator stands after `=` as an elector does (`track-concept.md`
+/// C22): `(?b :board/score* ?each) (?n = (count ?each))` binds `?n` to how
+/// many scores `?b` has, and `(distinct ?each)` gives the set of their
+/// distinct values, each folded by a stored rule
 /// (`dialog_notation::phase::fold`). Where another premise binds the
 /// board, a board with no score is a group: `0` and `#{}`, and the board
 /// stays. It runs from a select, a concept (comparing the count), a
-/// `deduce` and a view; two aggregators over one read stand together;
-/// a select reporting a fold first answers it as the relation folded,
-/// for the boards that hold a value.
+/// `deduce` and a view; two aggregators over one read stand together.
 #[dialog_common::test]
 async fn an_aggregator_read_in_a_premise_folds_in_a_select_a_concept_a_deduce_and_a_view()
 -> Result<()> {
     let replica = Replica::open(&format!("{SCORES}\n{FOLDED}")).await?;
     let cases: [(&str, &[&str]); 9] = [
-        ("(?b :board/score* (count ?n))", &["(b:1 :board/score* 2)"]),
+        (
+            "(query (deduce (my:row :my/row* {:b ?b :n ?n})) (?b :board/score* _) (?b :board/score* ?each) (?n = (count ?each)))",
+            &["{:b b:1 :n 2}"],
+        ),
         (
             "(query (deduce (my:row :my/row* {:b ?b :m ?m})) (?b :board/name ?m) (?b :board/score* ?each) (?n = (count ?each)) (?n = 0))",
             &["{:b b:2 :m \"Away\"}"],
@@ -2662,7 +2663,9 @@ async fn it_refuses_an_aggregator_over_two_reads_and_accepts_one_over_a_records_
             true,
         ),
         (
-            format!("{SCORES}\n(?b :board/best* {{:best (count ?n)}})"),
+            format!(
+                "{SCORES}\n(query (deduce (my:row :my/row* {{:b ?b :n (count ?n)}})) (?b :board/best _) (?b :board/best* {{:best ?n}}))"
+            ),
             false,
         ),
     ] {

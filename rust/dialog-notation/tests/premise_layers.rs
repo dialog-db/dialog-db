@@ -659,8 +659,9 @@ async fn it_builds_rows_by_member_for_blanks_of_several_values() -> Result<()> {
                 (members..=16 * members).contains(&built),
                 "{built} built: {said}"
             );
-            let count = replica.rows("(n:1 :k/full* (count ?x))").await?;
-            assert_eq!(count, ["(n:1 :k/full* 1)"], "{said}");
+            let counted = "(query (deduce (my:row :my/row* {:x ?x})) (n:1 :k/full* ?each) (?x = (count ?each)))";
+            let count = replica.rows(counted).await?;
+            assert_eq!(count, ["{:x 1}"], "{said}");
         }
     }
     Ok(())

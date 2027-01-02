@@ -1639,7 +1639,7 @@ fn joined(checked: &mut Checked, either: Vec<Either>) -> Vec<Diagnostic> {
         let one = queries
             .ok_or_else(|| {
                 Error::Unsupported(
-                    "a select has a premise that means either of several forms, and with one \
+                    "a query has a premise that means either of several forms, and with one \
                      of them it is no query of facts"
                         .into(),
                 )

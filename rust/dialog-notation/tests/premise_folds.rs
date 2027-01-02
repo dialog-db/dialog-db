@@ -1,4 +1,5 @@
-//! An aggregator read in a premise, `(?b :board/score* (count ?n))`
+//! An aggregator among the premises, `(?b :board/score* ?each)
+//! (?n = (count ?each))`
 //! (`design/notation-integration.md`, "Electors and aggregators";
 //! `dialog_notation::phase::fold`): what a fold answers does not depend
 //! on which other forms read it, on another replica's claims, or on a
@@ -742,7 +743,10 @@ async fn folds_what_a_premise_reads_whatever_binds_it<E: Writer>(
             "(query (deduce (my:row :my/row* {:b ?b :n (count ?n)})) (?b :board/score* ?n) (?b :board/name ?m))",
             &["{:b b:1 :n 2}", "{:b b:2 :n 0}", "{:b b:3 :n 1}"],
         ),
-        ("(b:2 :board/score* (count ?n))", &["(b:2 :board/score* 0)"]),
+        (
+            "(query (deduce (my:row :my/row* {:n ?n})) (b:2 :board/score* ?each) (?n = (count ?each)))",
+            &["{:n 0}"],
+        ),
     ];
     for (select, expected) in cases {
         assert_eq!(replica.rows(select).await?, expected, "{select}");
@@ -1048,7 +1052,7 @@ fn it_refuses_each_fold_it_cannot_make_and_stages_nothing() -> Result<()> {
         ),
         (
             "(_ :board/score* (count ?n))",
-            |error| matches!(error, Error::Refused(message) if message.contains("folds the values of no subject")),
+            |error| matches!(error, Error::Refused(message) if message.contains("(count ?n) is not a term")),
         ),
         (
             "(query (deduce (my:row :my/row* {:b ?b :m ?m})) (?b :board/name ?m) (?b :board/score* (count 2)))",
@@ -1247,7 +1251,7 @@ async fn answers_no_rule_forged_under_a_fold<E: Writer + Pulls + Clone>(
 ) -> Result<()> {
     let tally = "(concept :p/tally :the app.p/tally :as {:n any})
 (rule (deduce (?b :p/tally {:n ?n})) (?b :board/name _) (?b :board/score* ?each) (?n = (count ?each)) (?n >= 0))";
-    let ones = "(?b :board/score* (count ?n))";
+    let ones = "(query (deduce (my:row :my/row* {:b ?b :n ?n})) (?b :board/score* _) (?b :board/score* ?each) (?n = (count ?each)) (?n > 0))";
     let select = "(?b :p/tally ?v)";
     let mut here = Replica::new(operator.clone(), here)?;
     here.write(SCORES).await?;
@@ -1430,7 +1434,10 @@ async fn it_keeps_folds_of_one_attribute_at_two_types_apart() -> Result<()> {
 fn it_refuses_the_short_name_of_a_fold_in_a_document() -> Result<()> {
     let mut analyzer = Analyzer::new()?;
     // The name is known to the analyzer once a document folds.
-    for text in [SCORES, "(?b :board/score* (count ?n))"] {
+    for text in [
+        SCORES,
+        "(query (deduce (my:row :my/row* {:b ?b :n ?n})) (?b :board/score* _) (?b :board/score* ?each) (?n = (count ?each)))",
+    ] {
         let checked = check(&analyzer, text);
         assert!(checked.refusals().next().is_none());
         analyzer.applied(&checked);

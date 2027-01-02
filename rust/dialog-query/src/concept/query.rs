@@ -68,7 +68,7 @@ use dialog_capability::Provider;
 use dialog_corpus::selector::Constrained;
 use dialog_corpus::{Entity, Holding, LayerId, Lookahead, Selector, encode_value_owned};
 use exit::{Exit, Exiting};
-use futures_util::future::{Either, FutureExt, try_join};
+use futures_util::future::{Either, FutureExt, try_join, try_join_all};
 use futures_util::{Stream, StreamExt, TryStreamExt, stream};
 use lookup::{Elected, Holds, Lookup};
 use nesting::{Descent, Identity, Input, Nested};
@@ -1449,15 +1449,10 @@ impl ConceptQuery {
             // shape). A constant the query names for a grouping field
             // restricts which groups are folded, never a group's rows, so
             // it seeds the body. The plain rules plan as usual.
-            let mut reduced: Vec<Arc<fixpoint::Folded>> = Vec::new();
-            for rule in rules.reducing() {
-                // The concept's own rule copies the facts its fields pick:
-                // a pick ties by the numbers held, and a number written out
-                // is met by them.
-                let own = ptr::eq(rule, rules.implicit());
-                let rows = reduce_rows(&rules, rule, &app.terms, env, &descent, own).await?;
-                reduced.push(rows);
-            }
+            // The concept's own rule copies the facts its fields pick: a
+            // pick ties by the numbers held, and a number written out is
+            // met by them.
+            let reduced = reduce_each(&rules, &app.terms, env, &descent, true).await?;
             // All matches in the selection share the first one's binding
             // pattern (same variables bound), only the values differ.
             // One rule derives the attribute of this attribute concept:
@@ -1716,11 +1711,7 @@ impl ConceptQuery {
         let Some((name, _)) = self.predicate.attribute_field() else {
             return Ok(Vec::new());
         };
-        let mut reduced = Vec::new();
-        for rule in rules.reducing() {
-            let own = ptr::eq(rule, rules.implicit());
-            reduced.push(reduce_rows(&rules, rule, &Parameters::new(), env, descent, own).await?);
-        }
+        let reduced = reduce_each(&rules, &Parameters::new(), env, descent, true).await?;
         let mut terms = Parameters::new();
         for operand in ["this", entry_key()]
             .into_iter()
@@ -2371,13 +2362,61 @@ impl ConceptQuery {
     }
 
     /// Read what each of `alternatives` of an attribute some rule derives
-    /// yields for `input`, one after the other: rules of one body share what
-    /// the first of them remembers. `entity` and `key` are those the caller
-    /// asks for, if any. Each is filled in where it stands, as this runs once
-    /// for every row of the caller.
+    /// yields for `input`. No rule waits for another, so they are read side by
+    /// side, and a replica that lacks what they read fetches it together. Only
+    /// those of one body are read one after the other, as they share what the
+    /// first of them remembers. `entity` and `key` are those the caller asks
+    /// for, if any. Each is filled in where it stands, as this runs once for
+    /// every row of the caller.
     async fn read_alternatives<'a, Env>(
         &self,
         alternatives: &mut [Read<'_>],
+        input: &Match,
+        entity: Option<&Value>,
+        key: Option<&Value>,
+        env: &'a Env,
+        descent: &Descent<'a>,
+    ) -> Result<(), EvaluationError>
+    where
+        Env: crate::Scope<'a>,
+    {
+        // Each would derive again what several of them read, so side by side
+        // only near the outermost read ([`Descent::may_repeat`]).
+        if alternatives.len() < 2 || !descent.may_repeat() {
+            return self
+                .read_in_turn(alternatives, input, entity, key, env, descent)
+                .await;
+        }
+        let mut bodies: Vec<(Option<&[u8]>, Vec<&mut Read<'_>>)> = Vec::new();
+        for alternative in alternatives {
+            let body = match alternative.1.steps.as_slice() {
+                [Plan::Recall(_, recall)] => Some(recall.rule.as_slice()),
+                _ => None,
+            };
+            let shared = bodies
+                .iter_mut()
+                .find(|(other, _)| body.is_some() && *other == body);
+            match shared {
+                Some((_, heads)) => heads.push(alternative),
+                None => bodies.push((body, vec![alternative])),
+            }
+        }
+        let descent = match bodies.len() {
+            0 | 1 => descent.clone(),
+            _ => descent.clone().repeating(),
+        };
+        let reads = bodies
+            .into_iter()
+            .map(|(_, heads)| self.read_in_turn(heads, input, entity, key, env, &descent));
+        try_join_all(reads).await?;
+        Ok(())
+    }
+
+    /// Read `alternatives` one after the other
+    /// ([`read_alternatives`](Self::read_alternatives)).
+    async fn read_in_turn<'a, 'p: 'r, 'r, Env>(
+        &self,
+        alternatives: impl IntoIterator<Item = &'r mut Read<'p>>,
         input: &Match,
         entity: Option<&Value>,
         key: Option<&Value>,
@@ -3000,10 +3039,7 @@ impl ConceptQuery {
             descent,
             identity,
             Box::pin(try_stream! {
-                let mut reduced: Vec<Arc<fixpoint::Folded>> = Vec::new();
-                for rule in rules.reducing() {
-                    reduced.push(reduce_rows(&rules, rule, &self.terms, env, &reading, false).await?);
-                }
+                let reduced = reduce_each(&rules, &self.terms, env, &reading, false).await?;
                 for await row in self.relation(rules, reduced, ranking, selection, env, None, reading) {
                     yield row?;
                 }
@@ -4730,6 +4766,36 @@ fn entity_key(value: &Value) -> Result<Vec<u8>, EvaluationError> {
         Value::Entity(entity) => Ok(entity.to_string().into_bytes()),
         other => encode_value(other),
     }
+}
+
+/// What each reducing rule of `rules` folds to, in the order of the rules
+/// ([`reduce_rows`]). No fold waits for another, so near the outermost read
+/// the rules are read side by side: a replica that lacks what they read
+/// fetches it together. `held` says whether the concept's own rule is read by
+/// the numbers stored.
+async fn reduce_each<'a, Env>(
+    rules: &ConceptRules,
+    terms: &Parameters,
+    env: &'a Env,
+    descent: &Descent<'a>,
+    held: bool,
+) -> Result<Vec<Arc<fixpoint::Folded>>, EvaluationError>
+where
+    Env: crate::Scope<'a>,
+{
+    let own = |rule| held && ptr::eq(rule, rules.implicit());
+    // Each would derive again what several of them read, so side by side only
+    // near the outermost read ([`Descent::may_repeat`]).
+    if rules.reducing().nth(1).is_none() || !descent.may_repeat() {
+        let mut reduced = Vec::new();
+        for rule in rules.reducing() {
+            reduced.push(reduce_rows(rules, rule, terms, env, descent, own(rule)).await?);
+        }
+        return Ok(reduced);
+    }
+    let below = descent.clone().repeating();
+    let folds = rules.reducing();
+    try_join_all(folds.map(|rule| reduce_rows(rules, rule, terms, env, &below, own(rule)))).await
 }
 
 /// Evaluate one reducing rule to its folded conclusion rows: the

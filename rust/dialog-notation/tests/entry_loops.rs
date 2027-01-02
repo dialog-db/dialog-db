@@ -140,6 +140,10 @@ impl Program {
                 (&mut relations, Spelling::Relations),
             ] {
                 let (_, said) = notebook.submit(&self.spelled(spelling, form)).await?;
+                // A second rule for a name is told of: every one of these is meant.
+                let said: Vec<_> = (said.into_iter())
+                    .filter(|said| !said.message.contains("already has a rule"))
+                    .collect();
                 ensure!(said.is_empty(), "{form}, {spelling:?}: {said:?}");
             }
             let expected = self.answers(Spelling::Relations, &mut relations).await?;

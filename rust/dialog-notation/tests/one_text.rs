@@ -275,8 +275,11 @@ fn known_before() -> [Vec<String>; 6] {
 }
 
 /// A rule edited until it reads its own value, directly or through another
-/// rule, is the rule its text says: the one it is written in place of, which the
-/// program still knows, is put in nowhere. Checked again it is the same.
+/// rule, is the rule its text says: the one written before it, which stays in
+/// force beside it, is put in nowhere. Checked again it is the same.
+///
+/// A list that a rule known before builds of the value, and that it comes to
+/// read, would be built of itself, which is refused.
 #[dialog_common::test]
 fn it_stores_a_rule_that_reads_itself_as_one_rule() -> Result<()> {
     let under = "(?l :list/under ?k) (?k :list/shape ?v)";
@@ -296,6 +299,16 @@ fn it_stores_a_rule_that_reads_itself_as_one_rule() -> Result<()> {
             let known: Vec<&str> = known.iter().map(String::as_str).collect();
             let mut program = program(&known)?;
             let mut pages = Vec::new();
+            let gathers = |rule: &&str| rule.contains("{:all [") && text.contains(&through);
+            if known.iter().any(gathers) {
+                let refused = check(&program, &text);
+                let refused: Vec<_> = refused.refusals().map(|it| &it.refusal).collect();
+                let own = |it: &&Option<Error>| {
+                    matches!(it, Some(Error::Shape(ShapeError::Recursive { .. })))
+                };
+                assert!(refused.iter().any(own), "{text}\n  after {known:?}");
+                continue;
+            }
             for _ in 0..3 {
                 assert_eq!(stored(&program, &text)?, alone, "{text}\n  after {known:?}");
                 let checked = check(&program, &text);
@@ -346,8 +359,8 @@ fn it_refuses_a_rule_built_of_its_own_value_whatever_the_program_knows() -> Resu
     Ok(())
 }
 
-/// The edited rule takes the place of the one before it, and answers what it
-/// does for a program that never knew that one: once and as it is kept.
+/// The edited rule answers what it does for a program that never knew the one
+/// before it, which answers beside it. A read finds one value of each subject.
 #[dialog_common::test]
 async fn it_answers_a_rule_edited_to_read_itself_as_any_program_does() -> Result<()> {
     let text = shaping("{:n ?n}", "(?l :list/under ?k) (?k :list/shape _)");
@@ -364,7 +377,7 @@ async fn it_answers_a_rule_edited_to_read_itself_as_any_program_does() -> Result
         {
             notebook.submit(text).await?;
         }
-        // The author's rule of the relation, which the text takes the place of.
+        // The author's rule of the relation, which stays.
         let before = known.first().map(|first| notebook.check(first));
         let before = before.iter().flat_map(|checked| checked.steps());
         let before: Vec<String> = before
@@ -378,7 +391,7 @@ async fn it_answers_a_rule_edited_to_read_itself_as_any_program_does() -> Result
         notebook.submit(&text).await?;
         let left = rules(&notebook).await?;
         assert!(left.is_superset(&alone), "after {known:?}: {left:?}");
-        assert!(before.iter().all(|rule| !left.contains(rule)), "{known:?}");
+        assert!(before.iter().all(|rule| left.contains(rule)), "{known:?}");
 
         for (of, expected) in ["l:1", "l:2"].into_iter().zip(expected) {
             let select = format!("({of} :list/shape ?v)");
@@ -389,7 +402,12 @@ async fn it_answers_a_rule_edited_to_read_itself_as_any_program_does() -> Result
             let (once, _) = notebook.submit(&select).await?;
             assert_eq!(once, kept, "{of} after {known:?}");
             assert_eq!(once.len(), 1, "{of} after {known:?}: {once:?}");
-            assert!(once[0].contains(expected), "{of} after {known:?}: {once:?}");
+            let all = format!("(select ({of} :list/shape* ?v))");
+            let (all, _) = notebook.submit(&all).await?;
+            assert!(
+                all.iter().any(|row| row.contains(expected)),
+                "{of} after {known:?}: {all:?}"
+            );
         }
     }
     Ok(())

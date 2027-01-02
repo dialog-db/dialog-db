@@ -143,8 +143,8 @@ const ACCEPTED: &[(&str, &[&str])] = &[
         &[r#"{:x "stored"}"#],
     ),
     (
-        "(?t :todo/tag* (max ?x) :in %)",
-        &[r#"(t:1 :todo/tag* "b")"#, r#"(t:1 :todo/tag* "c")"#],
+        "(query (deduce (my:row :my/row* {:tag (max ?x)})) (?t :todo/tag* ?x :in %))",
+        &[r#"{:tag "c"}"#],
     ),
     (
         "(query (deduce (my:row :my/row* {:t ?t})) (?t :todo/there true) (unless (?t :todo/title _ :in %)))",
@@ -225,7 +225,6 @@ const REFUSED: &[&str] = &[
     // One place for several values.
     "(rule (deduce (?t :todo/seen ?x)) (?t :todo/title ?x :in %))",
     "(view/html (?t :todo/view [:b ?x]) (?t :todo/title ?x :in %))",
-    "(?t :todo/title (max ?x) :in %)",
     // Under `unless`, which of its values a layer holds.
     r#"(query (deduce (my:row :my/row* {:t ?t})) (?t :todo/there true) (unless (?t :todo/title "stored" :in %)))"#,
     r#"(rule (deduce (?t :todo/seen "other")) (?t :todo/there true)

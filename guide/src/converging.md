@@ -60,14 +60,15 @@ After the sync both replicas hold both:
 (item:3 :grocery/want* 3)
 ```
 
-A question can pick from them by rank. `(max ?n)` in the place of the value takes the greatest, and `(min ?n)` the least:
+A question can pick from them by rank. `(max ?n)` in what it concludes takes the greatest, and `(min ?n)` the least:
 
 ```clj
-(item:3 :grocery/want* (max ?n))
+(query (deduce (my:row :my/row* {:want (max ?n)}))
+  (item:3 :grocery/want* ?n))
 ```
 
 ```clj
-(item:3 :grocery/want* 3)
+{:want 3}
 ```
 
 Bob gives the answer a name, so the rest of the list does not have to know how it is come by:

@@ -1046,13 +1046,12 @@ async fn it_draws_what_a_record_holds_of_another_rule() -> Result<()> {
             ),
             "{two}: {refused:?}"
         );
-        // It stays the program's own rule: nothing else writes its value, and
-        // defined again it takes the place of the first.
-        let written = notebook.submit("(assert (s:1 :shop/two {:in 1}))").await;
-        let refused = written.map_err(|error| error.downcast::<Error>());
+        // Another value is stored beside what the rule concludes, as beside any
+        // rule, and who stores it is told.
+        let (_, said) = notebook.submit("(assert (s:1 :shop/two {:in 1}))").await?;
         assert!(
-            matches!(refused, Err(Ok(Error::Unsupported(_)))),
-            "{two}: {refused:?}"
+            matches!(said.as_slice(), [said] if said.message.contains("a rule puts it together")),
+            "{two}: {said:?}"
         );
     }
     Ok(())

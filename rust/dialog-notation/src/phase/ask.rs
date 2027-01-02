@@ -378,7 +378,7 @@ fn lowered(
     // the row is the notation's own, a field a relation.
     let mut row = if projected.is_none() {
         match operand.items.first() {
-            Some(first) if !reports_a_group(&operand.items) => {
+            Some(first) => {
                 match asking.row(first, &super::joined(&Path::new(), [Segment::Item(0)])) {
                     Ok(row) => row,
                     Err(refusal) => return Err(asking.beside(vec![refusal], &operand.items, 0)),
@@ -397,9 +397,7 @@ fn lowered(
             operand.items.insert(1 + at, taken.clone());
         }
     }
-    // The report of a group is no read of what it reports: the premises bind
-    // that, and are checked as those of a rule are.
-    let check_from = usize::from(projected.is_some() || reports_a_group(&operand.items));
+    let check_from = usize::from(projected.is_some());
     let checked: Vec<Syntax> = (operand.items[check_from..].iter())
         // A pattern of a definition reads nothing it names.
         .filter(|item| !asks_stored(item))
@@ -509,7 +507,6 @@ fn lowered(
             .items
             .first()
             .is_some_and(|first| is_fact(first) || is_resolver(first)))
-        && !reports_a_group(&operand.items)
         && read.len() > 1
         && let Some(first) = read.first().cloned()
     {
@@ -712,28 +709,6 @@ fn named_pattern(value: &Syntax, fresh: &mut dyn FnMut() -> Syntax) -> Syntax {
     }
 }
 
-/// Whether `items`, a select's, report a fold of a group another
-/// premise binds (`super::fold`): `(?b :fold-… ?n)` first, and the fold
-/// read optionally among the premises, its identity standing for a
-/// group of none. The report is then said of what the premises bind,
-/// and not read, or a group of none would have no row.
-fn reports_a_group(items: &[Syntax]) -> bool {
-    let relation = |item: &Syntax| {
-        super::fact_parts(item).and_then(|(_, relation, _)| relation.as_label().map(str::to_string))
-    };
-    let Some((first, rest)) = items.split_first() else {
-        return false;
-    };
-    let Some(name) = relation(first).filter(|name| name.starts_with("fold-")) else {
-        return false;
-    };
-    rest.iter().any(|item| {
-        relation(item).as_deref() == Some(name.as_str())
-            && super::fact_parts(item)
-                .is_some_and(|(_, _, value)| super::wrapped(&value, "option").is_some())
-    })
-}
-
 /// A select's first part, a fact of several relations, as its row
 /// reports it.
 struct Row {
@@ -814,7 +789,7 @@ impl Asking<'_> {
             return Err((
                 at,
                 Error::Unsupported(format!(
-                    "(?{count} count ?{counted}) in a select: a count is said by `=`, \
+                    "(?{count} count ?{counted}) in a question: a count is said by `=`, \
                      `(?{count} = (count ?{counted}))`, or in a rule's head, `(rule (deduce (?l \
                      :list/size (count ?t))) (?l :list/item* ?t))`"
                 )),
@@ -871,6 +846,9 @@ impl Asking<'_> {
     /// `item`, a premise of `unless` written at `at`, as the one read the
     /// analyzer negates.
     fn absent(&self, item: &Syntax, at: Path) -> Result<Syntax, Refusals> {
+        if let Some(error) = super::resolve::unless_within(item) {
+            return Err((at, error).into());
+        }
         let reads = self.premise(item, at.clone(), Side::Unless)?;
         if is_fact(item) {
             let members = super::read::split(item, &at)?;
@@ -1011,23 +989,7 @@ impl Asking<'_> {
 
     /// A fact of one relation read, as the analyzer reads it.
     fn fact(&self, member: &Member, side: Side) -> Result<Syntax, Refusal> {
-        let mut fact =
-            super::resolve::body(member, self.relations).map_err(|(at, error)| match error {
-                // A select's head of no subject reports nothing, whatever
-                // it reads: that is what is wrong with it, before what it
-                // elects.
-                Error::ElectsOne(form, ..)
-                    if member.at.as_slice() == [Segment::Item(0)]
-                        && matches!(
-                            super::fact_parts(&member.form),
-                            Some((Some(Syntax::Blank), ..))
-                        ) =>
-                {
-                    let said = format!("{form} is reported of no entity");
-                    (at, Error::Refused(said))
-                }
-                error => (at, error),
-            })?;
+        let mut fact = super::resolve::body(member, self.relations)?;
         let stands = match side {
             Side::Holds => Stands::Holds,
             Side::Unless => Stands::Unless,

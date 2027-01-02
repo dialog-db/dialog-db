@@ -1,7 +1,6 @@
-//! A select whose first fact elects, `(max ?v)` or `(min ?v)`, of a relation
-//! whose name has no star is refused where it is written: a subject holds one
-//! value of it, so there is nothing to elect among, and the election
-//! counted a value that a concurrent write lost (#1511).
+//! `max` and `min` mean nothing in a fact that is read, whatever the relation
+//! holds and whatever layer is named. A rule an older release stored, which
+//! elects of a relation of one value, runs (#1511).
 
 // One writer commits at a time here, so no commit loses its branch's race.
 #![allow(deprecated)]
@@ -72,19 +71,23 @@ fn checked(document: &str) -> Result<(Vec<Error>, bool)> {
 }
 
 #[dialog_common::test]
-fn it_refuses_a_pick_of_a_relation_of_one_value() -> Result<()> {
+fn it_knows_no_pick_in_a_fact_that_is_read() -> Result<()> {
     for word in ["max", "min"] {
-        for layer in ["", " :in ?layer", " :in :session", " :in _"] {
-            let document = format!("(?x :k/r ({word} ?v){layer})");
-            let (errors, kept) = checked(&document)?;
-            assert!(
-                matches!(
-                    errors.as_slice(),
-                    [Error::ElectsOne(_, relation, by)] if relation == ":k/r" && by == word
-                ),
-                "{document}: {errors:?}"
-            );
-            assert!(!kept, "{document}");
+        for relation in [":k/r", ":k/s*", ":k/r!", ":k/s*!"] {
+            // One read in the channel names its layer already.
+            let layers = match relation.ends_with('!') {
+                true => &[""][..],
+                false => &["", " :in ?layer", " :in :session", " :in _"],
+            };
+            for layer in layers {
+                let asked = |word| format!("(?x {relation} ({word} ?v){layer})");
+                let (errors, kept) = checked(&asked(word))?;
+                let (unknown, _) = checked(&asked("boo"))?;
+                let said = |errors: &[Error]| errors.first().map(ToString::to_string);
+                let alike = said(&unknown).map(|said| said.replace("(boo ", &format!("({word} ")));
+                assert_eq!(said(&errors), alike, "{}", asked(word));
+                assert!(!errors.is_empty() && !kept, "{}", asked(word));
+            }
         }
     }
     Ok(())
@@ -233,22 +236,6 @@ fn it_reads_a_pick_over_layers_under_a_rules_unless_through_a_deduce() -> Result
          (rule (deduce (?x :k/most* ?v)) (?x :k/top {{:v ?v}}))
          (rule (deduce (?x :o/m* ?v)) (?x :k/s* ?v) (unless (?x :k/most* ?v)))"
     ))?;
-    assert!(errors.is_empty() && kept, "{errors:?}");
-    Ok(())
-}
-
-/// A pick read in the channel is told a name that can be claimed: the `!`
-/// is written where a relation is read and never where it is claimed.
-#[dialog_common::test]
-fn it_names_a_claim_that_can_be_written_for_a_pick_in_the_channel() -> Result<()> {
-    let (errors, _) = checked("(?x :k/r! (max ?v))")?;
-    let [error @ Error::ElectsOne(..)] = errors.as_slice() else {
-        panic!("{errors:?}");
-    };
-    let said = error.to_string();
-    assert!(said.contains("read every value, `:k/r*`"), "{said}");
-    assert!(!said.contains("!*"), "{said}");
-    let (errors, kept) = checked("(?x :k/s*! (max ?v))")?;
     assert!(errors.is_empty() && kept, "{errors:?}");
     Ok(())
 }

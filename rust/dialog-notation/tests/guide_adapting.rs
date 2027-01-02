@@ -305,7 +305,14 @@ async fn it_changes_a_rule_by_uninstalling_the_old_one() -> Result<()> {
         .filter(|name| !known.contains(name))
         .collect();
     assert_eq!(food, [FOOD_NAME_IS, FOOD_SHOP_IS]);
-    run(&mut notebook, NEED).await?;
+    // The one that gives the name too shows the line that takes the first
+    // back. Both shop rules say the same shop, so nothing is said of those.
+    let (_, said) = notebook.submit(NEED).await?;
+    let line = format!("`(uninstall {FOOD_NAME_IS})`");
+    assert!(
+        matches!(said.as_slice(), [said] if said.message.contains(&line)),
+        "{said:?}"
+    );
     assert_eq!(run(&mut notebook, LINES).await?.len(), 7);
     run(
         &mut notebook,

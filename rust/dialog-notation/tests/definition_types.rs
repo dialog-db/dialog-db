@@ -301,7 +301,7 @@ async fn outcome(
             assert!(
                 // Nothing defines the concept, or the member, it reads yet.
                 matches!(refused, Some(Error::Undeclared(..)))
-                    || matches!(refused, Some(Error::Refused(said)) if said.contains("and the record has")),
+                    || matches!(refused, Some(Error::Refused(said)) if said.contains("none of the record's")),
                 "{refused:?}"
             );
             return Ok(None);

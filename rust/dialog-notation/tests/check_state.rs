@@ -166,7 +166,7 @@ fn it_keeps_a_check_current_while_only_facts_land() -> Result<()> {
         r#"(assert (b:1 :board/name "Home"))"#,
         r#"(retract (b:1 :board/name "Home"))"#,
         "(?b :board/name ?n)",
-        "(?b :board/tag* (count ?t))",
+        "(query (deduce (my:row :my/row* {:b ?b :n (count ?t)})) (?b :board/tag* _) (?b :board/tag* ?t))",
         "(query (deduce (my:row :my/row* {:b ?b})) (?b :board/name _) (?b :board/tag* ?each) (?t = (count ?each)))",
     ] {
         checked(&mut analyzer, facts)?;
@@ -214,7 +214,7 @@ async fn it_answers_a_rule_folding_what_a_select_folded() -> Result<()> {
         (concept :board/tags :the app.board/tags :as {:n any})
         (assert (b:1 :board/tag* "a"))
         (assert (b:1 :board/tag* "b"))"#;
-    let select = "(?b :board/tag* (count ?n))";
+    let select = "(query (deduce (my:row :my/row* {:b ?b :n ?n})) (?b :board/tag* _) (?b :board/tag* ?each) (?n = (count ?each)))";
     let rule = "(rule (deduce (?b :board/tags {:n ?n})) (?b :board/tag* _) (?b :board/tag* ?each) (?n = (count ?each)))";
     let mut answered = Vec::new();
     for first in ["", select] {

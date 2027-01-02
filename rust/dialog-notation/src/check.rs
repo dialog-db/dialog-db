@@ -81,6 +81,10 @@ pub struct Checked {
     /// ([`crate::competing`]).
     #[cfg(feature = "repository")]
     pub(crate) stored: Vec<crate::competing::Stored>,
+    /// What its rules conclude under a name that says one value
+    /// ([`crate::second`]).
+    #[cfg(feature = "repository")]
+    pub(crate) ruled: Vec<crate::second::Ruled>,
     /// What a database held under a name the document uses, set aside.
     pub(crate) set_aside: Vec<crate::claimed::SetAside>,
     /// The forms rules about syntax made of the document's, each name its
@@ -282,6 +286,8 @@ impl Checked {
                 looked_up: false,
                 #[cfg(feature = "repository")]
                 stored: Vec::new(),
+                #[cfg(feature = "repository")]
+                ruled: Vec::new(),
                 set_aside: Vec::new(),
                 #[cfg(feature = "repository")]
                 made: Vec::new(),
@@ -637,6 +643,7 @@ fn check_taken(analyzer: &Analyzer, parsed: crate::parse::Parsed) -> Checked {
         crate::competing::warn(&mut checked, &trees, &trial);
         checked.repeats = analysis.repeats.clone();
         let before = before.as_ref().unwrap_or(analyzer);
+        crate::second::warn(&mut checked, &trees, &trial);
         #[cfg(feature = "repository")]
         checked.source(&trees, &trial);
         checked.landing = trial.landing(before, &BTreeSet::new());
@@ -1169,15 +1176,20 @@ fn compiled_under(
     analyzer: &mut Analyzer,
     foreseen: &mut Foreseen,
 ) -> Result<Vec<Step>, Error> {
-    if let Some(subscription) = crate::view::shape::Subscription::of(tree, analyzer.shapes())? {
+    if !foreseen.is_read(tree, analyzer)
+        && let Some(subscription) = crate::view::shape::Subscription::of(tree, analyzer.shapes())?
+    {
         return Ok(vec![Step::Subscribed(Box::new(subscription))]);
     }
     let mut steps = foreseen.steps(at, tree, analyzer)?;
-    let shaped = steps.iter().any(|step| matches!(step, Step::Shaped(_)));
-    if !shaped && let Some(relation) = crate::view::shape::written_by(tree, analyzer.shapes()) {
+    // Another rule of its relation stands beside a view, as beside any rule.
+    let deduced = |step: &Step| matches!(step, Step::Shaped(_) | Step::Deduce(_));
+    if !steps.iter().any(deduced)
+        && let Some(relation) = crate::view::shape::written_by(tree, analyzer.shapes())
+    {
         return Err(Error::Unsupported(format!(
-            "{relation} is kept as a shape: the rule that defines it is what it holds, and \
-             nothing else writes it. Write what that rule reads, or define it again"
+            "{relation} is a view: the rule that defines it is what it holds, and nothing else \
+             writes it. Write what that rule reads, or define it again"
         )));
     }
     for step in &mut steps {
@@ -1189,15 +1201,17 @@ fn compiled_under(
             continue;
         };
         shaped.templated(analyzer.policies())?;
-        // A rule of a relation an earlier document keeps as a shape
+        // A view of a relation an earlier document keeps a view of
         // supersedes it, as a document defined again does, and says so;
         // two in one document are refused where they clash. The same
-        // rule again is the one kept.
+        // rule again is the one kept. Of a list or a record every rule
+        // stands.
         if let Some(kept) = foreseen.prior(&shaped.name)
+            && (kept.is_view() && shaped.is_view())
             && !kept.same_rule(shaped)
         {
             shaped.warnings.push(format!(
-                "this rule of {} supersedes the one kept as its shape before it",
+                "this view of {} supersedes the one before it",
                 shaped.name
             ));
             shaped.replaced = kept
@@ -1550,7 +1564,9 @@ fn read_forms(
     for (origin, _, steps) in &compiled {
         if !refused.contains(origin) {
             for step in steps {
-                if let Step::Shaped(shaped) = step {
+                if let Step::Shaped(shaped) = step
+                    && !foreseen.is_shared(shaped)
+                {
                     analyzer.keep_shape(shaped);
                 }
             }
@@ -1612,6 +1628,7 @@ fn read_forms(
     refiring(&mut checked, &trees, analyzer);
     crate::competing::warn(&mut checked, &trees, analyzer);
     let before = retracted.as_ref().unwrap_or(before);
+    crate::second::warn(&mut checked, &trees, analyzer);
     // A form passed over defines nothing either: one refused for what is
     // said of it is among them.
     refused.extend(passed);
@@ -1673,9 +1690,11 @@ fn clashes<'s>(
         {
             clashes.push((origin, Error::TestsItself(form(origin))));
         }
-        // Two forms of one document that keep one relation as a shape
-        // are two shapes of one value, which no subscription keeps.
-        if let Step::Shaped(shaped) = step {
+        // Two views of one relation in one document: a page draws one, and
+        // no form is before another.
+        if let Step::Shaped(shaped) = step
+            && shaped.is_view()
+        {
             match shapes.get(&shaped.name) {
                 Some(at) if *at != origin => clashes.push((
                     origin,
@@ -2078,7 +2097,6 @@ mod tests {
             Error::SeveralWritten(..) => "several-written",
             Error::GathersOne(..) => "gathers-one",
             Error::TwoWritten(..) => "two-written",
-            Error::ElectsOne(..) => "elects-one",
             Error::Unranked(..) => "unranked",
             Error::NoCase(..) => "no-case",
             Error::RankedApart(..) => "ranked-apart",

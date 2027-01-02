@@ -9,7 +9,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::view::shape::{Shaped, reaches};
+use dialog_corpus::Entity;
+
+use crate::analyze::deduced;
+use crate::phase::answer::gathers_by;
+use crate::phase::primitive::{Definition, Fact, Premise, The};
+use crate::view::shape::{
+    ShapeError, Shaped, everywhere, is_passed, is_view, reaches, says_html, selected,
+};
 use crate::{Analyzer, Error, Step, Syntax};
 
 /// What a form compiled to, and how many shapes had changed by then.
@@ -18,14 +25,73 @@ struct Compiled {
     after: usize,
 }
 
+/// What a rule reads to conclude one relation, of what any rule concludes.
+struct Read {
+    the: String,
+    reads: BTreeSet<String>,
+    /// Whether it builds its value of many rows, or a page of what it reads.
+    builds: bool,
+    view: bool,
+}
+
+impl Read {
+    /// Of the first fact `tree` deduces in the layer every read finds.
+    fn of(tree: &Syntax) -> Option<Self> {
+        let the = |fact: &Fact| match &fact.the {
+            The::Attribute(the) if everywhere(&fact.layer) => Some(the.clone()),
+            _ => None,
+        };
+        let definition = Definition::read(tree).ok()?;
+        let fact = definition.assert.first()?;
+        let concluded = deduced(tree);
+        let own = the(fact).filter(|the| concluded.contains(the))?;
+        let premises = definition.when.iter();
+        let premises = premises.chain(definition.unless.iter().flatten());
+        let reads = premises.filter_map(|premise| match premise {
+            Premise::Fact(fact) => the(fact),
+            _ => None,
+        });
+        let view = is_view(&fact.is) || is_passed(&fact.is);
+        Some(Self {
+            the: own,
+            reads: reads.collect(),
+            builds: view || (matches!(fact.is, Syntax::Map(_) | Syntax::Tuple(_)) && gathers(tree)),
+            view,
+        })
+    }
+}
+
+/// Whether a part of `tree` gathers many rows into one value.
+fn gathers(tree: &Syntax) -> bool {
+    if gathers_by(tree) || crate::view::shape::is_repeat(tree) {
+        return true;
+    }
+    match tree {
+        Syntax::Application(operator, operand) => {
+            let mut parts = operand.items.iter().chain(operand.terms.values());
+            gathers(operator) || parts.any(gathers)
+        }
+        Syntax::Map(entries) => entries.iter().any(|(key, is)| gathers(key) || gathers(is)),
+        Syntax::Tuple(items) => items.iter().any(gathers),
+        Syntax::Said(form, _) => gathers(form),
+        _ => false,
+    }
+}
+
 /// What is found of the forms of one document before they are taken in order.
 pub(super) struct Foreseen {
-    /// The shapes kept before, which a rule of the document supersedes where
-    /// it differs.
+    /// The shapes kept before. A view of the document supersedes the one of its
+    /// relation where it differs.
     prior: BTreeMap<String, Shaped>,
     /// Each shape kept in place of another or of none, by its relation, with
     /// the form that defines it, in the order they were kept.
     changed: Vec<(usize, String)>,
+    /// The relations that several rules conclude, those kept before among
+    /// them, and a list or a record one of them builds: no shape stands for
+    /// what all of them conclude.
+    shared: BTreeSet<String>,
+    /// The relations rules of the document conclude as no view.
+    beside: BTreeSet<String>,
     /// By the form's place among the trees.
     compiled: BTreeMap<usize, Compiled>,
 }
@@ -43,13 +109,15 @@ impl Foreseen {
         let mut foreseen = Self {
             prior: analyzer.shapes().clone(),
             changed: Vec::new(),
+            shared: BTreeSet::new(),
+            beside: BTreeSet::new(),
             compiled: BTreeMap::new(),
         };
         // A shape that calls another is laid out once that one is kept, so
         // the forms are passed over until no pass keeps another.
         let mut defined: BTreeSet<String> = BTreeSet::new();
         loop {
-            let before = defined.len();
+            let before = (defined.len(), foreseen.shared.len());
             for (at, tree) in trees.clone().enumerate() {
                 let steps = foreseen.steps(at, tree, analyzer);
                 for step in steps.iter().flatten() {
@@ -62,10 +130,162 @@ impl Foreseen {
                 let after = foreseen.changed.len();
                 foreseen.compiled.insert(at, Compiled { steps, after });
             }
-            if defined.len() == before {
+            foreseen.share(trees.clone(), analyzer);
+            // One laid out with a shape put in that stands no more is laid out
+            // and kept again.
+            let shapes = analyzer.shapes();
+            defined.retain(|name| shapes.contains_key(name) || foreseen.shared.contains(name));
+            if (defined.len(), foreseen.shared.len()) == before {
+                foreseen.refuse_circles(trees, analyzer);
                 return foreseen;
             }
         }
+    }
+
+    /// Keep no shape of a list or a record that another rule concludes too, of
+    /// the document `trees` or of those `analyzer` keeps.
+    fn share<'t>(&mut self, trees: impl Iterator<Item = &'t Syntax>, analyzer: &mut Analyzer) {
+        let built = analyzer
+            .shapes()
+            .values()
+            .filter(|shaped| !shaped.is_view());
+        let built: BTreeSet<String> = built.map(|shaped| shaped.name.clone()).collect();
+        if built.is_empty() {
+            return;
+        }
+        let mut concluded: BTreeMap<String, BTreeSet<Vec<Entity>>> = BTreeMap::new();
+        for (at, tree) in trees.enumerate() {
+            let steps = self.compiled.get(&at).map(|compiled| &compiled.steps);
+            let rules = steps.into_iter().flatten().flatten();
+            let rules: Vec<Entity> = rules
+                .filter_map(|step| match step {
+                    Step::Deduce(rule) => Some(rule.this()),
+                    Step::Shaped(shaped) => Some(shaped.rule()?.this()),
+                    _ => None,
+                })
+                .collect();
+            if rules.is_empty() {
+                continue;
+            }
+            for relation in deduced(tree) {
+                if built.contains(&relation) {
+                    concluded.entry(relation).or_default().insert(rules.clone());
+                }
+            }
+        }
+        for (relation, rules) in concluded {
+            let mut all = analyzer.rules_of(&relation);
+            all.extend(rules.iter().map(Vec::as_slice));
+            if all.len() > 1 {
+                let gone = analyzer.unshape(&relation);
+                self.changed
+                    .extend(gone.into_iter().map(|name| (usize::MAX, name)));
+                self.shared.insert(relation);
+            }
+        }
+    }
+
+    /// Refuse each form of `trees` that closes a circle in which a list, a
+    /// count or a page is built of its own value, where a relation of the
+    /// circle has several rules: a shape of each finds the others
+    /// ([`crate::view::shape::recursive`]), and of those none is kept.
+    fn refuse_circles<'t>(&mut self, trees: impl Iterator<Item = &'t Syntax>, analyzer: &Analyzer) {
+        let trees: Vec<(usize, Read)> = trees
+            .enumerate()
+            .filter(|(at, _)| {
+                let compiled = self.compiled.get(at);
+                let steps = compiled.and_then(|compiled| compiled.steps.as_ref().ok());
+                steps.is_some_and(|steps| {
+                    let mut steps = steps.iter();
+                    steps.any(|step| matches!(step, Step::Shaped(_) | Step::Deduce(_)))
+                })
+            })
+            .filter_map(|(at, tree)| Some((at, Read::of(tree)?)))
+            .collect();
+        if trees.is_empty() {
+            return;
+        }
+        // A view kept before is gone where the document has one in its place.
+        let gone = |read: &Read| {
+            let drawn = |kept: &Shaped| kept.is_view();
+            read.view
+                && trees
+                    .iter()
+                    .any(|(_, tree)| tree.view && tree.the == read.the)
+                && self.prior.get(&read.the).is_some_and(drawn)
+        };
+        let kept = analyzer.kept_rules();
+        let kept: Vec<Read> = kept
+            .filter_map(|(_, tree)| Read::of(tree))
+            .filter(|read| !gone(read))
+            .collect();
+        let rules: Vec<&Read> = trees.iter().map(|(_, read)| read).chain(&kept).collect();
+        let plain = trees.iter().filter(|(_, rule)| !rule.view);
+        self.beside = plain.map(|(_, rule)| rule.the.clone()).collect();
+        // What `from` come to read through the rules, `from` among them where
+        // a circle leads back.
+        let reached = |from: &BTreeSet<String>| {
+            let mut seen = from.clone();
+            let mut open: Vec<String> = from.iter().cloned().collect();
+            while let Some(the) = open.pop() {
+                for rule in rules.iter().filter(|rule| rule.the == the) {
+                    for read in &rule.reads {
+                        if seen.insert(read.clone()) {
+                            open.push(read.clone());
+                        }
+                    }
+                }
+            }
+            seen
+        };
+        for (at, form) in &trees {
+            let read = reached(&form.reads);
+            if !read.contains(&form.the) {
+                continue;
+            }
+            let circle: Vec<&&Read> = rules
+                .iter()
+                .filter(|rule| read.contains(&rule.the) && reached(&rule.reads).contains(&form.the))
+                .collect();
+            if circle.iter().any(|rule| rule.builds)
+                && circle.iter().any(|rule| {
+                    let same = |other: &&&Read| other.the == rule.the;
+                    self.shared.contains(&rule.the) || rules.iter().filter(same).count() > 1
+                })
+                && let Some(compiled) = self.compiled.get_mut(at)
+            {
+                let reads = form.reads.iter().find(|read| {
+                    let from = BTreeSet::from([(*read).clone()]);
+                    reached(&from).contains(&form.the)
+                });
+                compiled.steps = Err(ShapeError::Recursive {
+                    premise: format!(":{}", reads.unwrap_or(&form.the)),
+                    relation: form.the.clone(),
+                }
+                .into());
+            }
+        }
+    }
+
+    /// Whether the select `tree` is of a view and asks for no markup, where a
+    /// rule that is no view answers too: it is read, not drawn.
+    pub fn is_read(&self, tree: &Syntax, analyzer: &Analyzer) -> bool {
+        let Some(read) = selected(tree) else {
+            return false;
+        };
+        let view = analyzer.shapes().get(&read.relation);
+        if !view.is_some_and(Shaped::is_view) || says_html(read.term) {
+            return false;
+        }
+        let of = |rule: &Read| rule.the == read.relation && !rule.view;
+        self.beside.contains(&read.relation)
+            || (analyzer.kept_rules()).any(|(_, tree)| Read::of(tree).as_ref().is_some_and(of))
+    }
+
+    /// Whether `shaped` is one of several rules of its relation, all of which
+    /// answer.
+    pub fn is_shared(&self, shaped: &Shaped) -> bool {
+        !shaped.is_view() && self.shared.contains(&shaped.name)
     }
 
     /// The shape of `relation` kept before the document.
@@ -97,7 +317,15 @@ impl Foreseen {
 
     /// Keep `shaped`, which the form at `at` defines, under `analyzer`.
     pub fn keep(&mut self, at: usize, shaped: &Shaped, analyzer: &mut Analyzer) {
+        if self.is_shared(shaped) {
+            return;
+        }
         let kept = analyzer.shapes().get(&shaped.name);
+        // A page draws the view, whatever else answers a read.
+        if !shaped.is_view() && kept.is_some_and(Shaped::is_view) {
+            self.shared.insert(shaped.name.clone());
+            return;
+        }
         if !kept.is_some_and(|kept| kept.reads_as(shaped)) {
             self.changed.push((at, shaped.name.clone()));
         }

@@ -567,8 +567,7 @@ fn read_starred(premise: &Syntax, names: &[String]) -> Option<String> {
 
 /// `error`, a gather of one value ([`Error::GathersOne`]), in the variables of
 /// `written`. The rule a gather is lifted into ([`super::fold::lift`]) names what it
-/// gathers `?v`, whatever its author names it in `(?n = (count ?t))` or in
-/// `(?p :post/tag (count ?n))`.
+/// gathers `?v`, whatever its author names it in `(?n = (count ?t))`.
 pub(super) fn gathers_as_written(error: Error, written: &Syntax) -> Error {
     let Error::GathersOne(word, of, line) = &error else {
         return error;
@@ -587,17 +586,7 @@ pub(super) fn gathers_as_written(error: Error, written: &Syntax) -> Error {
         let of = Syntax::Variable(named.of.clone()).to_string();
         (starred.is_empty() == line.is_empty()).then_some((of, starred))
     });
-    // A fact asked by itself is no head: it is read.
-    let asked = || {
-        let fact = operand.items.first()?;
-        let (_, relation, value) =
-            fact_parts(fact).filter(|_| written.applies() == Some(crate::syntax::ASK))?;
-        let starred = starred_fact(fact, &crate::with_star(&relation.to_string()))?;
-        let mut gathers = crate::view::shape::gathers_of(&value).into_iter();
-        let gathered = gathers.find(|gathered| gathered.word == *word)?;
-        Some((gathered.of.to_string(), starred.to_string()))
-    };
-    match named.or_else(asked) {
+    match named {
         Some((of, starred)) => Error::GathersOne(word.clone(), of, starred),
         None => error,
     }
@@ -4433,6 +4422,9 @@ pub(crate) fn premise(
         formula(&premise).map_err(|error| (member.written(&[]), error))?;
         return derivation(premise, member, relations);
     }
+    if let Some(error) = unless_within(&member.form) {
+        return Err((member.written(&[]), error));
+    }
     Err((
         member.written(&[]),
         Error::Refused(format!(
@@ -4441,6 +4433,20 @@ pub(crate) fn premise(
             member.form
         )),
     ))
+}
+
+/// The refusal of `form`, which stands under `unless`, where it is an `unless`
+/// itself.
+pub(crate) fn unless_within(form: &Syntax) -> Option<Error> {
+    let held = form
+        .operand()
+        .filter(|_| form.applies() == Some("unless"))?;
+    let held: Vec<String> = held.items.iter().map(ToString::to_string).collect();
+    Some(Error::Refused(format!(
+        "{form} stands under another `unless`: what is not missing is there, so write `{}` as a \
+         condition in place of both",
+        held.join(" ")
+    )))
 }
 
 /// `premise` with the relation the derivation of an invocation names,
@@ -4546,7 +4552,7 @@ pub(crate) fn formula(premise: &Premise) -> Result<(), Error> {
              (count ?t))) (?l :list/item* ?t))`"
         ))),
         asked if crate::supplied::NAMES.contains(&asked) => Err(Error::Unsupported(format!(
-            "{tree} applies the formula {asked}, which is asked in a `select` alone: its code is \
+            "{tree} applies the formula {asked}, which is asked in a question alone: its code is \
              the notation's, and no stored rule can hold it"
         ))),
         other => Err(Error::unknown_formula(&tree.to_string(), other)),
@@ -4648,7 +4654,7 @@ fn resolved(
         return Err((
             member.written(&relation_at),
             Error::Unsupported(format!(
-                "{form} asks for the form of a definition, which is asked in a `select` alone: \
+                "{form} asks for the form of a definition, which is asked in a question alone: \
                  its code is the notation's, and no stored rule can hold it"
             )),
         ));
@@ -4703,9 +4709,13 @@ fn resolved(
         {
             return Err((
                 at_layer(),
-                Error::Refused(format!(
-                    "{form} needs a layer compatible with its declaration"
-                )),
+                Error::Refused(match at {
+                    Syntax::Reference(word) => format!(
+                        "{form} names its layer {word}, and a layer is a keyword: write \
+                         `:in :{word}`"
+                    ),
+                    _ => format!("{form} needs a layer compatible with its declaration"),
+                }),
             ));
         }
         // What a view concludes is in the primary, and nothing else is held
@@ -4760,22 +4770,6 @@ fn resolved(
             }),
         _ => None,
     };
-    // A relation of one value a subject has nothing to elect among, in
-    // one layer or, read in any, in each (R45). A collection read whole is
-    // refused below, elected or not.
-    if let Some((_, selector)) = elected
-        && claim.selector() == Selector::One
-        && !matches!(claim.value, Type::Keyed { .. })
-    {
-        let word = match selector {
-            Selector::Min => "min",
-            _ => "max",
-        };
-        return Err((
-            at_value(),
-            Error::ElectsOne(form.to_string(), format!(":{name}"), word.to_string()),
-        ));
-    }
     let record = role == Role::Read && matches!(claim.value, Type::Record(_));
     let value = &super::without_any(elected.map_or(value, |(inner, _)| inner), record);
     let (the, is) = match &claim.value {
@@ -4785,7 +4779,8 @@ fn resolved(
                     at_value(),
                     Error::Unsupported(format!(
                         "{form} gives `:{name}` {value}: an entry of a keyed collection is \
-                         written `{{key value}}`; the collection bound whole is a later step"
+                         written `{{key value}}`, and `{{_ _}}` is any. All of them at once can't \
+                         be read into one variable yet"
                     )),
                 ));
             };

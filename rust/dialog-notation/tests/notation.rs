@@ -296,13 +296,19 @@ async fn it_reads_and_writes_the_entries_of_a_collection() -> Result<()> {
     // A retract of one entry, its entity, key and value written,
     // retracts that entry, and its neighbours stay. One that leaves out
     // the key or the value is refused.
-    for undecided in [
-        "(retract (notebook:1 :notebook/entry* {_ block:b}))",
-        r#"(retract (notebook:1 :notebook/entry* {"N1" _}))"#,
+    for (undecided, says) in [
+        (
+            "(retract (notebook:1 :notebook/entry* {_ block:b}))",
+            "a write with no premise needs the key",
+        ),
+        (
+            r#"(retract (notebook:1 :notebook/entry* {"N1" _}))"#,
+            "write the value as it is stored",
+        ),
     ] {
         let refused = notebook.submit(undecided).await;
         assert!(
-            matches!(why(refused), Err(Ok(Error::Refused(said))) if said.starts_with("a write with no premise needs")),
+            matches!(why(refused), Err(Ok(Error::Refused(said))) if said.contains(says)),
             "{undecided}"
         );
     }
@@ -4194,7 +4200,7 @@ async fn it_refuses_a_case_the_listing_does_not_list() -> Result<()> {
 /// A pin, not a decision (the maintainer's rule that a document which
 /// passes analysis does not fail at evaluation on the types of the values
 /// it meets): what `max` answers today over values of several types, in
-/// a concept's head and in a read's term. Over 3, -5 and 2.5 it answers
+/// a concept's head and after `=`. Over 3, -5 and 2.5 it answers
 /// 3, and over a text and an entity it answers the text.
 #[dialog_common::test]
 async fn it_pins_what_max_answers_over_values_of_several_types_today() -> Result<()> {
@@ -4216,13 +4222,13 @@ async fn it_pins_what_max_answers_over_values_of_several_types_today() -> Result
              (?t :c/top {:v ?v})",
             "(c:1 :c/top {:v 3})",
         ),
-        ("(?t :c/v* (max ?v))", "(c:1 :c/v* 3)"),
+        ("(query (deduce (my:row :my/row* {:t ?t :v ?v})) (?t :c/v* ?each) (?v = (max ?each)))", "{:t c:1 :v 3}"),
         (
             "(concept :d/top :the xyz.d/top :as {:v any}) (rule (deduce (?t :d/top {:v (max ?v)})) (?t :d/v* ?v))
              (?t :d/top {:v ?v})",
             r#"(d:1 :d/top {:v "a"})"#,
         ),
-        ("(?t :d/v* (max ?v))", r#"(d:1 :d/v* "a")"#),
+        ("(query (deduce (my:row :my/row* {:t ?t :v ?v})) (?t :d/v* ?each) (?v = (max ?each)))", r#"{:t d:1 :v "a"}"#),
     ] {
         assert_eq!(report(&mut notebook, text).await?, vec![answers], "{text}");
     }
@@ -4235,9 +4241,8 @@ async fn it_pins_what_max_answers_over_values_of_several_types_today() -> Result
 /// GROUP BY` (the coordinator's call on #1097's question 3, to confirm).
 /// The head's relation is not read: it names what the select answers.
 /// Before, the head was read as an election of `:out/m` and answered
-/// nothing while `:out/m` held nothing. A head that elects what it reads
-/// itself, `(?t :c/v* (max ?v))`, answers as before. A select
-/// kept standing follows a write under it.
+/// nothing while `:out/m` held nothing. A select kept standing follows a
+/// write under it.
 #[dialog_common::test]
 async fn it_folds_a_selects_rows_by_a_max_in_its_head() -> Result<()> {
     let mut notebook = Notebook::open().await?;
@@ -4298,8 +4303,8 @@ async fn it_folds_a_selects_rows_by_a_max_in_its_head() -> Result<()> {
             vec!["{:m 4 :t c:1}", "{:m 8 :t c:2}"],
         ),
         (
-            "(?t :c/v* (max ?v))",
-            vec!["(c:1 :c/v* 3)", "(c:2 :c/v* 7)"],
+            "(query (deduce (my:row :my/row* {:t ?t :v ?v})) (?t :c/v* ?each) (?v = (max ?each)))",
+            vec!["{:t c:1 :v 3}", "{:t c:2 :v 7}"],
         ),
         // A select written twice in one document is asked once, its fold
         // laid over it once.

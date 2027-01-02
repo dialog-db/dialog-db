@@ -64,8 +64,9 @@ pub(crate) fn of_any(tree: &Syntax) -> Option<Syntax> {
     let Syntax::Application(subject, operand) = fact else {
         return None;
     };
-    // A count is of the entity it reads, which `_` is none of.
-    let folds = |item: &Syntax| ["count", "distinct"].contains(&item.applies().unwrap_or(""));
+    // One that gathers is refused, as it is written.
+    let folds =
+        |item: &Syntax| ["count", "distinct", "max", "min"].contains(&item.applies().unwrap_or(""));
     if operand.items.iter().any(folds) {
         return None;
     }
@@ -211,6 +212,13 @@ pub(super) fn check(value: &Syntax, premises: &[Syntax], relations: &Relations) 
     super::optional::unmarked_head(value, &held, relations)
         .into_iter()
         .next()
+}
+
+/// Whether `part` gathers by itself: `(count ?t)`, or what stands after dots.
+pub(crate) fn gathers_by(part: &Syntax) -> bool {
+    let word = part.applies().is_some_and(|word| GATHERS.contains(&word));
+    let of = part.operand().is_some_and(|held| !held.items.is_empty());
+    crate::pattern::rest_of(part).is_some() || (word && of)
 }
 
 /// The first part of `tree` that gathers what several rows find, `(count ?t)`

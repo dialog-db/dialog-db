@@ -95,12 +95,6 @@ async fn it_refuses_a_gather_of_one() -> Result<()> {
             "?t",
             "(?p :post/tag* ?t)",
         ),
-        (
-            "(?p :post/tag (count ?t))",
-            "count",
-            "?t",
-            "(?p :post/tag* (count ?t))",
-        ),
         // Named in a condition, and read by another.
         (
             "(rule (deduce (?p :post/tags ?n)) (?p :post/title _) (?p :post/tag ?t) (?n = (count ?t)))",

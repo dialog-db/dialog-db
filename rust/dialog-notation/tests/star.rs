@@ -640,11 +640,15 @@ async fn it_picks_among_values_of_several_types() -> Result<()> {
     )
     .await?;
     let found = rows(&mut book, "(?t :a/best {:rank ?r})").await?;
-    let read = rows(&mut book, "(?t :a/rank* (max ?r))").await?;
+    let read = rows(
+        &mut book,
+        "(query (deduce (my:row :my/row* {:t ?t :r ?r})) (?t :a/rank* ?each) (?r = (max ?each)))",
+    )
+    .await?;
     assert_eq!(found, ["(x:1 :a/best {:rank 3})"]);
     assert_eq!(
         read,
-        ["(x:1 :a/rank* 3)"],
+        ["{:t x:1 :r 3}"],
         "as a read of the values ranks them"
     );
     Ok(())

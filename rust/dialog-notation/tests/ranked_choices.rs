@@ -172,7 +172,10 @@ async fn it_ranks_a_choice_in_a_select_by_the_order_written() -> Result<()> {
             "(query (deduce (my:row :my/row* [?m])) (?t :t/level ?s) (?t :t/name ?n) (?m = (min ?n :by ?s)))",
             "[\"c\"]",
         ),
-        ("(t:a :t/level* (max ?s))", "(t:a :t/level* :high)"),
+        (
+            "(query (deduce (my:row :my/row* {:l (max ?s)})) (t:a :t/level* ?s))",
+            "{:l :high}",
+        ),
         (
             "(query (deduce (my:row :my/row* [... (list ?n :by ?s)])) (?t :t/name ?n) (?t :t/level ?s))",
             "[\"c\" \"b\" \"a\"]",
@@ -641,9 +644,9 @@ async fn it_keeps_a_ranked_select_current() -> Result<()> {
 #[dialog_common::test]
 fn it_takes_the_greatest_of_what_has_an_order() -> Result<()> {
     for form in [
-        "(?t :t/size* (max ?n))",
-        "(?t :t/any* (max ?e))",
-        "(?t :t/only* (max ?p))",
+        "(query (deduce (my:row :my/row* {:t ?t :n (max ?n)})) (?t :t/size* ?n))",
+        "(query (deduce (my:row :my/row* {:t ?t :e (max ?e)})) (?t :t/any* ?e))",
+        "(query (deduce (my:row :my/row* {:t ?t :p (max ?p)})) (?t :t/only* ?p))",
         "(?t :t/level* ?p)",
         "(query (deduce (my:row :my/row* {:t ?t :p ?p})) (?t :t/level* ?p) (?t :t/size* ?n-each) (?n = (max ?n-each)))",
         "(rule (deduce (?t :o/pick {:v (max ?n)})) (?t :t/size* ?n) (?t :t/level* ?p))",

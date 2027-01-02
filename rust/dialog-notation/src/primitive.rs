@@ -426,6 +426,12 @@ pub(crate) fn term(node: &Syntax) -> Result<Term, Error> {
                      ?rank)` and `(min ?t :by ?rank)`, the one of the greatest or the least"
                 )));
             };
+            if matches!(of, Syntax::Constant(_) | Syntax::Blank) {
+                return Err(Error::Refused(format!(
+                    "{node} gathers {of}, which is the same each time: `{apply}` takes what the \
+                     conditions find, a variable, `({apply} ?x)`"
+                )));
+            }
             Term::Fold {
                 apply: apply.to_string(),
                 of: Box::new(term(of)?),
@@ -450,7 +456,7 @@ const ORDERED: [&str; 2] = ["max", "min"];
 pub(crate) fn list_in_place(node: &Syntax) -> String {
     match by(node) {
         Some(_) => format!(
-            "{node} gathers a list, which stands in the head of a rule, of a select or of a view: \
+            "{node} gathers a list, which stands in the head of a rule, of a query or of a view: \
              conclude it in a rule of its own and read that here"
         ),
         None => format!(

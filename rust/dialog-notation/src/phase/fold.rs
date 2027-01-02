@@ -306,14 +306,20 @@ fn aggregator(term: &Syntax) -> Option<(&'static str, &Syntax)> {
     })
 }
 
-/// The refusal of `premise`, a read with a gather's word in its term, `(?l
-/// :list/item* (count ?n))`. The word means nothing there, and it ends as any
-/// other that does.
+/// The refusal of `premise`, a fact that is read with a gather's word in the
+/// value of a relation, `(?l :list/item* (count ?n))`. The word means nothing
+/// there, and it ends as any other that does.
 fn unnamed_gather(premise: &Syntax) -> Option<Error> {
-    let (word, _) = gathers_in(premise)?;
-    let (_, _, value) = fact_parts(premise)?;
-    let term = term_of(&value);
-    wrapped(term, word).map(|_| crate::primitive::not_a_term(term))
+    let several = super::read::several(premise);
+    let reads = several
+        .as_deref()
+        .unwrap_or_else(|| std::slice::from_ref(premise));
+    reads.iter().find_map(|read| {
+        let (word, _) = gathers_in(read)?;
+        let (_, _, value) = fact_parts(read)?;
+        let term = term_of(&value);
+        wrapped(term, word).map(|_| crate::primitive::not_a_term(term))
+    })
 }
 
 /// What a read gives, or the value of the one entry it reads.
@@ -684,8 +690,11 @@ fn written_premises<'a>(
     written
         .iter()
         .any(|premise| {
-            let gathers =
-                |held: &Syntax| gathers_in(held).is_some() || names_a_gather(held).is_some();
+            let gathers = |held: &Syntax| {
+                gathers_in(held).is_some()
+                    || names_a_gather(held).is_some()
+                    || unnamed_gather(held).is_some()
+            };
             gathers(premise)
                 || (premise.applies() == Some("unless"))
                     && (premise.operand()).is_some_and(|operand| operand.items.iter().any(gathers))
@@ -745,7 +754,6 @@ pub(crate) fn lift(
         answers: Vec::new(),
     };
     let of_a_head = tree.applies() == Some(ASK) && matches!(held, Premises::Items(1));
-    let is_select = matches!(held, Premises::Items(0));
     for (index, premise) in written.iter().enumerate() {
         let refused = match (premise.applies(), premise.operand()) {
             (Some("unless"), Some(negated)) => negated.items.iter().find_map(|held| {
@@ -757,8 +765,6 @@ pub(crate) fn lift(
                 });
                 named.or_else(|| unnamed_gather(held))
             }),
-            // What a select reports first it reads as it is written.
-            _ if is_select && index == 0 => None,
             _ => unnamed_gather(premise),
         };
         if let Some(error) = refused {
@@ -851,11 +857,7 @@ pub(crate) fn lift(
             &mentioned,
         )
         .map_err(refuse)?;
-        // A select's first part reports: a fold there is reported as the
-        // value the premises bind, so its read is a premise as any
-        // other's is.
-        let reported = matches!(held, Premises::Items(0)) && index == 0;
-        if !folding.grouped || reported {
+        if !folding.grouped {
             premises.push(folding.read(&folding.out).map_err(refuse)?);
         }
         if folding.grouped {

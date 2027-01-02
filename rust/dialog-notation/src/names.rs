@@ -809,8 +809,13 @@ pub(crate) async fn standing<S: Read<E>, E: Reader>(
     };
     let mut standing = Standing {
         said: said.into_iter().flatten().collect(),
+        competing: competing
+            .into_iter()
+            // A rule that is stored already is no second one: nothing changes.
+            .filter(|(rules, _)| !rules.iter().any(|rule| definitions.contains(rule)))
+            .map(|(_, said)| said)
+            .collect(),
         definitions,
-        competing,
         ..Standing::default()
     };
     for (claim, (stands, others, reordered)) in claims.iter().zip(held) {
@@ -937,7 +942,9 @@ fn defines(step: &Step) -> bool {
 }
 
 /// A warning on each value `checked` stores where a rule `store` holds counts
-/// and the analyzer knows of none: another session's, or a peer's. Which rules
+/// and the analyzer knows of none, another session's or a peer's, and on each
+/// rule of it, given with what that is installed as, where `store` holds another
+/// for the same name ([`crate::second`]). Which rules
 /// give a relation is asked for ahead whatever is said here; what is read more
 /// is their bodies, where there are any. Of a relation whose rules cannot be
 /// read, and of a body that is no rule, nothing is said.
@@ -946,8 +953,10 @@ async fn competing<S: Read<E>, E: Reader>(
     retracted: &BTreeSet<Entity>,
     store: &S,
     env: &E,
-) -> Vec<Diagnostic> {
-    let relations: BTreeSet<&str> = checked.stored.iter().map(|it| it.the.as_str()).collect();
+) -> Vec<(Vec<Entity>, Diagnostic)> {
+    let stored = checked.stored.iter().map(|it| it.the.as_str());
+    let ruled = checked.ruled.iter().map(|it| it.the.as_str());
+    let relations: BTreeSet<&str> = stored.chain(ruled).collect();
     let rules = join_all(relations.into_iter().take(AHEAD).map(|the| async move {
         let on = on_entity(&the.parse().ok()?)?;
         let derives = AttributeQueryAll::new(
@@ -975,7 +984,7 @@ async fn competing<S: Read<E>, E: Reader>(
                     // What it counts stands in its head, as an author has it.
                     .map(|form| ungathered(&form).unwrap_or(form))
                     .filter_map(|form| Definition::read(&form).ok());
-                shown.next().map(tidy).map(settled)
+                shown.next().map(tidy).map(|it| (rule.clone(), settled(it)))
             });
         Some((the, join_all(bodies).await))
     }));
@@ -987,9 +996,15 @@ async fn competing<S: Read<E>, E: Reader>(
         .collect();
     let stored = checked.stored.iter().filter_map(|stored| {
         let mut rules = rules.get(stored.the.as_str())?.iter();
-        rules.find_map(|rule| crate::competing::beside(stored, rule, checked))
+        rules.find_map(|(_, rule)| crate::competing::beside(stored, rule, checked))
     });
-    stored.collect()
+    let stored = stored.map(|said| (Vec::new(), said));
+    let ruled = checked.ruled.iter().filter_map(|ruled| {
+        let rules = rules.get(ruled.the.as_str())?;
+        let said = crate::second::beside(ruled, rules, checked)?;
+        Some((ruled.rules.clone(), said))
+    });
+    stored.chain(ruled).collect()
 }
 
 /// What the selects of `checked` read of the facts stored: what each asks
