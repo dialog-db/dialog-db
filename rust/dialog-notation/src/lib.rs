@@ -379,6 +379,9 @@ impl Error {
             Error::NameWithin(name) => Error::NameWithin(name),
             Error::Unknown(a) => Error::Unknown(say(&a)),
             Error::Conditioned(fact, select) => Error::Conditioned(say(&fact), say(&select)),
+            Error::SeveralUnless(written, each, both) => {
+                Error::SeveralUnless(say(&written), say(&each), both.map(|both| say(&both)))
+            }
             Error::Unshown(a, fact) => Error::Unshown(say(&a), fact.map(|fact| say(&fact))),
             Error::Lacking(a, keys) => Error::Lacking(say(&a), keys),
             // A relation is shown as it was written.
@@ -1111,6 +1114,20 @@ pub enum Error {
          conditions after it, say first what each answer is: `{1}`"
     )]
     Conditioned(String, String),
+    /// An `unless` of several facts, as written; an `unless` of each, which
+    /// leaves out what one of them holds of; and, where one fact can say them
+    /// all, the `unless` of that, which leaves out what all of them hold of.
+    #[error(
+        "{0} holds several facts, and an `unless` takes one. To leave out what any of them \
+         holds of, write an `unless` for each, `{1}`. To leave out only what all of them hold \
+         of, {both}",
+        both = match .2 {
+            Some(both) => format!("say them in one fact, `{both}`"),
+            None => "conclude that in a rule of its own, `(rule (deduce (?x :app/found true)) …)`, \
+                     and write `(unless (?x :app/found true))`".to_string(),
+        }
+    )]
+    SeveralUnless(String, String, Option<String>),
     /// A form, the one given, leaves out what every rule that would take it
     /// needs: the keys, as written, `:note`.
     #[error("nothing says what {0} is without {1}: a rule of its word would take it with that")]
