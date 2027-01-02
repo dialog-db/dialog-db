@@ -210,7 +210,7 @@ Only a program that uses the Rust API meets these:
 
 ### `(?all = #{9 ... ?names})` finds a tuple whatever else is read
 
-[#PRN](https://github.com/dialog-db/dialog-db/pull/PRN)
+[#2917](https://github.com/dialog-db/dialog-db/pull/2917)
 
 `#{9 ... ?names}` is one set for the tuple `["b" "a"]`, for `["a" "b" "a"]` and for
 the set `#{"a" "b"}`. Where one condition reads `?names` and another reads `?all`, the
