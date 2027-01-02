@@ -4,6 +4,8 @@ pub mod descriptor;
 pub mod head;
 /// Renaming a body's variables.
 pub(crate) mod rename;
+/// Reading together what one rule derives together.
+pub mod together;
 
 pub use head::Head;
 
@@ -12,31 +14,40 @@ use crate::attribute::query::AttributeQuery;
 use crate::attribute::{AttributeDescriptor, Relation, The};
 pub use crate::concept::descriptor::ConceptDescriptor;
 use crate::concept::descriptor::ConceptFieldDescriptor;
-use crate::concept::query::ConceptQuery;
-use crate::constraint::{Constraint, Equality};
-use crate::corpus::Entity;
+use crate::concept::query::{ConceptQuery, LAYER};
+use crate::constraint::{Constraint, Equality, TypeOf};
+use crate::corpus::{Entity, Type as ValueType};
+use crate::definition::{Definition, Lowered, NamedDefinition};
 use crate::error::TypeError;
 use crate::formula::attribute::AttributeParts;
+use crate::formula::query::FormulaQuery;
 use crate::identity;
 use crate::memo::Memo;
 use crate::negation::Negation;
 use crate::optional::OptionalAttributeQuery;
 use crate::pattern;
 pub use crate::planner::Plan;
+use crate::planner::fit::Given;
 pub use crate::planner::{Conjunction, Planner};
 pub use crate::premise::Premise;
 use crate::reduce::{Reduce, ReduceEntry, ReduceSpec};
 use crate::rule::analyzer::AnalyzedRule;
 use crate::rule::body;
-use crate::rule::canonical::{Identity, canonicalize};
+use crate::rule::canonical::{
+    Canonical, CanonicalSpelling, Identity, canonicalize, canonicalize_writes, exact_writes,
+};
 use crate::rule::reference;
+use crate::rule::source::{self, SourceMap};
+use crate::rule::statement::Reach;
+use crate::rule::write::{Borrowed, DeduceDescriptor, Polarity, Write, Writes};
 use crate::rule::{
     Compile, RuleKind, compile_concept, compile_internal, compile_rule, compile_selective,
-    fmt_rule_schema,
+    compile_writes, compile_writes_internal, fmt_rule_schema,
 };
 use crate::type_system::Primitive;
 use crate::type_system::Type as Kind;
 use crate::types::Any;
+use crate::unmade::Maker;
 pub use crate::{Attribute, Cardinality, Parameters, Proposition, Requirement, Value};
 use crate::{Environment, Term};
 use descriptor::DeductiveRuleDescriptor;
@@ -45,7 +56,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{Display, Formatter, Result as FmtResult};
 use std::iter;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 /// A deductive rule that has passed analysis: verified for every
 /// invariant and plannable by construction.
@@ -53,7 +64,7 @@ use std::sync::Arc;
 /// Holds the analysis (the narrowed premises, inferred types, and
 /// dependency graph) rather than a pre-baked plan. A concrete
 /// execution plan is produced per scope by [`plan`](Self::plan).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct DeductiveRule {
     /// The narrowed premises, inferred types, and dependency graph
     /// produced by analysis. Shared: a rule never changes once analyzed,
@@ -71,6 +82,15 @@ pub struct DeductiveRule {
     origin: Option<Arc<Origin>>,
 }
 
+impl PartialEq for DeductiveRule {
+    fn eq(&self, other: &Self) -> bool {
+        // A copy shares the analysis, and to compare one takes its canonical
+        // spelling.
+        (Arc::ptr_eq(&self.analysis, &other.analysis) || self.analysis == other.analysis)
+            && self.origin == other.origin
+    }
+}
+
 /// What names a rule, taken on first ask: its canonical spelling, when
 /// it compiled without one, and the identity that spelling hashes to.
 ///
@@ -83,9 +103,14 @@ pub struct DeductiveRule {
 struct Named {
     /// The canonical spelling of a rule compiled without it; `None` for a
     /// rule whose analysis holds it.
-    deferred: Option<Arc<Identity>>,
-    /// The rule's identity.
+    deferred: Option<Arc<CanonicalSpelling>>,
+    /// What the canonical spelling hashes to: what the rule's plans are kept
+    /// by, and what the release before this one named the rule.
     entity: Entity,
+    /// The definition of a rule compiled without its spelling, on first ask;
+    /// `None` within where none says it. A rule whose analysis holds its
+    /// spelling holds its definition there.
+    definition: OnceLock<Option<Arc<NamedDefinition>>>,
 }
 
 /// Why a rule compiled without its spelling has one: as it compiled it
@@ -93,6 +118,10 @@ struct Named {
 /// named `this` (`canonical::reserved`) and a constant no body carries
 /// (`encodable_constants`), and its premises are those `compile_concept`
 /// writes, each of which has a wire form.
+/// Why a spelling with no writes has a head: only a folding rule's
+/// spelling has none, and it keeps its concept.
+const FOLDING: &str = "a spelling without writes is a folding rule's, which keeps its head";
+
 const DEFERRED: &str = "a rule compiled without its spelling passed its spelling's checks as \
      it compiled (pinned by rule::invariants::every_rule_a_concept_writes_for_itself_is_stored_under_its_identity)";
 
@@ -107,11 +136,29 @@ pub(crate) const SPELLED: &str = "every part of a canonical spelling has a wire 
 pub struct Origin {
     /// The rule this head was split from.
     pub rule: DeductiveRule,
-    /// The source body's operand for the head attribute's value.
-    pub value: String,
-    /// The source body's operand for the head attribute's key, for a
-    /// keyed collection.
-    pub key: Option<String>,
+    /// Which of the source's writes this head concludes, in the order
+    /// its [writes](DeductiveRule::writes) list them.
+    pub at: usize,
+    /// The source body's term for the entity the head attribute is
+    /// about: `this` for a concept's head, any variable the body binds,
+    /// or a constant.
+    pub entity: Term<Any>,
+    /// The source body's term for the head attribute's value.
+    pub value: Term<Any>,
+    /// The source body's term for the head attribute's key, for a keyed
+    /// collection.
+    pub key: Option<Term<Any>>,
+}
+
+impl Origin {
+    /// Whether the head takes its rows from the source's body, evaluated
+    /// once for every head. One of a number the source writes into fields of
+    /// several types evaluates its own body, which reads it as this head
+    /// does.
+    pub(crate) fn shares_body(&self) -> bool {
+        let analysis = &self.rule.analysis;
+        !(self.value.name()).is_some_and(|name| analysis.writes_differently(name))
+    }
 }
 impl Compile for DeductiveRule {
     const KIND: RuleKind = RuleKind::Deductive;
@@ -131,6 +178,49 @@ impl Compile for DeductiveRule {
             origin: None,
         }
     }
+
+    /// A deduction is read by its [heads](DeductiveRule::heads), so one
+    /// whose heads cannot be made is refused as it compiles. Read later, it
+    /// would fail whoever reads a relation it concludes.
+    ///
+    /// Making a head compiles a rule, so they are made only where one can
+    /// fail ([`splits_by_renaming`](DeductiveRule::splits_by_renaming)).
+    fn readable(self) -> Result<Self, TypeError> {
+        if !self.splits_by_renaming() {
+            self.heads()?;
+        }
+        Ok(self)
+    }
+}
+
+/// `query`, of a concept of one relation, as the read of the keyed collection
+/// the relation is an entry of ([`The::holding`]), where `derived` holds that
+/// and not the relation.
+///
+/// Resolving the concept's rules reads the collection too, for whoever reads it
+/// ([`DeductiveRule::selecting`]). A rule reads it itself, so that one which
+/// concludes the entry reads the cell it concludes, whose values its own
+/// succeed.
+fn through_collection(
+    query: &ConceptQuery,
+    derived: &dyn Fn(&The) -> bool,
+) -> Option<ConceptQuery> {
+    let (name, field) = query.predicate.attribute_field()?;
+    if derived(field.the()) {
+        return None;
+    }
+    let (collection, key) = The::holding(&field.the().attribute()?)?;
+    if !derived(&collection) {
+        return None;
+    }
+    let mut terms = query.terms.clone();
+    terms.insert(The::key_operand(name), Term::Constant(Value::String(key)));
+    let entry = field.descriptor().clone().from_entries_of(collection);
+    let entry = ConceptFieldDescriptor::required(entry);
+    Some(ConceptQuery {
+        predicate: ConceptDescriptor::try_from(vec![(name.to_string(), entry)]).ok()?,
+        terms,
+    })
 }
 
 impl DeductiveRule {
@@ -140,7 +230,167 @@ impl DeductiveRule {
     /// that required head variables are not bound only by optional
     /// (set-widened) sources, and confirms the body is plannable.
     pub fn new(conclusion: ConceptDescriptor, premises: Vec<Premise>) -> Result<Self, TypeError> {
+        <Self as Compile>::compile(conclusion, premises)?.defined()
+    }
+
+    /// [`new`](Self::new), of a rule an engine evaluates and no branch
+    /// stores: it may say what no [definition](crate::definition) does, and
+    /// where it does it is known by the spelling it is compiled from.
+    pub fn unstored(
+        conclusion: ConceptDescriptor,
+        premises: Vec<Premise>,
+    ) -> Result<Self, TypeError> {
         <Self as Compile>::compile(conclusion, premises)
+    }
+
+    /// This rule as one an engine evaluates and no branch stores
+    /// ([`unstored`](Self::unstored)), whatever definition it has. One that
+    /// gathers stays what its definition says: that alone says what it reads
+    /// what it gathers by.
+    pub fn laid(mut self) -> Self {
+        if !self.steps().is_empty() {
+            return self;
+        }
+        Arc::make_mut(&mut self.analysis).definition = None;
+        self.identity = Memo::default();
+        self
+    }
+
+    /// This rule under the name of its [definition](crate::definition), which
+    /// is what it is stored as; refused where no definition says it.
+    pub(crate) fn defined(mut self) -> Result<Self, TypeError> {
+        if self.analysis.definition.is_none() {
+            let definition = Definition::try_from(&self);
+            Arc::make_mut(&mut self.analysis).defined(definition)?;
+            self.identity = Memo::default();
+        }
+        Ok(self)
+    }
+
+    /// This rule as the one `definition` names: read from it, or written of
+    /// the same text. The two are not compared.
+    pub(crate) fn defined_as(mut self, definition: Arc<NamedDefinition>) -> Self {
+        Arc::make_mut(&mut self.analysis).definition = Some(definition);
+        self.identity = Memo::default();
+        self
+    }
+
+    /// This rule with the rules that work out what it gathers.
+    pub(crate) fn in_steps(mut self, steps: Vec<DeductiveRule>) -> Self {
+        if !steps.is_empty() {
+            Arc::make_mut(&mut self.analysis).steps = steps;
+        }
+        self
+    }
+
+    /// The rules that work out what this one gathers, each after those it
+    /// reads. A branch that holds this rule runs them, and stores none: they
+    /// are what its definition says.
+    pub fn steps(&self) -> &[DeductiveRule] {
+        match self.origin() {
+            Some(origin) => origin.rule.steps(),
+            None => &self.analysis.steps,
+        }
+    }
+
+    /// The definition this rule is stored as, with the entity that names it.
+    /// `None` for a rule the engine writes for itself, but a concept's own,
+    /// whose definition is taken on first ask.
+    pub fn named_definition(&self) -> Option<&NamedDefinition> {
+        if self.analysis.definition.is_some() || self.analysis.canonical.is_some() {
+            return self.analysis.definition.as_deref();
+        }
+        let named = || Some(Arc::new(Definition::try_from(self).ok()?.named().ok()?));
+        self.named().definition.get_or_init(named).as_deref()
+    }
+
+    /// Analyze a rule concluding `writes` from `premises`: each write
+    /// its own attribute, entity and value. The body is evaluated once
+    /// per query for every write it concludes.
+    pub fn deduce(writes: Vec<Write>, premises: Vec<Premise>) -> Result<Self, TypeError> {
+        Self::undefined(writes, premises)?.defined()
+    }
+
+    /// [`deduce`](Self::deduce), of a rule whose definition is not taken yet.
+    pub(crate) fn undefined(writes: Vec<Write>, premises: Vec<Premise>) -> Result<Self, TypeError> {
+        compile_writes::<Self>(None, Writes::asserting(writes), premises)
+    }
+
+    /// This rule, refused with
+    /// [`RequiredHeadFromOptional`](TypeError::RequiredHeadFromOptional)
+    /// where its head concludes a variable only an optional member of a
+    /// record binds, as `(max ?y)` beside `(?t :c/opt {:y (option ?y)})`: a
+    /// rule reading the relation itself is refused so whenever it is built.
+    /// A language asks this of a rule as its author writes it. A stored rule
+    /// is not asked, and concludes from the rows that hold the value.
+    pub fn strict(self) -> Result<Self, TypeError> {
+        self.analysis.strict(|| self.clone())?;
+        Ok(self)
+    }
+
+    /// This rule needing each relation `needs` names derived: a
+    /// relation the rule reads that only a rule derives, such as one a
+    /// notation writes a rule of its own for. While no rule a branch holds
+    /// derives one of them, the branch sets this rule aside, reports it
+    /// under `dialog.rule/error` and in a query's left-out report, and
+    /// answers nothing of it, rather than answering as if the relation
+    /// held nothing. What a rule needs is part of its body and its
+    /// identity. Each is a relation's name, `domain/name`; an empty list
+    /// is a rule as it compiled.
+    pub fn needing(self, needs: Vec<String>) -> Result<Self, TypeError> {
+        let defined = self.analysis.definition.is_some();
+        let rule = self.undefined_needing(needs)?;
+        match defined {
+            true => rule.defined(),
+            false => Ok(rule),
+        }
+    }
+
+    /// [`needing`](Self::needing), of a rule whose definition is not taken
+    /// yet, or no longer the one it was.
+    pub(crate) fn undefined_needing(self, needs: Vec<String>) -> Result<Self, TypeError> {
+        match self.analysis.needing(needs)? {
+            None => Ok(self),
+            Some(analysis) => Ok(DeductiveRule {
+                analysis: Arc::new(analysis),
+                identity: Memo::default(),
+                origin: self.origin,
+            }),
+        }
+    }
+
+    /// The relations this rule needs derived (see
+    /// [`needing`](Self::needing)), sorted: none for nearly every rule.
+    pub fn needs(&self) -> &[String] {
+        match self.origin() {
+            Some(origin) => origin.rule.needs(),
+            None => self.analysis.needs(),
+        }
+    }
+
+    /// The facts this rule concludes, over the variables its body binds
+    /// as [`analysis`](Self::analysis) holds it; `None` for a rule
+    /// folding a relation, which the engine writes for itself.
+    pub fn writes(&self) -> Option<&Writes> {
+        self.analysis.writes()
+    }
+
+    /// Whether this rule's head is the concept it is
+    /// [shown as](Self::conclusion): one entity, `this`, and a variable
+    /// of its own for each field. A rule concluding of several entities,
+    /// or holding a constant, is evaluated by its writes alone.
+    pub fn is_shaped(&self) -> bool {
+        self.analysis.shaped
+    }
+
+    /// The relations this rule concludes: each write's, or each field's
+    /// of a folding rule's head.
+    pub fn concluded(&self) -> Vec<&ConceptFieldDescriptor> {
+        self.conclusion()
+            .with()
+            .iter()
+            .map(|(_, field)| field)
+            .collect()
     }
 
     /// Analyze a *reducing* rule: [`Self::new`] plus a `reduce`
@@ -151,6 +401,16 @@ impl DeductiveRule {
     /// construction, output/head unification, input grounding) runs
     /// with the shared pipeline. An empty map compiles a plain rule.
     pub fn with_reduce(
+        conclusion: ConceptDescriptor,
+        premises: Vec<Premise>,
+        reduce: BTreeMap<String, ReduceSpec>,
+    ) -> Result<Self, TypeError> {
+        Self::unstored_with_reduce(conclusion, premises, reduce)?.defined()
+    }
+
+    /// [`with_reduce`](Self::with_reduce), of a rule no branch stores
+    /// ([`unstored`](Self::unstored)).
+    pub(crate) fn unstored_with_reduce(
         conclusion: ConceptDescriptor,
         premises: Vec<Premise>,
         reduce: BTreeMap<String, ReduceSpec>,
@@ -172,90 +432,179 @@ impl DeductiveRule {
     /// premise sees stored and derived candidates alike: under `last`
     /// where the premise read one value, under `all` where it read
     /// them all. A negated premise negates the concept, an optional one
-    /// reads it set-widened. A premise whose attribute is a variable
-    /// reads stored facts only. A head split from a source rewrites the
-    /// source and is split from it again, so its heads keep sharing
-    /// one body. `None` when the body reads no derived relation.
+    /// reads it set-widened. A read of an entry of a keyed collection
+    /// `derived` holds, at the key its attribute names or at any key,
+    /// reads the collection's attribute concept at that key, so it sees
+    /// the entries rules conclude as it sees written ones. Any other
+    /// premise whose attribute is a variable reads stored facts only. A
+    /// head split from a source rewrites the source and is split from it
+    /// again, so its heads keep sharing one body. `None` when the body
+    /// reads no derived relation.
     pub fn reading_derived(
         &self,
         derived: &dyn Fn(&The) -> bool,
     ) -> Result<Option<Self>, TypeError> {
+        self.reading(derived, false)
+    }
+
+    /// This rule reading every keyed collection `derived` holds through
+    /// the collection's attribute concept, as
+    /// [`reading_derived`](Self::reading_derived) reads it, and every
+    /// other premise as it is: an environment that reads a derived
+    /// relation through its attribute concept as the read is evaluated
+    /// (`AttributeQuery::evaluate`) reads a collection so too, but a
+    /// recursion through the collection, and a change to it a
+    /// subscription follows, are known by its rules' concept premises.
+    /// A read at a text key of a relation `derived` holds itself is left
+    /// as it is. `None` when the body reads no derived collection.
+    pub fn reading_collections(
+        &self,
+        derived: &dyn Fn(&The) -> bool,
+    ) -> Result<Option<Self>, TypeError> {
+        self.reading(derived, true)
+    }
+
+    /// [`reading_derived`](Self::reading_derived), of keyed collections
+    /// alone where `collections`.
+    fn reading(
+        &self,
+        derived: &dyn Fn(&The) -> bool,
+        collections: bool,
+    ) -> Result<Option<Self>, TypeError> {
         if let Some(origin) = self.origin() {
-            let Some(source) = origin.rule.reading_derived(derived)? else {
+            let Some(source) = origin.rule.reading(derived, collections)? else {
                 return Ok(None);
             };
-            let mine = self
-                .conclusion()
-                .attribute_field()
-                .map(|(_, field)| field.the().clone());
             return Ok(source
                 .heads()?
                 .into_iter()
-                .find(|head| Some(head.field.the().clone()) == mine)
+                .find(|head| head.rule.origin().is_some_and(|it| it.at == origin.at))
                 .map(|head| head.rule));
         }
-        let read = |query: &AttributeQuery, optional: bool| -> Option<Proposition> {
-            let Term::Constant(the) = query.the() else {
-                return None;
-            };
-            let relation = The::from(Relation::try_from(the.clone()).ok()?);
-            if !derived(&relation) {
-                return None;
-            }
-            let value = if optional {
-                let kind = query
-                    .is()
-                    .kind()
-                    .unwrap_or_else(|| Kind::from(Primitive::ALL))
-                    .optional();
-                match query.is().name() {
-                    Some(name) => Term::<Any>::typed_var(name, kind),
-                    None => Term::blank(),
+        let body = &self.analysis.premises;
+        // The premises that split a keyed read's attribute into its key,
+        // which the read of the collection binds instead.
+        let mut splits: BTreeSet<usize> = BTreeSet::new();
+        let mut read =
+            |query: &AttributeQuery, optional: bool, at: Option<usize>| -> Option<Proposition> {
+                // A read of written facts alone is the scan it is. A read
+                // asking for a fact's cause or whether it was deduced stays an
+                // attribute read, which reads the deduced facts beside the
+                // written ones as it is evaluated and binds what it asks of
+                // each (see `AttributeQuery::evaluate`). So does one binding
+                // its layer, but for an asserted read of an entry: on a cycle
+                // of rules the entries are read from the rows the cycle holds,
+                // which only a read of the collection's concept is, and those
+                // are of a layer each.
+                let layer = query
+                    .layer()
+                    .name()
+                    .map(|_| Term::<Any>::from(query.layer()));
+                if query.written_only()
+                    || !query.cause().is_blank()
+                    || !query.deduced().is_blank()
+                    || (layer.is_some() && at.is_none())
+                {
+                    return None;
                 }
-            } else {
-                query.is().clone()
-            };
-            let mut terms = Parameters::new();
-            terms.insert("this".to_string(), query.of().clone().into());
-            terms.insert(ConceptDescriptor::VALUE.to_string(), value);
-            let field = ConceptFieldDescriptor::required(AttributeDescriptor::over(
-                relation,
-                "",
-                query.cardinality(),
-                None,
-            ));
-            Some(Proposition::Concept(ConceptQuery {
-                terms,
-                predicate: ConceptDescriptor::of_attribute(&field),
-            }))
-        };
-        let mut rewritten = false;
-        let premises: Vec<Premise> = self
-            .analysis
-            .premises
-            .iter()
-            .map(|premise| {
-                let replacement = match premise {
-                    Premise::Assert(Proposition::Attribute(query)) => {
-                        read(query, false).map(Premise::Assert)
+                // A read of a relation some rule derives reads its attribute
+                // concept. A read of an entry of a keyed collection some rule
+                // concludes entries of reads the collection's, at the key the
+                // entry's attribute names, or at each key where a variable
+                // attribute reads any entry: the key the premise splitting it
+                // off binds, which the collection's read binds instead.
+                let (relation, key) = match query.the() {
+                    Term::Constant(the) => {
+                        let relation = The::from(Relation::try_from(the.clone()).ok()?);
+                        if derived(&relation) {
+                            if collections || layer.is_some() {
+                                return None;
+                            }
+                            (relation, None)
+                        } else {
+                            let (collection, key) = query.collection()?;
+                            if !derived(&collection) {
+                                return None;
+                            }
+                            (collection, Some(Term::Constant(Value::String(key?))))
+                        }
                     }
-                    Premise::Assert(Proposition::OptionalAttribute(query)) => {
-                        read(query.query(), true).map(Premise::Assert)
+                    Term::Variable {
+                        name: Some(name), ..
+                    } => {
+                        let at = at?;
+                        let (collection, _) = query.collection()?;
+                        if !derived(&collection) {
+                            return None;
+                        }
+                        let (split, key) = key_split(body, self.conclusion(), at, name)?;
+                        splits.extend(split);
+                        (collection, Some(key))
                     }
-                    Premise::Unless(Negation(Proposition::Attribute(query))) => {
-                        read(query, false).map(|concept| Premise::Unless(Negation(concept)))
-                    }
-                    _ => None,
+                    _ => return None,
                 };
-                match replacement {
-                    Some(replacement) => {
-                        rewritten = true;
-                        replacement
+                let value = if optional {
+                    let kind = query
+                        .is()
+                        .kind()
+                        .unwrap_or_else(|| Kind::from(Primitive::ALL))
+                        .optional();
+                    match query.is().name() {
+                        Some(name) => Term::<Any>::typed_var(name, kind),
+                        None => Term::blank(),
                     }
-                    None => premise.clone(),
+                } else {
+                    query.is().clone()
+                };
+                let mut terms = Parameters::new();
+                terms.insert("this".to_string(), query.of().clone().into());
+                terms.insert(ConceptDescriptor::VALUE.to_string(), value);
+                if let Some(key) = key {
+                    terms.insert(The::key_operand(ConceptDescriptor::VALUE), key);
                 }
-            })
-            .collect();
+                let mut attribute =
+                    AttributeDescriptor::over(relation, "", query.cardinality(), None);
+                if let layer @ Term::Constant(_) = query.layer() {
+                    attribute = attribute.in_layer(layer.clone());
+                }
+                if let Some(layer) = layer {
+                    attribute = attribute.in_layer(Term::var(LAYER));
+                    terms.insert(LAYER.to_string(), layer);
+                }
+                let field = ConceptFieldDescriptor::required(attribute);
+                Some(Proposition::Concept(ConceptQuery {
+                    terms,
+                    predicate: ConceptDescriptor::of_attribute(&field),
+                }))
+            };
+        let mut rewritten = false;
+        let mut premises: Vec<Option<Premise>> = Vec::with_capacity(body.len());
+        for (at, premise) in body.iter().enumerate() {
+            let replacement = match premise {
+                Premise::Assert(Proposition::Attribute(query)) => {
+                    read(query, false, Some(at)).map(Premise::Assert)
+                }
+                Premise::Assert(Proposition::OptionalAttribute(query)) => {
+                    read(query.query(), true, None).map(Premise::Assert)
+                }
+                Premise::Unless(Negation(Proposition::Attribute(query))) => {
+                    read(query, false, None).map(|concept| Premise::Unless(Negation(concept)))
+                }
+                Premise::Assert(Proposition::Concept(query)) => through_collection(query, derived)
+                    .map(|query| Premise::Assert(Proposition::Concept(query))),
+                Premise::Unless(Negation(Proposition::Concept(query))) => {
+                    through_collection(query, derived)
+                        .map(|query| Premise::Unless(Negation(Proposition::Concept(query))))
+                }
+                _ => None,
+            };
+            rewritten |= replacement.is_some();
+            premises.push(Some(replacement.unwrap_or_else(|| premise.clone())));
+        }
+        for split in splits {
+            premises[split] = None;
+        }
+        let premises: Vec<Premise> = premises.into_iter().flatten().collect();
         if !rewritten {
             return Ok(None);
         }
@@ -267,6 +616,11 @@ impl DeductiveRule {
             .iter()
             .map(|entry| (entry.field.clone(), ReduceSpec::from(entry)))
             .collect();
+        if !self.is_shaped()
+            && let Some(writes) = self.writes()
+        {
+            return compile_writes_internal::<Self>(writes.clone(), premises).map(Some);
+        }
         compile_selective::<Self>(self.conclusion().clone(), premises, reduce).map(Some)
     }
 
@@ -285,7 +639,7 @@ impl DeductiveRule {
             return None;
         }
         let reduced = |name: &str| self.analysis.reduce.iter().any(|entry| entry.field == name);
-        let groups = iter::once("this".to_string())
+        let mut groups: Vec<String> = iter::once("this".to_string())
             .chain(
                 self.conclusion()
                     .with()
@@ -294,7 +648,29 @@ impl DeductiveRule {
                     .map(String::from),
             )
             .collect();
-        Some(Reduce::new(groups, self.analysis.reduce.clone()))
+        // What it concludes is in the layer its body binds, so it folds each
+        // layer by itself.
+        for layer in self
+            .concluded()
+            .iter()
+            .filter_map(|field| field.descriptor().layer())
+        {
+            if let Some(layer) = layer.name()
+                && !reduced(layer)
+                && !groups.iter().any(|group| group == layer)
+            {
+                groups.push(layer.to_string());
+            }
+        }
+        // A fold runs over the distinct combinations of what the head names:
+        // within a group, whose other fields are one, what the folds name.
+        let entries = self.analysis.reduce.clone();
+        let folded: BTreeSet<String> = entries
+            .iter()
+            .flat_map(|entry| iter::once(&entry.input).chain(&entry.by).chain(&entry.with))
+            .filter_map(|term| term.name().map(String::from))
+            .collect();
+        Some(Reduce::new(groups, entries).over(folded))
     }
 
     /// Returns the conclusion predicate for this rule.
@@ -312,18 +688,59 @@ impl DeductiveRule {
     /// execution plan ([`Conjunction`]) ordered for the given bindings.
     /// Reuses the analysis-inferred types; planning never re-infers.
     pub fn plan(&self, scope: &Environment) -> Conjunction {
+        self.planned(self.planner(), scope)
+    }
+
+    /// The planner of this rule's body.
+    fn planner(&self) -> Planner {
         Planner::with_types(self.analysis.premises.clone(), self.analysis.types.clone())
-            .plan(scope)
+            .concluding()
+    }
+
+    /// Plan this rule's body with `planner`, in a scope that binds the
+    /// entity asked about, if any. A rule with one entity concludes about
+    /// it as `this`. The heads of any other share the body, each about an
+    /// entity of its own, so a row is left out for a head where that head
+    /// is read ([`Recall`](crate::recall::Recall)).
+    fn planned(&self, planner: Planner, scope: &Environment) -> Conjunction {
+        let planned = match self.writes().filter(|_| !self.is_shaped()) {
+            Some(writes) => {
+                let subjects: Vec<&str> = writes
+                    .assert
+                    .iter()
+                    .filter_map(|write| write.of.name())
+                    .collect();
+                planner.plan_about(scope, Given::Entities(&subjects), false)
+            }
+            None => planner.plan_about(scope, Given::Entities(&["this"]), true),
+        };
+        planned
             .expect("an analyzed rule is plannable by construction")
+            .made_by(|| self.maker())
+    }
+
+    /// Whose the premises of this rule are, where no other says which rules
+    /// it was split or rewritten from.
+    pub fn maker(&self) -> Maker {
+        let maker = Maker::held_as(self.compiled_identity().as_slice(), &self.analysis);
+        match self.writes().filter(|_| !self.is_shaped()) {
+            None => maker.about("this"),
+            // The rows of one body are about a thing only where every write
+            // is of the same.
+            Some(writes) => {
+                let mut subjects = writes.assert.iter().map(|write| write.of.name());
+                match subjects.next().flatten() {
+                    Some(first) if subjects.all(|other| other == Some(first)) => maker.about(first),
+                    _ => maker,
+                }
+            }
+        }
     }
 
     /// [`plan`](Self::plan), for a caller that narrows the variables in
     /// `ranged` by a range. See [`Planner::with_ranged`].
     pub fn plan_ranged(&self, scope: &Environment, ranged: &Environment) -> Conjunction {
-        Planner::with_types(self.analysis.premises.clone(), self.analysis.types.clone())
-            .with_ranged(Some(ranged.clone()))
-            .plan(scope)
-            .expect("an analyzed rule is plannable by construction")
+        self.planned(self.planner().with_ranged(Some(ranged.clone())), scope)
     }
 
     /// Returns an iterator over the required operand names of this
@@ -357,17 +774,45 @@ impl DeductiveRule {
     /// [`canonical`](crate::rule::canonical)): locals renamed by the
     /// body's structure and premises sorted, the same for every way
     /// of writing the body. Its encoding is what the rule's identity
-    /// hashes.
-    pub fn canonical_descriptor(&self) -> DeductiveRuleDescriptor {
+    /// hashes. `None` for a folding rule, which is no set of writes: its
+    /// canonical spelling is the descriptor of its concept's head, as
+    /// [`definition`](Self::definition) is `None` for it.
+    pub fn canonical_descriptor(&self) -> Option<DeduceDescriptor> {
+        let identity = self.canonical_spelling();
+        let writes = identity.writes.as_ref()?;
+        let mut descriptor = DeduceDescriptor::new(writes.assert.clone(), &identity.premises);
+        descriptor.deduce.needs = identity.needs.clone();
+        Some(descriptor)
+    }
+
+    /// A folding rule in its canonical spelling, in the descriptor of one
+    /// concept's head: the only form its folds have.
+    fn canonical_folding(&self) -> DeductiveRuleDescriptor {
         let identity = self.canonical_spelling();
         let (when, unless) = split(&identity.premises);
         DeductiveRuleDescriptor {
             description: None,
-            deduce: identity.conclusion.clone(),
+            deduce: identity.conclusion.clone().expect(FOLDING),
             when,
             unless,
             reduce: identity.reduce.iter().cloned().collect(),
         }
+    }
+
+    /// This rule as its author spelled it, as a set of writes; `None`
+    /// for a folding rule.
+    pub fn definition(&self) -> Option<DeduceDescriptor> {
+        let writes = self.writes()?;
+        let (premises, writes) = match &self.analysis.authored {
+            Some(authored) => (
+                &authored.premises,
+                authored.writes.as_deref().unwrap_or(writes),
+            ),
+            None => (&self.analysis.premises, writes),
+        };
+        let mut descriptor = DeduceDescriptor::new(writes.assert.clone(), premises);
+        descriptor.deduce.needs = self.analysis.needs().to_vec();
+        Some(descriptor)
     }
 
     /// The head's spelling: what the identity leaves out. Two rules of
@@ -386,6 +831,15 @@ impl DeductiveRule {
             .iter()
             .map(|(name, field)| (name.to_string(), field.the().to_string()))
             .collect();
+        // A head of writes that is no concept's names its operands in its
+        // writes, not in the concept it is shown as.
+        if !self.is_shaped()
+            && let Some(writes) = self.writes()
+        {
+            for (_, write) in writes.iter() {
+                fields.push((write.variables().join(" "), write.the().to_string()));
+            }
+        }
         fields.sort();
         for (name, relation) in &fields {
             for part in [name.as_bytes(), relation.as_bytes()] {
@@ -409,26 +863,15 @@ impl DeductiveRule {
     pub fn respelled(&self, target: &ConceptDescriptor) -> Result<Option<Self>, TypeError> {
         use rename::{Rename, fresh_name, rename_premises, variables};
 
-        let mut unpaired: Vec<(&str, &ConceptFieldDescriptor)> =
-            self.conclusion().with().iter().collect();
-        let mut map = Rename::new();
-        for (name, field) in target.with().iter() {
-            let Some(index) = unpaired.iter().position(|(_, mine)| {
-                same_attribute(mine, field) && mine.is_optional() == field.is_optional()
-            }) else {
-                return Ok(None);
-            };
-            let (mine, _) = unpaired.remove(index);
-            if mine != name {
-                map.insert(mine.to_string(), name.to_string());
-                if matches!(field.the(), The::Collection { .. }) {
-                    map.insert(The::key_operand(mine), The::key_operand(name));
-                }
-            }
-        }
-        if !unpaired.is_empty() || map.is_empty() {
+        // A head of writes that is no concept's has no fields to respell.
+        if !self.is_shaped() {
             return Ok(None);
         }
+
+        let Some(mut map) = names_onto(self.conclusion(), target).filter(|map| !map.is_empty())
+        else {
+            return Ok(None);
+        };
         let premises = &self.analysis.premises;
         let taken = variables(premises);
         let targets: BTreeSet<&String> = map.values().collect();
@@ -455,11 +898,14 @@ impl DeductiveRule {
                 (field, spec)
             })
             .collect();
-        Ok(Some(compile_selective::<Self>(
-            target.clone(),
-            premises,
-            reduce.into_iter().collect(),
-        )?))
+        let respelled =
+            compile_selective::<Self>(target.clone(), premises, reduce.into_iter().collect())?;
+        // It is the rule it was, whatever its fields are called, and what
+        // reports it names the one that is stored.
+        Ok(Some(match &self.analysis.definition {
+            Some(definition) => respelled.defined_as(definition.clone()),
+            None => respelled,
+        }))
     }
 
     fn describe(&self, premises: &[Premise], reduce: &[ReduceEntry]) -> DeductiveRuleDescriptor {
@@ -494,16 +940,35 @@ impl DeductiveRule {
     /// unkeyed, as a rule the engine writes for itself always was.
     pub fn compiled_identity(&self) -> Option<Entity> {
         self.analysis.canonical.as_ref()?;
-        Some(self.identity())
+        Some(self.this())
+    }
+
+    /// What this rule's plans are cached by: its identity and spelling.
+    /// `None` for a rule with no identity, which is planned each time.
+    pub(crate) fn plan_key(&self) -> Option<(Entity, Vec<u8>)> {
+        // The engine's own spelling names the variables a plan is over, which
+        // the definition does not: a rule as written and the same one as read
+        // name them differently.
+        if self.analysis.canonical.as_ref()?.is_later() {
+            // Its variables are the definition's. Those of a head are too, but
+            // for the ones it renames, which go by the write it is of.
+            let (rule, at) = match self.origin() {
+                Some(origin) => (&origin.rule, format!("head {}", origin.at)),
+                None => (self, String::new()),
+            };
+            let named = rule.analysis.definition.as_ref()?;
+            return Some((named.entity().clone(), at.into_bytes()));
+        }
+        Some((self.identity(), self.spelling()))
     }
 
     /// The rule's canonical spelling, which its identity hashes and its
     /// body stores: taken as it compiled, or on first ask, with its
     /// identity, for a rule the engine writes for itself.
-    fn canonical_spelling(&self) -> &Arc<Identity> {
+    fn canonical_spelling(&self) -> &Identity {
         match &self.analysis.canonical {
-            Some(identity) => identity,
-            None => self.named().deferred.as_ref().expect(DEFERRED),
+            Some(spelled) => spelled.identity(),
+            None => (self.named().deferred.as_ref()).expect(DEFERRED).identity(),
         }
     }
 
@@ -527,31 +992,42 @@ impl DeductiveRule {
             let deferred = match &analysis.canonical {
                 Some(_) => None,
                 None => {
-                    let reduce: Vec<(String, ReduceSpec)> = analysis
-                        .reduce
-                        .iter()
-                        .map(|entry| (entry.field.clone(), ReduceSpec::from(entry)))
-                        .collect();
-                    let canonical = canonicalize(&analysis.conclusion, &analysis.premises, &reduce)
-                        .expect(DEFERRED);
-                    Some(Arc::new(canonical.identity))
+                    let canonical = spell(
+                        &analysis.conclusion,
+                        &analysis.premises,
+                        analysis.writes(),
+                        &analysis.reduce,
+                    )
+                    .expect(DEFERRED);
+                    Some(Arc::new(canonical.spelled))
                 }
             };
             let spelling = analysis
                 .canonical
                 .as_ref()
                 .or(deferred.as_ref())
-                .expect(DEFERRED);
-            let reference = reference::rule(
-                "deduce",
-                &spelling.conclusion,
-                &spelling.premises,
-                &spelling.reduce,
-            )
+                .expect(DEFERRED)
+                .identity();
+            let reference = match &spelling.writes {
+                Some(writes) => reference::writes_rule(
+                    "deduce",
+                    writes,
+                    &spelling.premises,
+                    &spelling.needs,
+                    &spelling.label,
+                ),
+                None => reference::rule(
+                    "deduce",
+                    spelling.conclusion.as_ref().expect(FOLDING),
+                    &spelling.premises,
+                    &spelling.reduce,
+                ),
+            }
             .expect(SPELLED);
             Named {
                 deferred,
                 entity: identity::entity("rule:", reference),
+                definition: OnceLock::new(),
             }
         })
     }
@@ -560,14 +1036,87 @@ impl DeductiveRule {
     /// `entity` is its identity. Bytes stored under any other entity
     /// are forged, corrupt, or a rule an earlier release stored under
     /// the hash of its bytes, which stays inert until
-    /// `Branch::upgrade_rules` re-installs it under its identity.
+    /// `Branch::migrate` re-installs it under its identity.
     pub fn stored_as(&self, entity: &Entity) -> bool {
         self.this() == *entity
+    }
+
+    /// The rule stored as `value`, its definition, under the entity that
+    /// names it.
+    pub fn restore(value: &Value) -> Result<Self, body::BodyError> {
+        let undecodable = |reason: String| body::BodyError::Undecodable(reason);
+        let named = NamedDefinition::of(value).map_err(|error| undecodable(error.to_string()))?;
+        match named.lower() {
+            Ok(Lowered::Deduce(rule)) => Ok(*rule),
+            Ok(_) => Err(undecodable("it is not a rule that deduces".to_string())),
+            Err(error) => Err(body::BodyError::IllTyped(error.to_string())),
+        }
+    }
+
+    /// The entity the release before this one stored this rule under, beside
+    /// the body [`encode`](Self::encode) gives.
+    pub fn earlier_identity(&self) -> Entity {
+        self.identity()
     }
 
     /// The source this head was split from, when it was.
     pub fn origin(&self) -> Option<&Origin> {
         self.origin.as_deref()
+    }
+
+    /// The layer the write this head concludes spells (`in:`), when it
+    /// spells one: a constant, or a variable of the body. `None` for a
+    /// write naming no layer.
+    pub(crate) fn write_layer(&self) -> Option<&Term<Entity>> {
+        match self.origin() {
+            Some(origin) => match origin.rule.writes() {
+                Some(writes) => writes.assert.get(origin.at).and_then(Write::layer),
+                None => origin
+                    .rule
+                    .concluded()
+                    .get(origin.at)
+                    .and_then(|field| field.descriptor().layer()),
+            },
+            None => self
+                .concluded()
+                .first()
+                .and_then(|field| field.descriptor().layer()),
+        }
+    }
+
+    /// The layer the head names where it can be none: a blank, or a variable
+    /// the body binds to values none of which is an entity. A rule whose head
+    /// names one would conclude nothing.
+    pub fn misplaced(&self) -> Option<&Term<Entity>> {
+        let layers = self.concluded().into_iter();
+        let mut layers = layers.filter_map(|field| field.descriptor().layer());
+        layers.find(|layer| match layer {
+            Term::Constant(value) => !matches!(value, Value::Entity(_)),
+            Term::Variable { name: None, .. } => true,
+            Term::Variable {
+                name: Some(name), ..
+            } => {
+                let bound = self.analysis.types.get(name);
+                bound.is_some_and(|bound| !bound.primitive_part().contains(crate::Type::Entity))
+            }
+        })
+    }
+
+    /// This rule, which was compiled with no spelling, taking that of `writes`
+    /// from its premises on first ask.
+    pub(crate) fn spelled_later(mut self, writes: Writes) -> Self {
+        let analysis = Arc::make_mut(&mut self.analysis);
+        let premises = analysis.premises.clone();
+        analysis.canonical = Some(Arc::new(CanonicalSpelling::later(writes, premises)));
+        self
+    }
+
+    /// Whether this rule was read from its definition, whose variables it runs
+    /// under.
+    pub(crate) fn is_as_defined(&self) -> bool {
+        let analysis = &self.analysis;
+        let later = (analysis.canonical.as_ref()).is_some_and(|spelled| spelled.is_later());
+        later && analysis.definition.is_some()
     }
 
     /// This rule marked as a head split from `origin`.
@@ -577,13 +1126,13 @@ impl DeductiveRule {
     }
 
     /// Bytes identifying this rule within one process: its content
-    /// address when it has one, else the address of its analysis,
-    /// which every clone shares. A memo keyed by this never confuses
-    /// two rules, and a built-in rule without an encodable body still
-    /// has a key.
+    /// address when it has one ([`plan_key`](Self::plan_key)); else the
+    /// address of its analysis, which every clone shares. A memo keyed by
+    /// this never confuses two rules, and a built-in rule without an
+    /// encodable body still has a key.
     pub fn memo_key(&self) -> Vec<u8> {
-        match self.compiled_identity() {
-            Some(entity) => [entity.to_string().into_bytes(), self.spelling()].concat(),
+        match self.plan_key() {
+            Some((entity, key)) => [entity.to_string().into_bytes(), key].concat(),
             None => (Arc::as_ptr(&self.analysis) as usize)
                 .to_le_bytes()
                 .to_vec(),
@@ -605,25 +1154,78 @@ impl DeductiveRule {
         }
     }
 
+    /// Whether this rule is `other` itself, or a clone of it: told without
+    /// an identity being computed.
+    pub(crate) fn shares_analysis(&self, other: &DeductiveRule) -> bool {
+        Arc::ptr_eq(&self.analysis, &other.analysis)
+    }
+
     /// This rule's stored body: its canonical spelling in the current
     /// [body format](crate::rule::body), the same bytes for every
     /// spelling of the rule, so a rule's body is found by encoding the
     /// rule. Every rule that compiles has one: each premise it can hold,
     /// a direct attribute read included, has a spelling.
+    ///
+    /// [`decode`](Self::decode) reads back the body of every rule an
+    /// author can write. It refuses some of a rule the engine builds to
+    /// read by ([`selecting`](Self::selecting), [`heads`](Self::heads)),
+    /// which no author can: one that folds a field by its `pick`, or that
+    /// reads one relation into two fields. No store holds such a body: a
+    /// commit reads every rule body back, and refuses what does not read.
     pub fn encode(&self) -> Vec<u8> {
+        let spelling = self.canonical_spelling();
+        if let Some(writes) = &spelling.writes {
+            let body = Borrowed::new(
+                RuleKind::Deductive,
+                writes,
+                &spelling.premises,
+                &spelling.needs,
+                &spelling.label,
+            );
+            return body::encode_writes(&body).expect(SPELLED);
+        }
         let holds_pattern = pattern::held(self.analysis.premises()).is_some();
-        body::encode(holds_pattern, &self.canonical_descriptor()).expect(SPELLED)
+        body::encode(holds_pattern, &self.canonical_folding()).expect(SPELLED)
     }
 
-    /// This rule's content-addressed identity: `rule:` and the base58 of
-    /// the merkle reference of its canonical spelling (see
-    /// [`reference`](crate::rule::reference)). A pure function of that
-    /// spelling, so two bodies that differ only in what their locals are
-    /// called or in the order of their premises are one rule: one entity
-    /// its facts are stored under, one plan cache entry, one body memo.
-    /// Every rule that compiles has one.
+    /// The rule's body in a canonical spelling that tells apart whatever
+    /// answers differently, encoded: what names something by what a rule
+    /// answers. The same bytes for every order of the premises, every
+    /// naming of the variables and either way of writing an equality.
+    ///
+    /// It is not what the identity hashes: an identity holds a number
+    /// constant of a premise as the value it is, so `1` and `1.0` spell
+    /// one rule, whose stored body ([`encode`](Self::encode)) keeps the
+    /// types it was written with, in the order they were written in where
+    /// nothing else tells two premises apart. A number a head writes is
+    /// the value it is here too. `None` for a folding rule, and for one
+    /// too symmetric to be labelled so.
+    pub fn exact_spelling(&self) -> Option<Vec<u8>> {
+        let spelling = self.canonical_spelling();
+        exact_writes(spelling.writes.as_ref()?, &spelling.premises).ok()
+    }
+
+    /// The entity this rule is stored under: the name of its definition,
+    /// `deduce:1:` and the base58 of the reference of that value. Two bodies
+    /// that differ only in what their locals are called or in the order of
+    /// their premises are one rule. A rule that no definition says is stored
+    /// nowhere, and goes by its hash (`rule:…`).
     pub fn this(&self) -> Entity {
-        self.identity()
+        match self.named_definition() {
+            Some(named) => named.entity().clone(),
+            None => self.identity(),
+        }
+    }
+
+    /// The value this rule is stored as under [`this`](Self::this): its
+    /// definition. For a rule an engine evaluates and no branch stores it is
+    /// what a query it is laid over holds
+    /// ([`read_unstored`](Self::read_unstored)), which on a branch is no rule.
+    pub fn stored(&self) -> Value {
+        match self.named_definition() {
+            Some(named) => named.value().clone(),
+            None => Value::Bytes(self.encode()),
+        }
     }
 
     /// Rebuild a rule from a stored body, in this release's format or an
@@ -640,30 +1242,141 @@ impl DeductiveRule {
         Self::read_stamped(body::Stamp::of(bytes))
     }
 
+    /// The rule an engine evaluates and no branch stores
+    /// ([`unstored`](Self::unstored)) that [`stored`](Self::stored) gave
+    /// `bytes` for: a query it is laid over reads it from them. Also the rule
+    /// an earlier release stored as them, whether or not a definition says it.
+    /// `None` where they hold none.
+    pub fn read_unstored(bytes: &[u8]) -> Option<Self> {
+        Self::read_undefined(body::Stamp::of(bytes)).ok()?.ok()
+    }
+
     /// [`read`](Self::read) of a body whose [`Stamp`](body::Stamp) the
     /// caller has read, which holds the bytes it was read from.
     pub fn read_stamped(stamp: body::Stamp<'_>) -> Result<Self, body::BodyError> {
-        let descriptor: DeductiveRuleDescriptor =
-            body::decode_stamped(stamp).map_err(body::BodyError::Undecodable)?;
-        let rule = descriptor
-            .compile()
-            .map_err(|error| body::BodyError::IllTyped(error.to_string()))?;
-        body::check_pattern(stamp, || pattern::held(rule.analysis.premises()))
-            .map_err(body::BodyError::Undecodable)?;
-        Ok(rule)
+        let defined = |rule: Self| rule.defined();
+        Self::read_undefined(stamp)?
+            .and_then(defined)
+            .map_err(|error| body::BodyError::IllTyped(error.to_string()))
+    }
+
+    /// [`read_stamped`](Self::read_stamped), before the rule's definition is
+    /// taken: what decoding failed on, or else what compiling did.
+    fn read_undefined(stamp: body::Stamp<'_>) -> Result<Result<Self, TypeError>, body::BodyError> {
+        // A body in the format of a set of writes holds a `deduce` of
+        // writes; one in an earlier format a concept under `deduce`,
+        // which is the set of writes of its fields.
+        let compiled = if stamp.format() == Some(body::WRITES_FORMAT) {
+            let descriptor: DeduceDescriptor =
+                body::decode_stamped(stamp).map_err(body::BodyError::Undecodable)?;
+            descriptor.compile_undefined()
+        } else {
+            let descriptor: DeductiveRuleDescriptor =
+                body::decode_stamped(stamp).map_err(body::BodyError::Undecodable)?;
+            body::check_shaped(stamp, descriptor.when.iter().chain(&descriptor.unless))
+                .map_err(body::BodyError::Undecodable)?;
+            descriptor.compile_unstored()
+        };
+        if let Ok(rule) = &compiled {
+            body::check_pattern(stamp, || pattern::held(rule.analysis.premises()))
+                .map_err(body::BodyError::Undecodable)?;
+        }
+        Ok(compiled)
+    }
+
+    /// This rule's source map (see [`source`](crate::rule::source)): the
+    /// names a report about its stored body prints, as its author wrote
+    /// them, read from the rule as it was written ([`Authored`], or the
+    /// analysis where the written spelling is the working one) against the
+    /// canonical labelling of that spelling. The labelling is not kept: it
+    /// is taken again here, and only for a rule whose head names a layer
+    /// variable that is no layer ([`misplaced`](Self::misplaced)), the one
+    /// name a report prints; it is checked to spell the rule's identity, so
+    /// the map names what the stored body holds. `None` for every other
+    /// rule, and for one decoded from a current body, which holds no name
+    /// as written.
+    ///
+    /// [`Authored`]: crate::rule::analyzer::Authored
+    pub fn source_map(&self) -> Option<SourceMap> {
+        self.misplaced()?;
+        let analysis = &*self.analysis;
+        // One that no definition says is stored nowhere, and has no body a
+        // map would describe.
+        analysis.definition.as_ref()?;
+        let authored = analysis.authored.as_deref();
+        let writes = authored
+            .and_then(|authored| authored.writes.as_deref())
+            .or(analysis.writes());
+        let printed = source::printed(&analysis.conclusion, writes);
+        if printed.is_empty() {
+            return None;
+        }
+        let numbers = Definition::try_from(self).ok()?.numbers().ok()?;
+        SourceMap::of_labels(&numbers.into_iter().collect(), &printed)
+    }
+
+    /// This rule's canonical spelling: the variables named as its stored
+    /// body names them.
+    pub(crate) fn canonical_identity(&self) -> &Identity {
+        self.canonical_spelling()
     }
 }
 
+/// The canonical spelling of a rule concluding `conclusion` from
+/// `premises`, by `writes` or the folds of `reduce`: what a rule the
+/// engine writes for itself takes on first ask, and what a source map is
+/// read against.
+fn spell(
+    conclusion: &ConceptDescriptor,
+    premises: &[Premise],
+    writes: Option<&Writes>,
+    reduce: &[ReduceEntry],
+) -> Result<Canonical, TypeError> {
+    match writes {
+        Some(writes) => canonicalize_writes(writes, premises),
+        None if reduce.is_empty() => {
+            canonicalize_writes(&Writes::of_concept(conclusion, Polarity::Assert), premises)
+        }
+        None => {
+            let reduce: Vec<(String, ReduceSpec)> = reduce
+                .iter()
+                .map(|entry| (entry.field.clone(), ReduceSpec::from(entry)))
+                .collect();
+            canonicalize(conclusion, premises, &reduce)
+        }
+    }
+}
+
+/// A rule written against a concept is serialized as that concept's
+/// descriptor, as it always was; any other, and one needing a relation
+/// derived, which that descriptor has no place for, as its set of writes.
 impl Serialize for DeductiveRule {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        self.descriptor().serialize(serializer)
+        match self.definition() {
+            Some(definition) if !self.is_shaped() || !self.analysis.needs().is_empty() => {
+                definition.serialize(serializer)
+            }
+            _ => self.descriptor().serialize(serializer),
+        }
     }
+}
+
+/// A deductive rule as it is read: a set of writes under `deduce`, or
+/// one concept's head.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Spelled {
+    Writes(DeduceDescriptor),
+    Concept(DeductiveRuleDescriptor),
 }
 
 impl<'de> Deserialize<'de> for DeductiveRule {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let definition = DeductiveRuleDescriptor::deserialize(deserializer)?;
-        definition.compile().map_err(D::Error::custom)
+        match Spelled::deserialize(deserializer)? {
+            Spelled::Writes(definition) => definition.compile(),
+            Spelled::Concept(definition) => definition.compile(),
+        }
+        .map_err(D::Error::custom)
     }
 }
 
@@ -673,18 +1386,55 @@ impl Display for DeductiveRule {
     }
 }
 
+/// How the keyed read at `at` in `body`, whose attribute is the variable
+/// `name`, binds the key it reads at: the premise splitting the attribute
+/// into its domain and its key, by its place in `body`, and the key's
+/// term; no premise and a blank key where nothing splits it. `None` where
+/// anything else reads the attribute, so that a read of the collection,
+/// which binds the key and not the attribute, would leave it unbound.
+fn key_split(
+    body: &[Premise],
+    conclusion: &ConceptDescriptor,
+    at: usize,
+    name: &str,
+) -> Option<(Option<usize>, Term<Any>)> {
+    if conclusion.operands().any(|operand| operand == name) {
+        return None;
+    }
+    let mut split = None;
+    for (index, premise) in body.iter().enumerate() {
+        let parameters = premise.parameters();
+        if index == at || !parameters.iter().any(|(_, term)| term.name() == Some(name)) {
+            continue;
+        }
+        let Premise::Assert(Proposition::Formula(FormulaQuery::AttributeParts(_))) = premise else {
+            return None;
+        };
+        let splits = parameters.get("of").and_then(Term::name) == Some(name)
+            && parameters.get("domain").is_none_or(Term::is_blank);
+        if split.is_some() || !splits {
+            return None;
+        }
+        split = Some((index, parameters.get("name")?.clone()));
+    }
+    Some(match split {
+        Some((index, key)) => (Some(index), key),
+        None => (None, Term::blank()),
+    })
+}
+
 /// Lower a concept's fields into the body premises of its implicit
 /// rule: one scan (or left-join) per field, plus a conjoined target
 /// premise per concept-typed field. Shared by
 /// `From<&ConceptDescriptor>` and [`DeductiveRule::variants`].
 fn concept_premises(concept: &ConceptDescriptor) -> Vec<Premise> {
-    selecting_premises(concept, &|_| false)
+    selecting_premises(concept, &|_| None)
 }
 
 /// Lower a concept's fields into the body premises of its selecting
-/// rule. A required field whose attribute `derived` says some rule
-/// derives is read through the [attribute
-/// concept](ConceptDescriptor::of_attribute) over it, so the field
+/// rule. A field that `derived` gives a relation or a keyed collection for
+/// is read through the [attribute
+/// concept](ConceptDescriptor::of_attribute) over that, so the field
 /// sees stored and derived values alike; every other field is a scan
 /// (or left-join) over stored facts, as in the implicit rule.
 ///
@@ -694,7 +1444,7 @@ fn concept_premises(concept: &ConceptDescriptor) -> Vec<Premise> {
 /// `Absent` row for an entity no row matched.
 fn selecting_premises(
     concept: &ConceptDescriptor,
-    derived: &dyn Fn(&ConceptFieldDescriptor) -> bool,
+    derived: &dyn Fn(&ConceptFieldDescriptor) -> Option<The>,
 ) -> Vec<Premise> {
     let mut premises = Vec::new();
     for (name, field) in concept.with().iter() {
@@ -704,10 +1454,15 @@ fn selecting_premises(
 }
 
 /// The premises by which a concept's rule reads one field: through the
-/// attribute concept when `derived`, else from stored facts, plus the
-/// key projection of a collection and the conformance of a
-/// concept-typed field.
-fn field_premises(name: &str, field: &ConceptFieldDescriptor, derived: bool) -> Vec<Premise> {
+/// attribute concept over `derived` where that is given, else from stored
+/// facts, plus the key projection of a collection and the conformance of a
+/// concept-typed field. A field over one relation is given the keyed
+/// collection that is an entry of where it reads the entry through it.
+fn field_premises(
+    name: &str,
+    field: &ConceptFieldDescriptor,
+    derived: Option<The>,
+) -> Vec<Premise> {
     use crate::type_system::ConceptRef;
 
     let mut premises = Vec::new();
@@ -715,7 +1470,7 @@ fn field_premises(name: &str, field: &ConceptFieldDescriptor, derived: bool) -> 
     let this = Term::<Entity>::var("this");
 
     {
-        if derived {
+        if let Some(derived) = derived {
             // An optional field reads the attribute concept set-widened:
             // its value term admits `Nothing`, which the concept query
             // honours by yielding one `Absent` row where no row matched.
@@ -749,15 +1504,25 @@ fn field_premises(name: &str, field: &ConceptFieldDescriptor, derived: bool) -> 
             if let Some(layer) = field.descriptor().layer().and_then(Term::name) {
                 terms.insert(layer.to_string(), Term::<Any>::var(layer));
             }
-            if let The::Collection { .. } = field.the() {
-                terms.insert(
-                    The::key_operand(ConceptDescriptor::VALUE),
-                    Term::var(The::key_operand(name)),
-                );
+            let key = match (field.the(), &derived) {
+                (The::Relation(relation), The::Collection { .. }) => {
+                    The::holding(&relation.into()).map(|(_, key)| Term::Constant(key.into()))
+                }
+                (The::Collection { .. }, _) => Some(Term::var(The::key_operand(name))),
+                _ => None,
+            };
+            if let Some(key) = key {
+                terms.insert(The::key_operand(ConceptDescriptor::VALUE), key);
             }
+            let predicate = if derived == *field.the() {
+                ConceptDescriptor::of_attribute(field)
+            } else {
+                let read = field.descriptor().clone().from_entries_of(derived);
+                ConceptDescriptor::of_attribute(&ConceptFieldDescriptor::required(read))
+            };
             premises.push(Premise::Assert(Proposition::Concept(ConceptQuery {
                 terms,
-                predicate: ConceptDescriptor::of_attribute(field),
+                predicate,
             })));
             if let Some(target) = field.conforms() {
                 let mut terms = Parameters::new();
@@ -797,6 +1562,9 @@ fn field_premises(name: &str, field: &ConceptFieldDescriptor, derived: bool) -> 
         // The scan reads under the field's cardinality: the newest
         // claim under one, every claim under many; a field that
         // declares an aggregate, the one claim of each cell it elects.
+        // It reads the claims written under the relation alone
+        // (`deduced: false`): what rules deduce into it is gathered
+        // beside it, by the rules the concept read installs.
         let scanned = Some(field.descriptor().cardinality());
         let layer = field
             .descriptor()
@@ -811,7 +1579,8 @@ fn field_premises(name: &str, field: &ConceptFieldDescriptor, derived: bool) -> 
                 Term::blank(),
                 scanned,
             )
-            .with_layer(layer.clone());
+            .with_layer(layer.clone())
+            .with_deduced(Term::from(false));
             match field.ranking() {
                 Some(ranking) => query.ranked(ranking).into(),
                 None => query.into(),
@@ -824,7 +1593,8 @@ fn field_premises(name: &str, field: &ConceptFieldDescriptor, derived: bool) -> 
                 Term::blank(),
                 scanned,
             )
-            .with_layer(layer);
+            .with_layer(layer)
+            .with_deduced(Term::from(false));
             match field.ranking() {
                 Some(ranking) => query.ranked(ranking).into(),
                 None => query.into(),
@@ -887,12 +1657,12 @@ fn claim_variable(field: &str) -> String {
 /// derived claims.
 fn selective_reduce(
     concept: &ConceptDescriptor,
-    derived: &dyn Fn(&ConceptFieldDescriptor) -> bool,
+    derived: &dyn Fn(&ConceptFieldDescriptor) -> Option<The>,
 ) -> Vec<(String, ReduceSpec)> {
     concept
         .with()
         .iter()
-        .filter(|(_, field)| derived(field))
+        .filter(|(_, field)| derived(field).is_some())
         .filter_map(|(name, field)| {
             let ranking = field.ranking()?;
             Some((
@@ -908,14 +1678,15 @@ fn selective_reduce(
 }
 
 impl DeductiveRule {
-    /// The rule by which `concept` selects its rows: every required
-    /// field whose attribute `derived` says some rule derives is read
-    /// through the attribute concept over it, and every other field
+    /// The rule by which `concept` selects its rows: every field that
+    /// `derived` gives what rules derive for, its relation or the keyed
+    /// collection its relation is an entry of ([`The::holding`]), is read
+    /// through the attribute concept over that, and every other field
     /// from stored facts. With nothing derived this is the concept's
     /// implicit rule.
     pub fn selecting(
         concept: &ConceptDescriptor,
-        derived: &dyn Fn(&ConceptFieldDescriptor) -> bool,
+        derived: &dyn Fn(&ConceptFieldDescriptor) -> Option<The>,
     ) -> Result<Self, TypeError> {
         let reduce = selective_reduce(concept, derived);
         if reduce.is_empty() {
@@ -936,8 +1707,8 @@ impl DeductiveRule {
     /// Whether the body binds at most one row per `this`. Every premise
     /// it asserts reads a concept of an entity already determined (`this`,
     /// or a value an earlier such read bound) under cardinality one for
-    /// every field, so each read yields one row. A negation and a
-    /// comparison only remove rows. An equality with one side determined
+    /// every field, so each read yields one row. A negation, a comparison
+    /// and a type said of a value only remove rows. An equality with one side determined
     /// adds none, and determines its other side. Anything else (a formula,
     /// a many read, a read keyed by another variable, an equality with
     /// neither side determined) may yield several, and the body is not
@@ -951,11 +1722,14 @@ impl DeductiveRule {
                 Premise::Assert(Proposition::Concept(query)) => pending.push(query),
                 Premise::Assert(Proposition::Constraint(constraint)) => match constraint {
                     Constraint::Equality(equality) => equalities.push(equality),
-                    Constraint::LessThan(_)
+                    Constraint::TypeOf(_)
+                    | Constraint::LessThan(_)
                     | Constraint::AtMost(_)
                     | Constraint::GreaterThan(_)
                     | Constraint::AtLeast(_) => {}
-                    Constraint::Coalesce(_) | Constraint::TypeOf(_) | Constraint::StartsWith(_) => {
+                    Constraint::Coalesce(_)
+                    | Constraint::StartsWith(_)
+                    | Constraint::Partition(_) => {
                         return false;
                     }
                 },
@@ -1024,16 +1798,53 @@ impl DeductiveRule {
     /// field names, joined with stored scans of the concept's other
     /// fields. This is the concept's exact evaluation when the rule is
     /// the only source of those attributes and nothing is stored under
-    /// them. `None` when the heads share no attribute, when a shared
-    /// field is optional on either side (an optional concept field
-    /// admits entities the rule derives nothing for), or when the rule
-    /// folds.
-    pub fn covering(&self, concept: &ConceptDescriptor) -> Result<Option<Self>, TypeError> {
+    /// them. `None` when the heads share no attribute, when the fields
+    /// over a relation the rule derives do not pair up one to one (two
+    /// fields over one relation, on either side, or one read under another
+    /// type or cardinality than it is written; one read under no type is
+    /// answered by a head of a type that holds no number), when a shared field is
+    /// optional on either side (an optional concept field admits entities
+    /// the rule derives nothing for), or when the rule folds.
+    ///
+    /// `None` too when the re-headed body does not compile, whatever the
+    /// reason: this is a shortcut, and a read without one takes the rules'
+    /// own evaluation, so nothing a stored rule holds can fail a read here.
+    pub fn covering(&self, concept: &ConceptDescriptor) -> Option<Self> {
         use rename::{Rename, fresh_name, rename_premises, variables};
         use std::collections::BTreeSet;
 
-        if !self.reduce().is_empty() {
-            return Ok(None);
+        // A head of writes that is no concept's is read through its
+        // writes, each its own relation.
+        if !self.reduce().is_empty() || !self.is_shaped() {
+            return None;
+        }
+        // The body holds a number it writes into fields of several types as
+        // none of them reads it.
+        if self.analysis.several.is_some() {
+            return None;
+        }
+        // A head in the layer its body binds concludes nothing where that is
+        // a channel, which the body's rows do not say of themselves.
+        let bound = |field: &ConceptFieldDescriptor| {
+            let layer = field.descriptor().layer();
+            layer.is_some_and(|layer| layer.name().is_some())
+        };
+        if self
+            .conclusion()
+            .with()
+            .iter()
+            .any(|(_, field)| bound(field))
+        {
+            return None;
+        }
+        // A field read in a variable layer (`in: ?where`) asks each row's
+        // layer, which the cover cannot give: as its head the field would
+        // write into the layer its body binds `?where` to, and the body
+        // binds it nowhere, so such a rule is refused (see
+        // `TypeError::RequiredBindings`). The read takes the rules' own
+        // evaluation, which gives a deduced row the layer it lies in.
+        if concept.with().iter().any(|(_, field)| bound(field)) {
+            return None;
         }
         let premises: Vec<Premise> = self.analysis().premises().cloned().collect();
         let taken = variables(&premises);
@@ -1044,36 +1855,59 @@ impl DeductiveRule {
         // The rule's own operands that stand for a concept field, under
         // either name: these are never captured variables.
         let mut kept: BTreeSet<String> = BTreeSet::from(["this".to_string()]);
-        // The concept's layer variables its fields are read in.
-        let mut layers: BTreeSet<String> = BTreeSet::new();
-        // A head with two fields of one attribute derives both from the
-        // first, which binds one of the concept's variables and leaves
-        // the other unbound: compiling the covering rule refuses it, as
-        // the release before refused it, whatever layer a field names.
-        // Declining it here would leave the concept to the rule's
-        // heads, which read the two fields as one.
-        let repeated = concept.with().iter().any(|(_, field)| {
-            self.conclusion()
-                .with()
-                .iter()
-                .filter(|(_, head)| same_attribute(head, field))
-                .nth(1)
-                .is_some()
-        });
+        // The head fields a concept field stands for already.
+        let mut paired: BTreeSet<&str> = BTreeSet::new();
+        // The fields read under no type, each with the type of the head's.
+        let mut typed: Vec<(&str, ValueType)> = Vec::new();
+        let heads: Vec<(&str, &ConceptFieldDescriptor, Reach)> = self
+            .conclusion()
+            .with()
+            .iter()
+            .map(|(name, head)| (name, head, Reach::of(head.the())))
+            .collect();
         for (name, field) in concept.with().iter() {
-            let Some((mine, head)) = self
-                .conclusion()
-                .with()
-                .iter()
-                .find(|(_, head)| same_attribute(head, field))
-            else {
+            let reach = Reach::of(field.the());
+            let mut deriving = heads.iter().filter(|(_, _, head)| head.overlaps(&reach));
+            let Some(&(mine, head, _)) = deriving.next() else {
                 continue;
             };
+            // One row of the body gives each head field one value, so the
+            // body is the concept's answer only where the fields pair up
+            // one to one. A relation the rule writes from two of its
+            // fields has the values of both, a relation the concept reads
+            // in two of its fields gives each of them a value of its own,
+            // and one read under another type or cardinality than the
+            // rule writes is not the head's field at all. The concept
+            // selects each attribute of such a read instead.
+            let whole = |kind: &ValueType| {
+                use ValueType::{Boolean, Bytes, Entity, String, Symbol};
+                matches!(kind, Boolean | Bytes | Entity | String | Symbol)
+            };
+            let narrowed = match field.content_type() {
+                None => head.content_type().filter(whole),
+                Some(_) => None,
+            };
+            let same = same_attribute(head, field)
+                || (narrowed.is_some()
+                    && head.the() == field.the()
+                    && head.cardinality() == field.cardinality());
+            if deriving.next().is_some() || !same || !paired.insert(mine) {
+                return None;
+            }
+            // Read under no type, it answers every value there is, and the
+            // rule's are those of the head's type. A number, and what may hold
+            // one, is left out: the head gives one as its type has it, which
+            // its body does not.
+            if let Some(kind) = narrowed {
+                typed.push((name, kind));
+            }
             // A concept field the rule derives is exact only when it is
             // required: an optional one admits entities the rule derives
-            // nothing for, which the rule's body never yields.
-            if field.is_optional() || head.is_optional() {
-                return Ok(None);
+            // nothing for, which the rule's body never yields. Nor does the
+            // body say which layer a row lies in, so a field naming one
+            // layer is not its answer either.
+            if field.is_optional() || head.is_optional() || field.descriptor().layer().is_some() {
+                return None;
             }
             shared.push(name);
             kept.insert(mine.to_string());
@@ -1086,42 +1920,26 @@ impl DeductiveRule {
                     map.insert(The::key_operand(mine), The::key_operand(name));
                 }
             }
-            // A concept field read in a variable layer is derived into
-            // the layer the rule's head writes it into: the head's layer
-            // variable is the concept's. Any other layer the concept
-            // names (a constant one, or a variable the head writes no
-            // layer into, or one the head's value is) is not a renaming,
-            // so the rule is not the concept's exact evaluation.
-            if let Some(layer) = field.descriptor().layer().filter(|_| !repeated) {
-                let (Some(theirs), Some(mine)) =
-                    (layer.name(), head.descriptor().layer().and_then(Term::name))
-                else {
-                    return Ok(None);
-                };
-                if map.get(mine).is_some_and(|known| known != theirs) || kept.contains(mine) {
-                    return Ok(None);
-                }
-                kept.insert(mine.to_string());
-                layers.insert(theirs.to_string());
-                if mine != theirs {
-                    map.insert(mine.to_string(), theirs.to_string());
-                }
-            }
         }
         if shared.is_empty() {
-            return Ok(None);
+            return None;
         }
         // A body variable named like a concept operand it does not stand
         // for would be captured: move it aside.
         for variable in &taken {
-            if (targets.contains(variable) || layers.contains(variable)) && !kept.contains(variable)
-            {
+            if targets.contains(variable) && !kept.contains(variable) {
                 let fresh = fresh_name(variable, &taken, &map);
                 map.insert(variable.clone(), fresh);
             }
         }
 
-        let mut body = rename_premises(&premises, &map)?;
+        let mut body = rename_premises(&premises, &map).ok()?;
+        for (name, kind) in typed {
+            let kind = Kind::from(kind).required();
+            body.push(Premise::Assert(Proposition::Constraint(
+                Constraint::TypeOf(TypeOf::new(Term::<Any>::var(name), kind)),
+            )));
+        }
         for (name, field) in concept.with().iter() {
             if shared.contains(&name) {
                 if let Some(target) = field.conforms() {
@@ -1133,10 +1951,15 @@ impl DeductiveRule {
                     })));
                 }
             } else {
-                body.extend(field_premises(name, field, false));
+                body.extend(field_premises(name, field, None));
             }
         }
-        compile_internal::<Self>(concept.clone(), body).map(Some)
+        let covering = compile_internal::<Self>(concept.clone(), body).ok()?;
+        // What it reports names the rule that is stored.
+        Some(match &self.analysis.definition {
+            Some(definition) => covering.defined_as(definition.clone()),
+            None => covering,
+        })
     }
 }
 
@@ -1151,6 +1974,30 @@ fn split(premises: &[Premise]) -> (Vec<Proposition>, Vec<Proposition>) {
         }
     }
     (when, unless)
+}
+
+/// What each operand of `own` whose name differs is called in `target`,
+/// their fields paired one to one by attribute; `None` where they do not
+/// pair so.
+pub(crate) fn names_onto(
+    own: &ConceptDescriptor,
+    target: &ConceptDescriptor,
+) -> Option<rename::Rename> {
+    let mut unpaired: Vec<(&str, &ConceptFieldDescriptor)> = own.with().iter().collect();
+    let mut names = rename::Rename::new();
+    for (name, field) in target.with().iter() {
+        let index = unpaired.iter().position(|(_, mine)| {
+            same_attribute(mine, field) && mine.is_optional() == field.is_optional()
+        })?;
+        let (mine, _) = unpaired.remove(index);
+        if mine != name {
+            names.insert(mine.to_string(), name.to_string());
+            if matches!(field.the(), The::Collection { .. }) {
+                names.insert(The::key_operand(mine), The::key_operand(name));
+            }
+        }
+    }
+    unpaired.is_empty().then_some(names)
 }
 
 /// Whether two fields are the same attribute: the same relation,
@@ -1187,6 +2034,70 @@ mod tests {
             Some(Cardinality::One),
         )
         .into()
+    }
+
+    /// A rule covers a concept only where the fields over the relations it
+    /// derives pair up one to one: not where the concept reads one of them
+    /// twice, where the rule writes one twice, or where a field reads one
+    /// under another cardinality than the rule writes or another type, in
+    /// either order of the names.
+    #[dialog_common::test]
+    fn it_covers_a_concept_only_where_the_fields_pair_up() {
+        use serde_json::{Value as Json, json};
+
+        let text = |the: &str| json!({ "the": the, "as": "text:", "cardinality": "many" });
+        let one = |the: &str| json!({ "the": the, "as": "text:" });
+        let any = |the: &str| json!({ "the": the, "cardinality": "many" });
+        let covers = |head: Json, concept: Json| -> bool {
+            let names: Vec<&String> = head.as_object().unwrap().keys().collect();
+            let mut read = serde_json::Map::new();
+            let mut terms = serde_json::Map::new();
+            terms.insert("this".into(), json!({ "?": { "name": "this" } }));
+            for name in names {
+                let mut from = head[name].clone();
+                from["the"] = json!(format!("x/{name}"));
+                read.insert(name.clone(), from);
+                terms.insert(name.clone(), json!({ "?": { "name": name } }));
+            }
+            let descriptor: DeductiveRuleDescriptor = serde_json::from_value(json!({
+                "deduce": { "with": head },
+                "when": [{ "assert": { "with": read }, "where": terms }]
+            }))
+            .expect("the rule parses");
+            let concept: ConceptDescriptor =
+                serde_json::from_value(json!({ "with": concept })).expect("the concept parses");
+            descriptor
+                .compile()
+                .expect("the rule compiles")
+                .covering(&concept)
+                .is_some()
+        };
+
+        let v = || json!({ "v": text("y/v") });
+        let two = || json!({ "a": text("y/v"), "b": text("y/v") });
+        assert!(covers(v(), json!({ "p": text("y/v") })));
+        assert!(covers(v(), json!({ "p": text("y/v"), "o": text("y/o") })));
+        assert!(covers(
+            json!({ "v": text("y/v"), "o": text("y/o") }),
+            json!({ "o": text("y/v"), "v": text("y/o") })
+        ));
+
+        assert!(!covers(v(), two()));
+        assert!(!covers(
+            v(),
+            json!({ "p": text("y/v"), "q": text("y/v"), "r": text("y/v") })
+        ));
+        assert!(!covers(two(), json!({ "p": text("y/v") })));
+        assert!(!covers(two(), two()));
+        // Read under no type, a head of a type that holds no number answers it.
+        let number = json!({ "the": "y/v", "as": "integer:", "cardinality": "many" });
+        assert!(covers(v(), json!({ "p": any("y/v") })));
+        assert!(!covers(json!({ "v": number }), json!({ "p": any("y/v") })));
+        assert!(!covers(json!({ "v": any("y/v") }), v()));
+        for other in [one("y/v"), any("y/v")] {
+            assert!(!covers(v(), json!({ "p": text("y/v"), "q": other })));
+            assert!(!covers(v(), json!({ "p": other, "q": text("y/v") })));
+        }
     }
 
     #[dialog_common::test]
@@ -1231,7 +2142,7 @@ mod tests {
             )
             .into(),
         ];
-        let result = DeductiveRule::new(conclusion, premises);
+        let result = DeductiveRule::unstored(conclusion, premises);
         assert!(result.is_ok());
     }
 
@@ -1282,7 +2193,7 @@ mod tests {
             )
             .into(),
         ];
-        let rule = DeductiveRule::new(conclusion, premises).expect("rule compiles");
+        let rule = DeductiveRule::unstored(conclusion, premises).expect("rule compiles");
 
         let analysis = rule.analysis();
         assert_eq!(
@@ -1357,8 +2268,8 @@ mod tests {
             "dag-cbor encoding is stable across compilations"
         );
         assert!(
-            a.this().to_string().starts_with("rule:"),
-            "identity is a rule: URI, got {}",
+            a.this().to_string().starts_with("deduce:1:"),
+            "identity names its definition, got {}",
             a.this()
         );
         // Round-trips through encode/decode.
@@ -1594,7 +2505,7 @@ mod tests {
             )
             .into(),
         ];
-        let result = DeductiveRule::new(conclusion, premises);
+        let result = DeductiveRule::unstored(conclusion, premises);
         assert!(result.is_ok(), "Expected Ok, got: {:?}", result.err());
         assert_eq!(result.unwrap().analysis().premises.len(), 2);
     }
@@ -2169,7 +3080,7 @@ mod tests {
             )
             .into(),
         ];
-        let result = DeductiveRule::new(conclusion, premises);
+        let result = DeductiveRule::unstored(conclusion, premises);
         assert!(
             result.is_ok(),
             "meet of Required + Optional strips Nothing, should compile (got {:?})",
@@ -2216,7 +3127,7 @@ mod tests {
             )
             .into(),
         ];
-        let result = DeductiveRule::new(conclusion, premises);
+        let result = DeductiveRule::unstored(conclusion, premises);
         assert!(
             result.is_ok(),
             "untyped Required + typed Optional should compile (got {:?})",

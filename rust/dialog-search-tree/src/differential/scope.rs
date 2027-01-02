@@ -1,7 +1,9 @@
 //! The key ranges a scoped difference is confined to, sorted and disjoint.
 
 use std::borrow::Cow;
+use std::mem;
 use std::ops::RangeInclusive;
+use std::slice;
 
 use crate::Key;
 
@@ -115,22 +117,41 @@ impl<'s, K: Key> Scope<'s, K> {
 /// sets ([`differentiate_covered`](crate::PersistentTree::differentiate_covered))
 /// borrows them without copying a range.
 ///
-/// The ranges are one sorted list, so a search costs what it does over a
-/// slice: a cover is searched once per node, op and entry a difference
-/// walks, far more often than it grows. Adding a range that changes the
-/// set is a search and a shift of the ranges after it; one the set holds
-/// already is a search alone.
+/// The ranges are one sorted list, as a cover is searched once per node, op
+/// and entry a difference walks, far more often than it grows. Past [`RUN`] of
+/// them it is cut into runs, and adding one shifts those after it in its run
+/// alone: the read of a live query may record millions, each before most of
+/// those it recorded. One the set holds already is a search alone.
 ///
 /// Ranges are compared by the bytes of their keys, which agree with the
 /// keys' [`Ord`].
 #[derive(Clone, Debug)]
 pub struct KeyRanges<K> {
-    ranges: Vec<RangeInclusive<K>>,
+    held: Held<K>,
 }
+
+/// The ranges of a [`KeyRanges`], in order. Nearly every set is a few, which a
+/// search finds with no look at how they are held but one.
+#[derive(Clone, Debug)]
+enum Held<K> {
+    /// Up to [`RUN`] of them.
+    Few(Vec<RangeInclusive<K>>),
+    /// Two runs or more, each of 1 to [`RUN`].
+    Many(Vec<Vec<RangeInclusive<K>>>),
+}
+
+/// The most ranges of a [`KeyRanges`] that lie in one run.
+const RUN: usize = 256;
+
+/// Where a range is, or would be put, in a [`KeyRanges`]: which run, and where
+/// in it. The end of many is the first place of the run after the last.
+type Place = (usize, usize);
 
 impl<K> Default for KeyRanges<K> {
     fn default() -> Self {
-        KeyRanges { ranges: Vec::new() }
+        KeyRanges {
+            held: Held::Few(Vec::new()),
+        }
     }
 }
 
@@ -150,28 +171,123 @@ impl<K: Key> KeyRanges<K> {
         let (start, end) = range.into_inner();
         // The ranges it overlaps: from the first that ends at or after its
         // start to the last that starts at or before its end.
-        let from = self
-            .ranges
-            .partition_point(|held| held.end().as_ref() < start.as_ref());
-        let to = self
-            .ranges
-            .partition_point(|held| held.start().as_ref() <= end.as_ref());
+        let from = self.place(|held| held.end().as_ref() < start.as_ref());
+        let to = self.place(|held| held.start().as_ref() <= end.as_ref());
         if from == to {
-            self.ranges.insert(from, start..=end);
+            self.put(from, start..=end);
             return true;
         }
-        let start = if self.ranges[from].start().as_ref() < start.as_ref() {
-            self.ranges[from].start().clone()
-        } else {
-            start
+        let held = &self.runs()[from.0][from.1];
+        let start = match held.start().as_ref() < start.as_ref() {
+            true => held.start().clone(),
+            false => start,
         };
-        let end = if self.ranges[to - 1].end().as_ref() > end.as_ref() {
-            self.ranges[to - 1].end().clone()
-        } else {
-            end
+        let last = self.preceding(to).expect("it overlaps one before `to`");
+        let end = match last.end().as_ref() > end.as_ref() {
+            true => last.end().clone(),
+            false => end,
         };
-        self.ranges.splice(from..to, [start..=end]);
+        self.runs_mut()[from.0][from.1] = start..=end;
+        self.remove((from.0, from.1 + 1), to);
         true
+    }
+
+    /// Add every range of `other`, as [`insert`](Self::insert)ing each does.
+    /// Returns whether the set changed.
+    pub fn merge(&mut self, other: &Self) -> bool {
+        let mut changed = false;
+        for range in other.runs().iter().flatten() {
+            changed |= self.insert(range.clone());
+        }
+        changed
+    }
+
+    /// Whether every range of `other` is in one held here.
+    pub fn contains_all(&self, other: &Self) -> bool {
+        let mut ranges = other.runs().iter().flatten();
+        ranges.all(|range| self.contains_range(range))
+    }
+
+    /// The runs the ranges lie in: a few are one, which may be empty.
+    fn runs(&self) -> &[Vec<RangeInclusive<K>>] {
+        match &self.held {
+            Held::Few(ranges) => slice::from_ref(ranges),
+            Held::Many(runs) => runs,
+        }
+    }
+
+    /// [`runs`](Self::runs), to change what they hold.
+    fn runs_mut(&mut self) -> &mut [Vec<RangeInclusive<K>>] {
+        match &mut self.held {
+            Held::Few(ranges) => slice::from_mut(ranges),
+            Held::Many(runs) => runs,
+        }
+    }
+
+    /// The place of the first range that is not `before`, as those are that
+    /// come first.
+    fn place(&self, before: impl Fn(&RangeInclusive<K>) -> bool) -> Place {
+        match &self.held {
+            Held::Few(ranges) => (0, ranges.partition_point(before)),
+            Held::Many(runs) => {
+                let run = runs.partition_point(|run| run.last().is_some_and(&before));
+                let at = runs.get(run).map(|run| run.partition_point(&before));
+                (run, at.unwrap_or_default())
+            }
+        }
+    }
+
+    /// The range before `place`.
+    fn preceding(&self, (run, at): Place) -> Option<&RangeInclusive<K>> {
+        let runs = self.runs();
+        match at.checked_sub(1) {
+            Some(at) => runs[run].get(at),
+            None => runs[..run].last()?.last(),
+        }
+    }
+
+    /// Put `range`, which overlaps none held, at `place`.
+    fn put(&mut self, (run, at): Place, range: RangeInclusive<K>) {
+        // Past the last run it goes to the end of that one.
+        let last = self.runs().len() - 1;
+        let (run, at) = match run > last {
+            true => (last, self.runs()[last].len()),
+            false => (run, at),
+        };
+        let ranges = &mut self.runs_mut()[run];
+        ranges.insert(at, range);
+        if ranges.len() <= RUN {
+            return;
+        }
+        // One added at the end leaves the run before it full: ranges are
+        // often recorded in order.
+        let rest = ranges.split_off(if at == RUN { RUN } else { RUN / 2 });
+        match &mut self.held {
+            Held::Few(ranges) => self.held = Held::Many(vec![mem::take(ranges), rest]),
+            Held::Many(runs) => runs.insert(run + 1, rest),
+        }
+    }
+
+    /// Remove the ranges from `from` up to `to`.
+    fn remove(&mut self, from: Place, to: Place) {
+        if from.0 == to.0 {
+            if let Some(ranges) = self.runs_mut().get_mut(from.0) {
+                ranges.drain(from.1..to.1);
+            }
+            return;
+        }
+        let Held::Many(runs) = &mut self.held else {
+            return;
+        };
+        if let Some(run) = runs.get_mut(to.0) {
+            run.drain(..to.1);
+        }
+        runs[from.0].truncate(from.1);
+        let emptied = from.0 + usize::from(from.1 > 0);
+        runs.drain(emptied..to.0);
+        if runs.len() < 2 {
+            self.held = Held::Few(runs.pop().unwrap_or_default());
+        }
     }
 
     /// Whether a range held contains every key of `range`: whether
@@ -188,33 +304,37 @@ impl<K: Key> KeyRanges<K> {
     /// reaches past it. Returns how many were removed.
     pub fn remove_within(&mut self, within: &RangeInclusive<K>) -> usize {
         let (lower, upper) = (within.start().as_ref(), within.end().as_ref());
-        let from = self
-            .ranges
-            .partition_point(|held| held.start().as_ref() < lower);
+        let from = self.place(|held| held.start().as_ref() < lower);
         // Disjoint and sorted, so the ranges inside are the run from `from`
         // up to the first that ends past `within`.
-        let to = from
-            + self.ranges[from..]
-                .iter()
-                .take_while(|held| held.end().as_ref() <= upper)
-                .count();
-        self.ranges.drain(from..to);
-        to - from
+        let to = self.place(|held| held.end().as_ref() <= upper).max(from);
+        let held = self.len();
+        self.remove(from, to);
+        held - self.len()
     }
 
     /// The range that starts at or before `key`: the only one that can hold
     /// it.
     fn before(&self, key: &[u8]) -> Option<&RangeInclusive<K>> {
-        let at = self.ranges.partition_point(|held| {
-            probed();
-            held.start().as_ref() <= key
-        });
-        at.checked_sub(1).map(|at| &self.ranges[at])
+        last_before(self.near(key), key)
     }
 
-    /// Whether `key` falls inside a range.
+    /// The run that holds the last range that starts at or before `key`,
+    /// where one does.
+    #[inline(always)]
+    fn near(&self, key: &[u8]) -> &[RangeInclusive<K>] {
+        match &self.held {
+            Held::Few(ranges) => ranges,
+            Held::Many(runs) => run_near(runs, key),
+        }
+    }
+
+    /// Whether `key` falls inside a range. Asked of every node and entry a
+    /// difference walks, so it is written out where it is asked, but for the
+    /// search among many runs.
+    #[inline(always)]
     pub fn contains(&self, key: &[u8]) -> bool {
-        self.before(key).is_some_and(|held| {
+        last_before(self.near(key), key).is_some_and(|held| {
             probed();
             key <= held.end().as_ref()
         })
@@ -224,11 +344,22 @@ impl<K: Key> KeyRanges<K> {
     /// open above when `None`) meets a range: the first range that ends at or
     /// after `lower`, when it starts below `upper`.
     pub fn intersects(&self, lower: &[u8], upper: Option<&[u8]>) -> bool {
-        let at = self.ranges.partition_point(|held| {
+        let below = |held: &RangeInclusive<K>| {
             probed();
             held.end().as_ref() < lower
-        });
-        self.ranges.get(at).is_some_and(|held| {
+        };
+        let ranges = match &self.held {
+            Held::Few(ranges) => ranges,
+            Held::Many(runs) => {
+                let run = runs.partition_point(|run| run.last().is_some_and(below));
+                match runs.get(run) {
+                    Some(run) => run,
+                    None => return false,
+                }
+            }
+        };
+        let at = ranges.partition_point(below);
+        ranges.get(at).is_some_and(|held| {
             probed();
             upper.is_none_or(|upper| upper > held.start().as_ref())
         })
@@ -236,18 +367,44 @@ impl<K: Key> KeyRanges<K> {
 
     /// The ranges, in order.
     pub fn iter(&self) -> impl Iterator<Item = (&K, &K)> {
-        self.ranges.iter().map(|range| (range.start(), range.end()))
+        let ranges = self.runs().iter().flatten();
+        ranges.map(|range| (range.start(), range.end()))
     }
 
     /// How many ranges the set holds.
     pub fn len(&self) -> usize {
-        self.ranges.len()
+        self.runs().iter().map(Vec::len).sum()
     }
 
     /// Whether the set holds no range.
     pub fn is_empty(&self) -> bool {
-        self.ranges.is_empty()
+        self.runs()[0].is_empty()
     }
+}
+
+/// Whether `range` starts at or before `key`.
+fn starts<K: Key>(range: &RangeInclusive<K>, key: &[u8]) -> bool {
+    probed();
+    range.start().as_ref() <= key
+}
+
+/// The last of `runs` whose first range starts at or before `key`, or the
+/// first where none does.
+#[cold]
+#[inline(never)]
+fn run_near<'r, K: Key>(runs: &'r [Vec<RangeInclusive<K>>], key: &[u8]) -> &'r [RangeInclusive<K>] {
+    let after = runs.partition_point(|run| run.first().is_some_and(|range| starts(range, key)));
+    &runs[after.saturating_sub(1)]
+}
+
+/// The last of `ranges` that starts at or before `key`.
+#[inline(always)]
+fn last_before<'r, K: Key>(
+    ranges: &'r [RangeInclusive<K>],
+    key: &[u8],
+) -> Option<&'r RangeInclusive<K>> {
+    let at = ranges.partition_point(|range| starts(range, key));
+    at.checked_sub(1).map(|at| &ranges[at])
 }
 
 /// Count one comparison of a key or a span against a scope range, for the
@@ -294,7 +451,7 @@ pub(crate) mod probes {
 
 #[cfg(test)]
 mod tests {
-    use super::{KeyRanges, Scope};
+    use super::{Held, KeyRanges, RUN, Scope};
 
     fn key(n: u32) -> [u8; 4] {
         n.to_be_bytes()
@@ -340,6 +497,38 @@ mod tests {
                     "span {lower}..{upper}"
                 );
             }
+        }
+    }
+
+    /// Merging a set adds what inserting each of its ranges does, whichever
+    /// of the two the ranges are in, and says whether it changed anything.
+    #[dialog_common::test]
+    fn it_merges_a_set_as_inserting_each_of_its_ranges() {
+        let mut state = 7u32;
+        let mut below = |n: u32| {
+            state = state.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            (state >> 16) % n
+        };
+        for _ in 0..200 {
+            let mut set = || {
+                let mut set = KeyRanges::new();
+                for _ in 0..below(12) {
+                    let start = below(100);
+                    set.insert(key(start)..=key(start + below(8)));
+                }
+                set
+            };
+            let (one, other) = (set(), set());
+            let mut inserted = one.clone();
+            for (start, end) in other.iter() {
+                inserted.insert(*start..=*end);
+            }
+            let mut merged = one.clone();
+            let changed = merged.merge(&other);
+            assert!(merged.iter().eq(inserted.iter()), "{one:?} and {other:?}");
+            assert_eq!(changed, !merged.iter().eq(one.iter()));
+            assert!(merged.contains_all(&one) && merged.contains_all(&other));
+            assert!(!merged.merge(&other), "all of it is held already");
         }
     }
 
@@ -407,5 +596,71 @@ mod tests {
         assert_eq!(held, vec![key(10)..=key(30), key(70)..=key(72)]);
         assert_eq!(set.remove_within(&(key(20)..=key(80))), 1);
         assert_eq!(set.len(), 1, "a range reaching past the span stays");
+    }
+
+    /// Thousands of ranges, added in no order and removed again, are the ones
+    /// a plain list of them holds, and none of the runs they lie in is empty
+    /// or longer than [`RUN`]: that is all an insertion shifts.
+    #[dialog_common::test]
+    fn it_holds_many_ranges_in_short_runs() {
+        const KEYS: u32 = 60_000;
+        let mut set = KeyRanges::new();
+        let mut plain: Vec<(u32, u32)> = Vec::new();
+        let mut drawn = 0x9e37_79b9u32;
+        let mut draw = |to: u32| {
+            drawn ^= drawn << 13;
+            drawn ^= drawn >> 17;
+            drawn ^= drawn << 5;
+            drawn % to
+        };
+        let mut most = 0;
+        for step in 0..12_000 {
+            let start = draw(KEYS);
+            // Mostly a range that meets none, now and then one over many.
+            let end = start + if draw(400) == 0 { draw(3_000) } else { draw(3) };
+            let (meet, apart): (Vec<_>, Vec<_>) = match step % 500 {
+                499 => {
+                    let removed = set.remove_within(&(key(start)..=key(end)));
+                    let held = plain.len();
+                    plain.retain(|(from, to)| *from < start || *to > end);
+                    assert_eq!(removed, held - plain.len(), "step {step}");
+                    continue;
+                }
+                _ => plain
+                    .iter()
+                    .partition(|(from, to)| *from <= end && *to >= start),
+            };
+            let held = meet.iter().any(|(from, to)| *from <= start && *to >= end);
+            assert_eq!(set.insert(key(start)..=key(end)), !held, "step {step}");
+            let from = meet.iter().map(|it| it.0).min().unwrap_or(start);
+            let to = meet.iter().map(|it| it.1).max().unwrap_or(end);
+            plain = apart;
+            plain.push((from.min(start), to.max(end)));
+            most = most.max(set.runs().len());
+            assert!(set.runs().iter().all(|run| (1..=RUN).contains(&run.len())));
+            assert_eq!(set.runs().len() > 1, matches!(set.held, Held::Many(_)));
+        }
+        assert!(most > 8, "too few ranges to say anything: {most} runs");
+        plain.sort_unstable();
+        let held: Vec<_> = set.iter().map(|(from, to)| (*from, *to)).collect();
+        let plain: Vec<_> = plain.iter().map(|it| (key(it.0), key(it.1))).collect();
+        assert_eq!(held, plain);
+        assert_eq!(set.len(), plain.len());
+        let mut next = plain.iter().peekable();
+        for at in 0..KEYS {
+            while next.next_if(|(_, to)| *to < key(at)).is_some() {}
+            let inside = next.peek().is_some_and(|(from, _)| *from <= key(at));
+            assert_eq!(set.contains(&key(at)), inside, "key {at}");
+        }
+    }
+
+    /// Ranges recorded in order fill the runs they lie in.
+    #[dialog_common::test]
+    fn it_fills_its_runs_with_ranges_added_in_order() {
+        let mut set = KeyRanges::new();
+        for at in 0..10 * RUN as u32 {
+            set.insert(key(2 * at)..=key(2 * at));
+        }
+        assert_eq!(set.runs().len(), 10);
     }
 }

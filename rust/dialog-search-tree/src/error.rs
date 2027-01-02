@@ -36,6 +36,15 @@ impl DialogSearchTreeError {
             _ => None,
         }
     }
+
+    /// Whether the storage beneath the tree failed to answer, rather than
+    /// answering with what the tree cannot read: a read that may succeed
+    /// when made again. A block the storage does not hold is answered (the
+    /// tree reports it as [`Node`](Self::Node)), and so are bytes that are
+    /// not the block asked for.
+    pub fn unavailable(&self) -> bool {
+        matches!(self, Self::Storage(error) if !matches!(error, DialogStorageError::Verification(_)))
+    }
 }
 
 /// An access decision the storage beneath the tree made survives the hop

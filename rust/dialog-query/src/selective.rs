@@ -40,6 +40,8 @@ use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::Value;
+use crate::matching::as_read;
+use crate::type_system::Type as Kind;
 
 /// A selective aggregator a concept field reads its claims with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -96,6 +98,36 @@ impl Selective {
         }
     }
 
+    /// [`prefers`](Self::prefers) between two values held as stored, where
+    /// `declared`, if any, is the type that reads them: it is what they read
+    /// as that is ranked. Where that does not decide, as between a `1` and a
+    /// `1.5` that `natural` reads as one, the claims held do, by standing and
+    /// then by the hash of the value held, as a scan of stored claims elects.
+    // Inlined into each fold and pick, as `prefers` was: it is asked for
+    // every claim but the first of a cell.
+    #[inline(always)]
+    pub(crate) fn prefers_as(
+        self,
+        listed: &[Value],
+        declared: Option<&Kind>,
+        candidate: Contender<'_>,
+        incumbent: Contender<'_>,
+    ) -> bool {
+        // `last` ranks no value, so it reads none.
+        let Some(kind) = declared.filter(|_| self != Selective::Last) else {
+            return self.prefers(listed, candidate, incumbent);
+        };
+        match self.order(
+            listed,
+            &as_read(Some(kind), candidate.0),
+            &as_read(Some(kind), incumbent.0),
+        ) {
+            Ordering::Greater => true,
+            Ordering::Less => false,
+            Ordering::Equal => Cardinality::newer(candidate, incumbent),
+        }
+    }
+
     /// How the aggregator orders two values before standing decides:
     /// `Greater` when it elects `a` over `b` on value alone, `Equal` when
     /// the value does not decide (always, under `last`).
@@ -132,7 +164,7 @@ impl Selective {
 fn first(listed: &[Value], value: &Value) -> usize {
     listed
         .iter()
-        .position(|candidate| candidate == value)
+        .position(|candidate| is_listed_as(candidate, value))
         .map_or(0, |position| listed.len() - position)
 }
 
@@ -142,8 +174,22 @@ fn first(listed: &[Value], value: &Value) -> usize {
 fn last(listed: &[Value], value: &Value) -> usize {
     listed
         .iter()
-        .position(|candidate| candidate == value)
+        .position(|candidate| is_listed_as(candidate, value))
         .map_or(0, |position| position + 1)
+}
+
+/// Whether the listed value `listed` is the value `value`: the same
+/// value, or one number held as two types (the natural 2 and the integer
+/// 2), which an attribute's identity takes as one value
+/// ([`Value::reference`]). A claim of a number read back as another type
+/// than the list holds it ranks where the list places it.
+// Always inlined: `pick` and the cardinality-one election call it per
+// candidate, and it is cheap enough that the call costs more than it does.
+#[inline(always)]
+fn is_listed_as(listed: &Value, value: &Value) -> bool {
+    listed == value
+        || (listed.data_type() != value.data_type()
+            && listed.cmp_number(value) == Some(Ordering::Equal))
 }
 
 /// The order of two values, falling back on their encoding for values
@@ -251,6 +297,32 @@ impl Hash for Ranking {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A listed number ranks a claim of the same number held as another
+    /// type where the list places it: the natural `2` listed, the
+    /// integer `2` or the float `2.0` claimed. A claim the list does not
+    /// hold ranks below every listed one.
+    #[dialog_common::test]
+    fn it_ranks_a_listed_number_claimed_as_another_type_where_it_is_listed() {
+        let listed = [Value::UnsignedInt(2), Value::UnsignedInt(5)];
+        for claimed in [Value::SignedInt(2), Value::Float(2.0)] {
+            for aggregate in [Selective::Top, Selective::Min] {
+                assert_eq!(
+                    aggregate.order(&listed, &claimed, &Value::UnsignedInt(7)),
+                    Ordering::Greater,
+                    "{aggregate} {claimed:?}"
+                );
+            }
+            assert_eq!(
+                Selective::Max.order(&listed, &claimed, &Value::UnsignedInt(5)),
+                Ordering::Less
+            );
+            assert_eq!(
+                Selective::Max.order(&listed, &claimed, &Value::UnsignedInt(7)),
+                Ordering::Greater
+            );
+        }
+    }
 
     /// One number held as two types (the natural `3` and the float
     /// `3.0`) is one value to a pick: their value, standing and hash are

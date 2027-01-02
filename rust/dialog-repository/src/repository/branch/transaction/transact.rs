@@ -173,12 +173,7 @@ impl<'a, Build> Transact<'a, Build> {
                     if tries < RETRIES =>
                 {
                     tries += 1;
-                    self.branch
-                        .revision
-                        .resolve()
-                        .perform(env)
-                        .await
-                        .map_err(CommitError::from)?;
+                    self.branch.catch_up(env).await.map_err(CommitError::from)?;
                 }
                 done => return done.map_err(Error::from),
             }

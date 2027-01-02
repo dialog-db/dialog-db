@@ -21,10 +21,12 @@
 //! A definition's entity is its type's name followed by its reference in
 //! base58: `the:…`, `concept:…`.
 
-use base58::ToBase58;
+use std::borrow::Cow;
+use std::str::from_utf8;
+
 use merkle_reference::{Reference, Type};
 
-use crate::corpus::Entity;
+use crate::corpus::{Entity, Type as ValueType};
 
 /// The type of attributes.
 pub const ATTRIBUTE: Type = Type::from_reference(Reference::from_hex(
@@ -80,12 +82,75 @@ pub(crate) mod field {
         Reference::from_hex("e3cb54e243b031b0c67199ce21f399b77d32eebb1e598b5390acff770561a829");
 }
 
+/// The name a type has in the identity of what declares or holds it: its
+/// entity (`text:`), but for a tuple and a list.
+///
+/// Builds of 0.6 from before the two were told apart called a tuple a
+/// list, so a tuple keeps the name it was identified by and a list has one
+/// of its own. A definition such a build wrote says `list` and reads as
+/// one over lists: that is another definition than the one its entity
+/// names, and it is set aside.
+pub(crate) fn type_name(kind: ValueType) -> Cow<'static, str> {
+    match kind {
+        ValueType::Tuple => "composite:list".into(),
+        ValueType::List => "composite-list:".into(),
+        kind => kind.uri(),
+    }
+}
+
 /// The entity `scheme` names a definition by: `scheme` followed by the
 /// definition's reference in base58.
 pub(crate) fn entity(scheme: &str, reference: Reference) -> Entity {
-    format!("{scheme}{}", reference.as_bytes().to_base58())
+    let mut digits = [0; BASE58_DIGITS];
+    let digits = base58(reference.as_bytes(), &mut digits);
+    [scheme, digits]
+        .concat()
         .parse()
         .expect("a scheme and base58 digits make a valid entity URI")
+}
+
+/// The most base58 digits 32 bytes take, rounded up to whole groups of
+/// five.
+const BASE58_DIGITS: usize = 45;
+
+/// The base58 spelling of `bytes`, written into the end of `digits`: the
+/// digits `base58::ToBase58` gives, a leading `1` for each leading zero
+/// byte included.
+///
+/// Every query built from its description names its concept once, and a
+/// general encoder, which divides byte by byte and digit by digit, took
+/// some twelve thousand instructions to. A reference is always 32 bytes,
+/// so this divides eight 32-bit limbs by 58^5, five digits at a time.
+fn base58<'a>(bytes: &[u8; 32], digits: &'a mut [u8; BASE58_DIGITS]) -> &'a str {
+    const ALPHABET: &[u8; 58] = b"123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+    const GROUP: u64 = 58u64.pow(5);
+
+    let mut limbs = [0u32; 8];
+    for (limb, bytes) in limbs.iter_mut().zip(bytes.as_chunks::<4>().0) {
+        *limb = u32::from_be_bytes(*bytes);
+    }
+    // The first limb not yet divided down to zero.
+    let mut first = 0;
+    for group in digits.as_chunks_mut::<5>().0.iter_mut().rev() {
+        while limbs.get(first) == Some(&0) {
+            first += 1;
+        }
+        let mut rest = 0u64;
+        for limb in &mut limbs[first..] {
+            let value = (rest << 32) | u64::from(*limb);
+            // The quotient fits: `rest` is under `GROUP`.
+            *limb = (value / GROUP) as u32;
+            rest = value % GROUP;
+        }
+        let mut rest = rest as u32;
+        for digit in group.iter_mut().rev() {
+            *digit = ALPHABET[(rest % 58) as usize];
+            rest /= 58;
+        }
+    }
+    let zeros = bytes.iter().take_while(|byte| **byte == 0).count();
+    let padding = digits.iter().take_while(|digit| **digit == b'1').count();
+    from_utf8(&digits[padding - zeros..]).expect("the base58 alphabet is ASCII")
 }
 
 /// The reference an entity of `scheme` names, if it is one.
@@ -124,6 +189,71 @@ mod tests {
             assert_eq!(TEXT.reference_of(name.as_bytes()), reference, "{name}");
         }
         assert_eq!(BOOLEAN.reference_of(&[1]), field::TRUE);
+    }
+
+    /// The digits are the ones `base58` gives, which every stored
+    /// definition is named by: over the edges (no leading zero byte, some,
+    /// all; the largest value) and a thousand references.
+    #[dialog_common::test]
+    fn it_spells_a_reference_as_base58_does() {
+        use base58::ToBase58;
+
+        let mut cases = vec![[0; 32], [0xff; 32]];
+        for at in 0..32 {
+            for byte in [1, 57, 58, 0xff] {
+                let mut lone = [0; 32];
+                lone[at] = byte;
+                cases.push(lone);
+                let mut filled = [0; 32];
+                filled[at..].fill(byte);
+                cases.push(filled);
+            }
+        }
+        cases.extend((0..1000u32).map(|n| *TEXT.reference_of(&n.to_le_bytes()).as_bytes()));
+        for bytes in cases {
+            let mut digits = [0; BASE58_DIGITS];
+            assert_eq!(base58(&bytes, &mut digits), bytes.to_base58(), "{bytes:?}");
+        }
+    }
+
+    /// Fixed references name fixed entities: what a stored definition is
+    /// named by, spelled out so that no encoder can change it.
+    #[dialog_common::test]
+    fn it_names_fixed_references_by_fixed_entities() {
+        for (reference, name) in [
+            (
+                Reference::from_hex(
+                    "8654cfb1b79ccef0702baefb05368defe2aeda8aef53fe7dbafdac0ba215d2bd",
+                ),
+                "concept:A3Ne4m3A5euQsYeppFYya269PvfygWEyLuSmqQad8NA8",
+            ),
+            (
+                Reference::from_hex(
+                    "83c8d8d08d8b9071503ed30243ed2e9cf60fdcdbb98367b8f4ea46702094c292",
+                ),
+                "concept:9sS3EMQWH1g5ogiVNyu3jNhvYZau7fHJmRV5afJhasKo",
+            ),
+            (
+                Reference::from_hex(
+                    "0000000000000000000000000000000000000000000000000000000000000000",
+                ),
+                "concept:11111111111111111111111111111111",
+            ),
+            (
+                Reference::from_hex(
+                    "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+                ),
+                "concept:JEKNVnkbo3jma5nREBBJCDoXFVeKkD56V3xKrvRmWxFG",
+            ),
+            (
+                Reference::from_hex(
+                    "0000010202020202020202020202020202020202020202020202020202020202",
+                ),
+                "concept:11CiLozeguCA1swVEhydGX29b5RdmYB49Gni3ttgBT",
+            ),
+        ] {
+            assert_eq!(entity("concept:", reference).as_str(), name);
+        }
     }
 
     #[dialog_common::test]

@@ -138,7 +138,9 @@ impl FormulaCache {
     ///
     /// `inputs` are the formula's input values in a fixed order; with the
     /// formula's type they are the whole key, so two formulas never share an
-    /// entry. A computation that fails is not remembered.
+    /// entry. A computation that fails is not remembered, and neither is one
+    /// of an input that has no encoding, a whole number past 64 bits: it is
+    /// computed each time.
     pub fn outputs<F>(
         &self,
         inputs: &[Value],
@@ -147,7 +149,9 @@ impl FormulaCache {
     where
         F: 'static + ConditionalSend + ConditionalSync,
     {
-        let key = key::<F>(inputs)?;
+        let Some(key) = key::<F>(inputs) else {
+            return Ok(Arc::new(compute()?));
+        };
         if let Some(outputs) = self
             .get(&key)
             .and_then(|held| held.downcast_ref::<Arc<Vec<F>>>().cloned())
@@ -177,8 +181,9 @@ impl FormulaCache {
 }
 
 /// The key of formula `F` applied to `inputs`: the hash of the formula's
-/// name and the canonical encoding of the values.
-fn key<F>(inputs: &[Value]) -> Result<[u8; 32], EvaluationError> {
+/// name and the canonical encoding of the values. `None` where a value has
+/// none.
+fn key<F>(inputs: &[Value]) -> Option<[u8; 32]> {
     #[derive(Serialize)]
     struct Application<'a> {
         formula: &'a str,
@@ -188,10 +193,8 @@ fn key<F>(inputs: &[Value]) -> Result<[u8; 32], EvaluationError> {
         formula: type_name::<F>(),
         inputs,
     })
-    .map_err(|error| EvaluationError::Serialization {
-        message: format!("formula inputs do not encode: {error}"),
-    })?;
-    Ok(*blake3::hash(&encoded).as_bytes())
+    .ok()?;
+    Some(*blake3::hash(&encoded).as_bytes())
 }
 
 #[cfg(test)]
@@ -201,6 +204,17 @@ mod tests {
 
     use super::{FORMULA_CACHE_CAPACITY, FormulaCache};
     use crate::Value;
+
+    /// An input past 64 bits is computed as any other, and not remembered.
+    #[dialog_common::test]
+    fn it_computes_an_input_that_has_no_encoding() {
+        let cache = FormulaCache::with_capacity(2);
+        for input in [u128::MAX, u128::from(u64::MAX) + 1] {
+            let outputs = cache.outputs::<u128>(&[Value::UnsignedInt(input)], || Ok(vec![input]));
+            assert_eq!(*outputs.expect("the formula computes"), [input]);
+        }
+        assert!(cache.is_empty());
+    }
 
     /// A cache remembers no more applications than its capacity, however
     /// small: a third into a cache of two lets one go.

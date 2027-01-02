@@ -177,6 +177,17 @@ impl<'a, Value: rkyv::Archive> IndexView<'a, Value> {
         }
     }
 
+    /// The length of the full separator of the child at `at`.
+    pub(crate) fn separator_len(&self, at: usize) -> Result<usize, DialogSearchTreeError> {
+        match self {
+            IndexView::Archived(index) => index.separator_len(at),
+            IndexView::Rows(rows) => {
+                self.check(at)?;
+                Ok(rows.separator(at).len())
+            }
+        }
+    }
+
     /// The content hash of the child at `at`.
     pub fn hash_at(&self, at: usize) -> Result<&'a Blake3Hash, DialogSearchTreeError> {
         match self {
@@ -221,7 +232,13 @@ impl<'a, Value: rkyv::Archive> IndexView<'a, Value> {
     pub fn links(&self) -> Result<Vec<Link>, DialogSearchTreeError> {
         match self {
             IndexView::Archived(index) => index.links(),
-            IndexView::Rows(_) => (0..self.len()).map(|at| self.link_at(at)).collect(),
+            IndexView::Rows(_) => {
+                let mut links = Vec::with_capacity(self.len());
+                for at in 0..self.len() {
+                    links.push(self.link_at(at)?);
+                }
+                Ok(links)
+            }
         }
     }
 

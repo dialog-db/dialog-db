@@ -251,7 +251,9 @@ impl PartialEq for Cited {
 
 /// A row's join value, ordered as the index orders it (the
 /// order-preserving encoding [`dialog_corpus::encode_value_owned`]
-/// writes), without materializing or encoding a scanned one.
+/// writes), without materializing or encoding a scanned one. A number is
+/// ordered by its value alone, which an index that keys each number type
+/// apart does not.
 ///
 /// A scanned entity, text or symbol that borrows from its key is
 /// escape-free, so it holds no zero byte, and its encoding is its bytes
@@ -306,9 +308,11 @@ impl JoinKey {
             return Some(JoinKey(Key::Scanned(Arc::clone(row), *part)));
         }
         let value = slot.binding().as_value()?;
-        Some(JoinKey(Key::Encoded(dialog_corpus::encode_value_owned(
-            value,
-        ))))
+        // Numbers are keyed by their value whatever type holds each, as a
+        // join of a variable compares them: the integer 3 and the float 3.0
+        // are one key.
+        let encoded = dialog_corpus::encode_key_value_owned(value, dialog_corpus::NUMBER_BAND);
+        Some(JoinKey(Key::Encoded(encoded)))
     }
 
     /// The bytes of a scanned key, or the encoding of any other.

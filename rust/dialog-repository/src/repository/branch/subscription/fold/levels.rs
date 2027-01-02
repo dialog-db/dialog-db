@@ -146,7 +146,7 @@ use serde::Serialize;
 
 use super::super::{ReadStamp, laid_writes};
 use super::{FoldInput, FoldSubscription, NestedFoldSubscription, Standing};
-use crate::{Branch, OpenStackEnv, Stack};
+use crate::{Branch, Entry, OpenStackEnv, Stack};
 
 /// The key of a row among the rows of its parent: its grouping fields'
 /// values, less the ones its parent level groups by. Two keys are one
@@ -980,6 +980,9 @@ pub struct LevelSubscription<G: Application, Q: Standing> {
     lineage: Option<Lineage>,
     started: bool,
     reseed: bool,
+    /// Whether a poll began that has not given its broadcast: one that
+    /// failed, or was dropped where it waited.
+    unsettled: bool,
 }
 
 impl<G, Q> LevelSubscription<G, Q>
@@ -1000,6 +1003,7 @@ where
             lineage: None,
             started: false,
             reseed: false,
+            unsettled: false,
         }
     }
 
@@ -1063,6 +1067,17 @@ where
         counts
     }
 
+    /// What the rows every level holds left out, each once: what the
+    /// evaluations that gave them reported, read with nothing evaluated
+    /// again. A rule that did not compile here, which a level's
+    /// derivation reaches, is one ([`Entry::RuleSkipped`]); once it is
+    /// gone and a level evaluated afresh, it is no longer said.
+    pub fn left_out(&self) -> Vec<Entry> {
+        let mut left_out = Vec::new();
+        self.standing.left_out(&mut left_out);
+        left_out
+    }
+
     /// Every row the subscription holds, at its current generation and
     /// lineage: what a receiver that joins, or joins again, takes before
     /// it applies a batch, so the next batch continues it. Nothing is
@@ -1092,22 +1107,21 @@ where
     }
 
     /// Bring every level up to date and broadcast what changed: the
-    /// first poll and the first after one that failed broadcast a
-    /// [`LevelSnapshot`], every other a [`LevelBatch`] of the changes, or nothing
-    /// when nothing changed.
+    /// first poll and the first after one that failed, or was dropped before
+    /// it ended, broadcast a [`LevelSnapshot`], every other a [`LevelBatch`]
+    /// of the changes, or nothing when nothing changed.
     pub async fn poll<'a, Env: OpenStackEnv>(
         &'a mut self,
         env: &'a Env,
     ) -> Result<Option<LevelBroadcast>, EvaluationError> {
-        if let Err(error) = self.standing.poll(env).await {
-            // What the levels noted before the failure is dropped: the
-            // next poll that succeeds broadcasts the whole state.
+        if mem::replace(&mut self.unsettled, true) {
+            // What the levels noted before the last poll failed or was
+            // dropped may be a part of what changed: the next poll that
+            // succeeds broadcasts the whole state.
             self.standing.take_levelled();
-            if self.started {
-                self.reseed = true;
-            }
-            return Err(error);
+            self.reseed = self.started;
         }
+        self.standing.poll(env).await?;
         let changes: Vec<LevelChange> = self
             .standing
             .take_levelled()
@@ -1124,9 +1138,11 @@ where
             self.lineage = None;
             let snapshot = self.state()?;
             self.lineage = Some(snapshot.lineage);
+            self.unsettled = false;
             return Ok(Some(LevelBroadcast::Full(snapshot)));
         }
         if changes.is_empty() {
+            self.unsettled = false;
             return Ok(None);
         }
         let Some(from_lineage) = self.lineage else {
@@ -1138,6 +1154,7 @@ where
         let from = self.generation;
         self.generation += 1;
         self.lineage = Some(to_lineage);
+        self.unsettled = false;
         Ok(Some(LevelBroadcast::Changes(LevelBatch {
             query: self.query.clone(),
             from,

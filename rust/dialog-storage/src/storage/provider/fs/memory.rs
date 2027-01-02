@@ -6,7 +6,7 @@
 //! Uses lock files naming their holder for cross-process coordination and BLAKE3
 //! content hashing for edition tracking.
 
-use super::{FileSystem, FileSystemError, FileSystemHandle};
+use super::{FileSystem, FileSystemError, FileSystemHandle, Swap};
 use dialog_capability::{Capability, Provider};
 use dialog_common::Blake3Hash;
 use dialog_effects::Rejection;
@@ -70,18 +70,6 @@ impl FileSystemHandle {
     fn cell(&self, name: &str) -> Result<Self, FileSystemError> {
         self.resolve(name)
     }
-
-    /// Acquire a cross-writer lock on this handle for a CAS critical section.
-    ///
-    /// On native this is a lock file at `{path}.lock` naming the process that
-    /// holds it, removed on release; on
-    /// the web it is a [Web Locks API][weblocks] lock keyed by this handle's
-    /// URL. The guard releases the lock when dropped.
-    ///
-    /// [weblocks]: https://developer.mozilla.org/en-US/docs/Web/API/Web_Locks_API
-    async fn lock(&self) -> Result<super::LockGuard, FileSystemError> {
-        super::lock(self).await
-    }
 }
 
 #[dialog_capability::provider]
@@ -118,57 +106,56 @@ impl Provider<Publish> for FileSystem {
 
         let cell_handle = self.memory()?.resolve(space)?.cell(cell)?;
 
-        // Acquire lock for exclusive access
-        let _guard = cell_handle.lock().await?;
+        // One step, which a caller that gives up does not cut short: the CAS
+        // condition is checked against what the cell holds, and the write
+        // lands before anyone else reads the cell to write it.
+        cell_handle
+            .swap(move |held| {
+                let current_edition: Option<[u8; 32]> = held.as_deref().map(content_hash);
 
-        // Read current value to check CAS condition
-        let held = cell_handle.read_optional().await?;
-        let current_edition: Option<[u8; 32]> = held.as_deref().map(content_hash);
+                // Compute new edition
+                let new_edition = content_hash(&content);
 
-        // Compute new edition
-        let new_edition = content_hash(&content);
-
-        // If current value already matches desired value, succeed without writing
-        if current_edition.as_ref() == Some(&new_edition) {
-            return Ok(Version::from(new_edition.as_slice()));
-        }
-
-        // Check CAS condition
-        match (expected_edition.as_deref(), &current_edition) {
-            // Creating new: require cell doesn't exist
-            (None, Some(_)) => {
-                return Err(MemoryError::VersionMismatch {
-                    expected: None,
-                    current: holding(held),
-                });
-            }
-            // Updating existing: require edition matches
-            (Some(expected), Some(current)) => {
-                if expected != current.as_slice() {
-                    return Err(MemoryError::VersionMismatch {
-                        expected: format_edition(Some(expected)),
-                        current: holding(held),
-                    });
+                // If current value already matches desired value, succeed without writing
+                if current_edition.as_ref() == Some(&new_edition) {
+                    return Ok((Swap::Keep, Version::from(new_edition.as_slice())));
                 }
-            }
-            // Updating non-existent: fail
-            (Some(expected), None) => {
-                return Err(MemoryError::VersionMismatch {
-                    expected: format_edition(Some(expected)),
-                    current: Current::Empty,
-                });
-            }
-            // Creating new when cell doesn't exist: valid
-            (None, None) => {}
-        }
 
-        // Publish atomically so a concurrent reader sees either the old edition
-        // or the complete new one. The surrounding CAS lock already serializes
-        // writers; `write_atomic` keeps the swap atomic against readers (a
-        // direct createWritable on the web, a staged temp+rename on native).
-        cell_handle.write_atomic(&content).await?;
+                // Check CAS condition
+                match (expected_edition.as_deref(), &current_edition) {
+                    // Creating new: require cell doesn't exist
+                    (None, Some(_)) => {
+                        return Err(MemoryError::VersionMismatch {
+                            expected: None,
+                            current: holding(held),
+                        });
+                    }
+                    // Updating existing: require edition matches
+                    (Some(expected), Some(current)) => {
+                        if expected != current.as_slice() {
+                            return Err(MemoryError::VersionMismatch {
+                                expected: format_edition(Some(expected)),
+                                current: holding(held),
+                            });
+                        }
+                    }
+                    // Updating non-existent: fail
+                    (Some(expected), None) => {
+                        return Err(MemoryError::VersionMismatch {
+                            expected: format_edition(Some(expected)),
+                            current: Current::Empty,
+                        });
+                    }
+                    // Creating new when cell doesn't exist: valid
+                    (None, None) => {}
+                }
 
-        Ok(Version::from(new_edition.as_slice()))
+                // Atomically, so a concurrent reader sees either the old edition or
+                // the complete new one (a direct createWritable on the web, a staged
+                // temp+rename on native).
+                Ok((Swap::Put(content), Version::from(new_edition.as_slice())))
+            })
+            .await
     }
 }
 
@@ -186,28 +173,27 @@ impl Provider<Retract> for FileSystem {
             return Ok(());
         }
 
-        // Acquire lock for exclusive access
-        let _guard = cell_handle.lock().await?;
+        // One step, as a publish is.
+        cell_handle
+            .swap(move |held| {
+                let Some(current_bytes) = held else {
+                    return Ok((Swap::Keep, ()));
+                };
 
-        // Read current value to check CAS condition
-        let current_bytes = match cell_handle.read_optional().await? {
-            Some(bytes) => bytes,
-            None => return Ok(()),
-        };
+                let current_edition = content_hash(&current_bytes);
 
-        let current_edition = content_hash(&current_bytes);
+                // Check CAS condition
+                if expected_edition != current_edition.as_slice() {
+                    return Err(MemoryError::VersionMismatch {
+                        expected: format_edition(Some(&expected_edition)),
+                        current: holding(Some(current_bytes)),
+                    });
+                }
 
-        // Check CAS condition
-        if expected_edition != current_edition.as_slice() {
-            return Err(MemoryError::VersionMismatch {
-                expected: format_edition(Some(&expected_edition)),
-                current: holding(Some(current_bytes)),
-            });
-        }
-
-        // Delete the file
-        cell_handle.remove().await?;
-        Ok(())
+                // Delete the file
+                Ok((Swap::Remove, ()))
+            })
+            .await
     }
 }
 
@@ -231,12 +217,85 @@ impl Provider<List> for FileSystem {
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
+    use super::super::native::slow::{self, give_up};
     use super::*;
     use crate::helpers::{unique_did, unique_name};
     use crate::resource::Resource;
     use dialog_effects::memory::Version;
     use dialog_effects::prelude::*;
     use dialog_effects::storage::{Directory, Location as StorageLocation};
+    use std::path::PathBuf;
+    use std::time::Duration;
+    use tokio::time::sleep;
+
+    /// A write is given up at each of its steps, over a file system that takes
+    /// a while to finish it, and another write follows. What the second one
+    /// was told it wrote is what the cell holds, then and later.
+    async fn given_up(retract: bool) -> anyhow::Result<()> {
+        const SLOW: Duration = Duration::from_millis(40);
+        let name = unique_name(&format!("fs-given-up-{retract}"));
+        let provider = FileSystem::open(&StorageLocation::new(Directory::Temp, name)).await?;
+        let did = unique_did().await;
+        let cell = || did.clone().writer().memory().space("local").cell("head");
+        let read = || did.clone().reader().memory().space("local").cell("head");
+        let path = PathBuf::try_from(&provider.memory()?.resolve("local")?.cell("head")?)?;
+
+        let mut stopped = 0;
+        for polls in 1..=12 {
+            let held = read().resolve().perform(&provider).await?;
+            let at = held.map(|edition| edition.version);
+            let base = cell().publish(format!("base {polls}").into_bytes(), at);
+            let base = base.perform(&provider).await?;
+
+            slow::next(&path, SLOW);
+            let ended = if retract {
+                let first = did
+                    .clone()
+                    .user()
+                    .delete()
+                    .memory()
+                    .space("local")
+                    .cell("head")
+                    .retract(base.clone());
+                give_up(first.perform(&provider), polls).await.is_some()
+            } else {
+                let first = format!("given up {polls}").into_bytes();
+                let first = cell().publish(first, Some(base.clone()));
+                give_up(first.perform(&provider), polls).await.is_some()
+            };
+            stopped += usize::from(!ended);
+
+            // From what the cell holds, again where the first write landed
+            // after all.
+            let kept = format!("kept {polls}").into_bytes();
+            loop {
+                let held = read().resolve().perform(&provider).await?;
+                let at = held.map(|edition| edition.version);
+                match cell().publish(kept.clone(), at).perform(&provider).await {
+                    Ok(_) => break,
+                    Err(MemoryError::VersionMismatch { .. }) => {}
+                    Err(error) => return Err(error.into()),
+                }
+            }
+            sleep(SLOW * 2).await;
+            let held = read().resolve().perform(&provider).await?;
+            let held = held.map(|edition| String::from_utf8_lossy(&edition.content).into_owned());
+            let kept = String::from_utf8(kept)?;
+            assert_eq!(held, Some(kept), "given up after {polls} polls");
+        }
+        assert!(stopped > 0, "some write was given up before its end");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn it_keeps_a_publish_that_follows_one_given_up() -> anyhow::Result<()> {
+        given_up(false).await
+    }
+
+    #[tokio::test]
+    async fn it_keeps_a_publish_that_follows_a_retract_given_up() -> anyhow::Result<()> {
+        given_up(true).await
+    }
 
     #[dialog_common::test]
     async fn it_resolves_non_existent_cell() -> anyhow::Result<()> {

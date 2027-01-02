@@ -7,17 +7,21 @@
 //! sync at, the base the next merge with that upstream runs from, in the
 //! branch's `sync` cell.
 
+use super::held_nowhere::SetAside;
 use crate::RemoteFallback;
 use crate::{
     Branch, ConnectedBranch, ConnectedReplica, PublishError, ResolveError, Revision, SiteAddress,
     TreeReference,
 };
 use dialog_capability::{Did, Provider, Subject};
-use dialog_common::ConditionalSync;
+use dialog_common::{ConditionalSend, ConditionalSync};
 use dialog_corpus::Entity;
-use dialog_corpus::history::Version;
-use dialog_effects::memory::{Publish, Resolve};
+use dialog_corpus::history::{Context, Origin, RevisionRecord, Version, Watermark};
+use dialog_effects::memory::{Publish, Resolve, Version as Edition};
 use serde::{Deserialize, Serialize};
+use std::fmt::{self, Display, Formatter};
+
+use super::twin::{Doubts, Verdict};
 
 pub(crate) mod legacy;
 
@@ -29,6 +33,16 @@ pub enum Target {
     Local(String),
     /// A branch on a peer's replica.
     Remote(Entity),
+}
+
+/// The branch's name, or the entity of a branch at a peer.
+impl Display for Target {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Local(name) => f.write_str(name),
+            Self::Remote(entity) => write!(f, "{entity}"),
+        }
+    }
 }
 
 /// An upstream a branch pulls from or pushes to, with the tree the branch
@@ -466,6 +480,84 @@ impl From<UpstreamBranch> for Upstream {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Bases {
     bases: Vec<Base>,
+    /// What not to believe of the contexts of sync bases (see `twin`): of one
+    /// recorded, and of one a pull is about to move to. An older release
+    /// leaves them out of what it writes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    doubted: Vec<DoubtedBase>,
+    /// The records of merges this branch dropped, for its next revisions to
+    /// carry (see `dropped::Dropped`). An older release leaves them out of
+    /// what it writes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    dropped: Vec<RevisionRecord>,
+    /// How far each writer is known to have written: a pull that merged held
+    /// a record of that commit, signed by the writer, or the head it minted. It
+    /// says nothing of what any head has seen, so it stays true when the branch
+    /// is reset. An older release leaves it out of what it writes, and the next
+    /// pull that merges asks for those records again.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    checked: Vec<(Origin, Watermark)>,
+    /// What the head names and no remote of the branch holds (see
+    /// `held_nowhere`). An older release leaves it out of what it writes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    held_nowhere: Vec<SetAside>,
+    /// The heads pulls set aside. An older release leaves them out of what
+    /// it writes, and the next pull that meets one puts it back.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    aside: Vec<HeadSetAside>,
+    /// The claims pulls set aside, kept as `aside` is.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    claims: Vec<ClaimSetAside>,
+}
+
+/// What a head says it has seen of a writer who has not written that far, as
+/// far as anything shows, or whose commits it does not hold as they were
+/// signed. A pull goes on without it: else it would take what that writer
+/// commits next for seen, and drop it.
+///
+/// The head is an upstream's, or this branch's own, which can have taken the
+/// claim over with the head of a peer it followed. So its issuer is who signed
+/// the head that says so, and not always who said it first.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClaimSetAside {
+    /// The upstream that was pulled from.
+    pub upstream: Target,
+    /// The head that claims it.
+    pub head: Version,
+    /// Who signed that head.
+    pub issuer: Did,
+    /// The last commit of the writer that the head claims to have seen.
+    pub claimed: Version,
+    /// The last one it is believed to have seen, if any.
+    pub believed: Option<Version>,
+}
+
+/// The head of an upstream that a pull could not use and set aside: it does
+/// not decode, its signature does not hold, or nothing tells what it has seen. The pull took nothing from it,
+/// and a push replaces it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HeadSetAside {
+    /// The upstream whose head it is.
+    pub upstream: Target,
+    /// The version of it, as the remote names it.
+    pub version: Edition,
+    /// What of it is damaged.
+    pub damage: Damage,
+    /// What is wrong with it.
+    pub reason: String,
+}
+
+/// What of a head that was set aside is damaged, which decides whether a push
+/// may replace it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Damage {
+    /// The head itself, as it was read. A push reads it again: it may have
+    /// been damaged on the way here only, or a later release may read it.
+    Head,
+    /// What the head says it has seen, which is in its tree, though the head
+    /// itself is as its writer signed it. The tree was read by its hash, so
+    /// reading it again says nothing new.
+    Context,
 }
 
 /// One upstream's sync base, the revision whose tree it is, and the head
@@ -478,7 +570,51 @@ struct Base {
     held: Version,
 }
 
+/// What not to believe of `target`'s sync base, where that is `tree`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct DoubtedBase {
+    target: Target,
+    tree: TreeReference,
+    doubts: Doubts,
+}
+
 impl Bases {
+    /// How far each writer is known to have written.
+    pub(super) fn checked(&self) -> Context {
+        self.checked.iter().copied().collect()
+    }
+
+    /// The records of dropped merges.
+    pub(crate) fn dropped(&self) -> &[RevisionRecord] {
+        &self.dropped
+    }
+
+    /// Hold `records` as those of the dropped merges.
+    pub(crate) fn keep_dropped(&mut self, records: Vec<RevisionRecord>) {
+        self.dropped = records;
+    }
+
+    /// What the head names and no remote of the branch holds.
+    pub(crate) fn held_nowhere(&self) -> &[SetAside] {
+        &self.held_nowhere
+    }
+
+    /// Hold `list` as what is held nowhere.
+    pub(crate) fn keep_held_nowhere(&mut self, list: Vec<SetAside>) {
+        self.held_nowhere = list;
+    }
+
+    /// The heads set aside.
+    pub(crate) fn aside(&self) -> &[HeadSetAside] {
+        &self.aside
+    }
+
+    /// Hold `aside` as what was set aside of `upstream`, or that nothing is.
+    fn set_aside(&mut self, upstream: &Target, aside: Option<HeadSetAside>) {
+        self.aside.retain(|held| held.upstream != *upstream);
+        self.aside.extend(aside);
+    }
+
     /// The revision whose tree `tree` is, as last recorded for `target`,
     /// if the record is of that tree.
     pub(crate) fn version(&self, target: &Target, tree: &TreeReference) -> Option<Version> {
@@ -492,11 +628,12 @@ impl Bases {
     /// if the record is of `tree` and of the revision `version`.
     ///
     /// Our head after a sync holds the base: it is the base's revision, or
-    /// observes it, except for a head kept against a rival merge, which
-    /// holds the rival's data without its revision. Only a push uses this,
-    /// to move such a head onto the rival's when the rival has not moved;
-    /// a merge must not, since it would take the rival's own record as
-    /// already in our head.
+    /// observes it, except for a head kept against a rival merge, or taken
+    /// in place of ours (see [`replace`](Self::replace)), which holds the
+    /// rival's data without its revision. Only a push uses this, to move
+    /// such a head onto the rival's when the rival has not moved; a merge
+    /// must not, since it would take the rival's own record as already in
+    /// our head.
     pub(crate) fn held(
         &self,
         target: &Target,
@@ -509,15 +646,49 @@ impl Bases {
             .map(|base| base.held)
     }
 
+    /// What not to believe of what `target`'s sync base says it has seen,
+    /// where that base is `tree`.
+    pub(super) fn doubts(&self, target: &Target, tree: &TreeReference) -> Option<&Doubts> {
+        self.doubted
+            .iter()
+            .find(|base| base.target == *target && base.tree == *tree)
+            .map(|base| &base.doubts)
+    }
+
+    /// Record `doubts` of `target`'s sync base where that is `tree`, whether
+    /// it is yet or not. What is recorded of another tree stays.
+    fn doubt(&mut self, target: Target, tree: TreeReference, doubts: Doubts) {
+        self.doubted
+            .retain(|base| base.target != target || base.tree != tree);
+        self.doubted.push(DoubtedBase {
+            target,
+            tree,
+            doubts,
+        });
+    }
+
     /// Record that `target`'s sync base is `tree`, the tree of `version`,
-    /// held by our head `held`.
-    pub(crate) fn record(
+    /// held by our head `held`, and what the pull of it found of the claims of
+    /// the two heads. What was recorded of its other bases is forgotten.
+    pub(super) fn record(
         &mut self,
         target: Target,
         tree: TreeReference,
-        version: Version,
+        (version, verdict): (Version, Verdict),
         held: Version,
     ) {
+        self.set_aside(&target, None);
+        self.claims.retain(|claim| claim.upstream != target);
+        self.claims.extend(verdict.claims);
+        if let Some(checked) = verdict.checked {
+            let mut known = self.checked();
+            known.merge(&checked);
+            self.checked = known.iter().map(|(origin, at)| (*origin, *at)).collect();
+        }
+        self.doubted.retain(|base| base.target != target);
+        if let Some(doubts) = verdict.doubts {
+            self.doubt(target.clone(), tree.clone(), doubts);
+        }
         match self.bases.iter_mut().find(|base| base.target == target) {
             Some(base) => {
                 base.tree = tree;
@@ -532,23 +703,130 @@ impl Bases {
             }),
         }
     }
+
+    /// Record that `head` holds every sync base that `dropped` held.
+    ///
+    /// For a merge of ours that a pull drops for its rival `head`: the two
+    /// hold the same facts, and `head` does not observe `dropped`. An
+    /// upstream we pushed `dropped` to still stands at it, and without this
+    /// our next push there would be refused although the upstream holds
+    /// nothing we lack.
+    pub(crate) fn replace(&mut self, dropped: &Version, head: Version) {
+        for base in &mut self.bases {
+            if base.held == *dropped {
+                base.held = head;
+            }
+        }
+    }
 }
 
 impl Branch {
+    /// The heads of this branch's upstreams that its last pulls set aside,
+    /// since this release cannot use them: damaged or forged ones. A head
+    /// leaves the list once a pull finds a sound one in its place, or a push
+    /// replaces it.
+    pub fn heads_set_aside(&self) -> Vec<HeadSetAside> {
+        self.based().aside().to_vec()
+    }
+
+    /// What heads claim to have seen, and the last pulls that merged did not
+    /// believe (see [`ClaimSetAside`]). A claim leaves the list once a pull of
+    /// that upstream merges a head without it, or a push replaces the head.
+    ///
+    /// A pull that only follows an upstream does not check what its head
+    /// claims. The next one that merges does.
+    pub fn claims_set_aside(&self) -> Vec<ClaimSetAside> {
+        self.based().claims
+    }
+
+    /// Record `aside` as what was set aside of `upstream`, or that nothing
+    /// is. Writes nothing where that is what the record says.
+    pub(crate) async fn record_aside<Env, E>(
+        &self,
+        upstream: &Target,
+        aside: Option<HeadSetAside>,
+        env: &Env,
+    ) -> Result<(), E>
+    where
+        Env: Provider<Publish> + Provider<Resolve> + ConditionalSync + 'static,
+        E: From<PublishError> + From<ResolveError>,
+    {
+        self.revise_bases(|bases| bases.set_aside(upstream, aside.clone()), env)
+            .await
+    }
+
+    /// Record `doubts` of `target`'s sync base before `tree` becomes it, and
+    /// before our head takes over what that says: were it written after, as
+    /// [`record_base`](Self::record_base) is, a crash between the two would
+    /// leave a base that is believed. One that does not become the base says
+    /// nothing, and the next record of `target` forgets it.
+    pub(super) async fn doubt_base<Env, E>(
+        &self,
+        target: &Target,
+        tree: &TreeReference,
+        doubts: &Doubts,
+        env: &Env,
+    ) -> Result<(), E>
+    where
+        Env: Provider<Publish> + Provider<Resolve> + ConditionalSync + 'static,
+        E: From<PublishError> + From<ResolveError>,
+    {
+        let doubt = |bases: &mut Bases| {
+            if bases.doubts(target, tree) != Some(doubts) {
+                bases.doubt(target.clone(), tree.clone(), doubts.clone());
+            }
+        };
+        self.revise_bases(doubt, env).await
+    }
+
+    /// Apply `revise` to the bases cell, on what another write left in it
+    /// where one came first. Writes nothing where it changes nothing.
+    async fn revise_bases<Env, E>(
+        &self,
+        revise: impl Fn(&mut Bases) + ConditionalSend,
+        env: &Env,
+    ) -> Result<(), E>
+    where
+        Env: Provider<Publish> + Provider<Resolve> + ConditionalSync + 'static,
+        E: From<PublishError> + From<ResolveError>,
+    {
+        loop {
+            let marker = self.bases.checkpoint();
+            let mut bases = self.based();
+            revise(&mut bases);
+            if bases == self.based() {
+                return Ok(());
+            }
+            match marker.publish(bases, env).await {
+                Ok(_) => return Ok(()),
+                Err(PublishError::VersionMismatch { .. }) => {
+                    self.bases.resolve().perform(env).await?;
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
+    }
+
     /// Record that `target`'s sync base is `tree`, the tree of `version`,
-    /// held by our head `held`, once the tracking cell records that tree. Written after the tracking
-    /// cell and not atomically with it: a crash between the two, or an older
-    /// release moving the tracking cell, leaves this record naming another
-    /// tree, which reads as an unknown revision, and a pull then merges from
-    /// no base once. A mismatch is folded in again, as the tracking write
-    /// does, until it lands, unless a concurrent sync has since moved the
-    /// tracking cell's tree for `target`: that sync records its own base.
-    pub(crate) async fn record_base<Env, E>(
+    /// held by our head `held`, once the tracking cell records that tree, and
+    /// what the pull of it found of the claims of the two heads.
+    /// `held` also holds every base that `dropped` did, where a pull dropped
+    /// that merge of ours for it (see [`Bases::replace`]).
+    ///
+    /// Written after the tracking cell and not atomically with it: a crash
+    /// between the two, or an older release moving the tracking cell, leaves
+    /// this record naming another tree, which reads as an unknown revision,
+    /// and a pull then merges from no base once. A mismatch is folded in
+    /// again, as the tracking write does, until it lands, unless a
+    /// concurrent sync has since moved the tracking cell's tree for
+    /// `target`: that sync records its own base.
+    pub(super) async fn record_base<Env, E>(
         &self,
         target: Target,
         tree: TreeReference,
-        version: Version,
+        (version, verdict): (Version, Verdict),
         held: Version,
+        dropped: Option<&Version>,
         env: &Env,
     ) -> Result<(), E>
     where
@@ -561,7 +839,11 @@ impl Branch {
             }
             let marker = self.bases.checkpoint();
             let mut bases = self.based();
-            bases.record(target.clone(), tree.clone(), version, held);
+            let base = (version, verdict.clone());
+            bases.record(target.clone(), tree.clone(), base, held);
+            if let Some(dropped) = dropped {
+                bases.replace(dropped, held);
+            }
             match marker.publish(bases, env).await {
                 Ok(_) => return Ok(()),
                 Err(PublishError::VersionMismatch { .. }) => {
@@ -580,7 +862,7 @@ mod tests {
     #[cfg(target_arch = "wasm32")]
     wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
-    use super::{Bases, Target, Tracking, Upstream};
+    use super::{Bases, Target, Tracking, Upstream, Verdict};
     use crate::TreeReference;
     use dialog_corpus::history::{Edition, Origin, Version};
 
@@ -666,14 +948,24 @@ mod tests {
         let one = Version::new(Origin::from([7; 32]), Edition::GENESIS);
         let two = Version::new(Origin::from([8; 32]), Edition::GENESIS);
         let mut bases = Bases::default();
-        bases.record(main.clone(), TreeReference::from([1; 32]), one, one);
+        bases.record(
+            main.clone(),
+            TreeReference::from([1; 32]),
+            (one, Verdict::default()),
+            one,
+        );
         assert_eq!(
             bases.version(&main, &TreeReference::from([1; 32])),
             Some(one)
         );
         assert_eq!(bases.version(&main, &TreeReference::from([2; 32])), None);
         assert_eq!(bases.version(&develop, &TreeReference::from([1; 32])), None);
-        bases.record(main.clone(), TreeReference::from([2; 32]), two, one);
+        bases.record(
+            main.clone(),
+            TreeReference::from([2; 32]),
+            (two, Verdict::default()),
+            one,
+        );
         assert_eq!(bases.version(&main, &TreeReference::from([1; 32])), None);
         assert_eq!(
             bases.version(&main, &TreeReference::from([2; 32])),

@@ -55,6 +55,16 @@ pub use part::*;
 pub(crate) mod varkey;
 pub use varkey::split_record_components;
 
+/// The entity and the attribute the key of a fact or of a history record
+/// names: `None` where they do not read, and for a key that names neither,
+/// such as one of the blob index.
+pub fn named_cell(key: &Key) -> Option<(crate::Entity, crate::Relation)> {
+    let parts = varkey::parse_key_ref(key.as_ref())?;
+    let entity = crate::Entity::from_stored(str::from_utf8(&parts.entity).ok()?).ok()?;
+    let attribute = str::from_utf8(&parts.attribute).ok()?.parse().ok()?;
+    Some((entity, attribute))
+}
+
 /// Whether the key `key` carries its value spilled: the value slot holds
 /// only an order-preserving prefix of the value's encoding, and the
 /// whole value's hash trails the key. `false` for a key that does not
@@ -758,7 +768,7 @@ mod tests {
             Value::Float(f64::INFINITY),
             Value::UnsignedInt(u128::MAX),
             Value::Composite(crate::Composite::new([])?),
-            Value::Composite(crate::Composite::list([Value::Bytes(vec![0xFF; 4])])?),
+            Value::Composite(crate::Composite::tuple([Value::Bytes(vec![0xFF; 4])])?),
         ];
         for length in [0, 17, 300] {
             values.push(Value::Composite(crate::Composite::new([(

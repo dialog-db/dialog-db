@@ -77,7 +77,7 @@ pub mod flight;
 pub use flight::{Flight, WeakFlight};
 
 pub mod scheduler;
-pub use scheduler::{DEFAULT_WINDOW, Priority, Scheduler, Tally};
+pub use scheduler::{DEFAULT_WINDOW, Priority, Scheduler, Tally, is_driven_for_another};
 
 #[cfg(feature = "helpers")]
 pub mod helpers;

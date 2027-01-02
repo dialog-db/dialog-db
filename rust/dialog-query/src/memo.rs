@@ -30,6 +30,11 @@ impl<T> Memo<T> {
     pub(crate) fn is_set(&self) -> bool {
         self.0.get().is_some()
     }
+
+    /// The value, where it was computed; nothing is computed here.
+    pub(crate) fn get(&self) -> Option<&T> {
+        self.0.get()
+    }
 }
 
 impl<T> Default for Memo<T> {

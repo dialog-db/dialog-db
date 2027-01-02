@@ -295,6 +295,13 @@ pub enum BranchError {
         name: String,
     },
 
+    /// What was to be switched to is no branch's identity.
+    #[error("{branch} is not the identity of a branch, and cannot be switched to")]
+    NotABranch {
+        /// The entity that was given.
+        branch: Entity,
+    },
+
     /// The operation is not allowed on this branch.
     ///
     /// `meta` is the registry every other branch is recorded in, so it

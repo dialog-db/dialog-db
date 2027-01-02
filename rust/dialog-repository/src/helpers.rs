@@ -1,4 +1,5 @@
 use dialog_corpus::tree::{CorpusCache, CorpusNode};
+use dialog_corpus::{FetchBudget, Speculation};
 use dialog_effects::archive::ArchiveError;
 use dialog_effects::archive::Load as ArchiveLoad;
 use dialog_effects::blob::Load as BlobLoad;
@@ -7,19 +8,25 @@ use dialog_search_tree::nodes;
 use std::any::{Any, type_name};
 use std::collections::BTreeMap;
 use std::fmt;
-use std::future::{Future, poll_fn};
+use std::future::{Future, pending, poll_fn};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::task::Poll;
+use std::time::Duration;
 
-use dialog_capability::{Command, Provider, Resume, Subject};
+use dialog_capability::{Capability, Command, Policy as _, Provider, Resume, Subject};
+use dialog_common::time::sleep;
 use dialog_common::{Blake3Hash, Buffer, ConditionalSend, ConditionalSync};
 use dialog_effects::archive::prelude::ArchiveScope;
 use dialog_effects::archive::{Get, Import};
 use dialog_search_tree::{NodeBody, PersistentNode};
 use parking_lot::Mutex;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+
+mod rounds;
+use rounds::Gate;
+pub use rounds::Order;
 
 // Operator-dependent helpers (test_session, unique_name, ...) live in
 // `dialog_peer::helpers`: the operator sits above this crate, so tests
@@ -130,7 +137,6 @@ use base58::ToBase58 as _;
 use dialog_credentials::Credential;
 #[cfg(test)]
 use dialog_effects::archive::prelude::DEFAULT_CATALOG;
-#[cfg(test)]
 use dialog_effects::blob::Import as BlobImport;
 use dialog_effects::blob::Read as BlobRead;
 #[cfg(test)]
@@ -179,12 +185,12 @@ pub async fn connect<Env: PeersEnv>(
         .await?)
 }
 
-/// Fill `branch` with what a tonk profile's account branch carries, at a
+/// Fill `branch` with what a tonk profile's persona branch carries, at a
 /// scale that makes a cold clone do real work.
 ///
 /// Modelled on what a real profile carries (see `tonk-account` and
 /// `onboarding.rs`), which is SMALL: a few delegations -- passkey
-/// recovery, account recovery, device grants -- each decomposing into
+/// recovery, persona recovery, device grants -- each decomposing into
 /// facts plus a signed envelope blob, alongside a handful of device-link
 /// rows. A profile is not a data store; its branch holds definitions and
 /// authority, not bulk.
@@ -200,7 +206,7 @@ pub async fn connect<Env: PeersEnv>(
 /// Returns the number of delegations retained, so a caller can assert
 /// the envelope blobs actually shipped.
 #[cfg(test)]
-pub async fn fill_account_branch<Env>(
+pub async fn fill_persona_branch<Env>(
     branch: &crate::Branch,
     scale: usize,
     env: &Env,
@@ -277,17 +283,13 @@ where
     Ok(delegations)
 }
 
-#[cfg(test)]
-#[cfg(test)]
 use dialog_capability::Fork;
-#[cfg(test)]
 use dialog_effects::archive::Put;
-#[cfg(test)]
 use dialog_effects::authority::{Attest, Identify};
 #[cfg(test)]
 use dialog_effects::blob::Write;
-#[cfg(test)]
-use dialog_effects::memory::{Publish, Resolve};
+use dialog_effects::memory::{MemoryError, Publish, Resolve, Version};
+use dialog_network::HydrationRequest;
 #[cfg(test)]
 use dialog_network::Network;
 
@@ -319,6 +321,14 @@ pub struct Counting<P> {
     counts: Arc<Mutex<BTreeMap<&'static str, u64>>>,
     reads: Arc<Mutex<InFlight>>,
     forks: Arc<Mutex<InFlight>>,
+    /// Where a read of the local store says that a remote is asked, if it
+    /// stands for one ([`Counting::as_remote`]).
+    remote: Option<crate::Routes>,
+    gate: Arc<Gate>,
+    fetched: Arc<Mutex<Vec<Arc<Vec<u8>>>>>,
+    /// How many block reads were asked for, where some are answered late
+    /// ([`Counting::late`]).
+    late: Option<Arc<AtomicU64>>,
     loads: Loads<P>,
 }
 
@@ -451,6 +461,10 @@ struct InFlight {
     /// the longest such run seen. See [`Counting::longest_serial_fetch_run`].
     alone: Vec<&'static str>,
     longest_alone: Vec<&'static str>,
+    /// The greatest depth of a read answered so far, and of any issued: a
+    /// read is one deeper than every read answered before it was issued.
+    answered: u64,
+    longest_chain: u64,
 }
 
 /// Yields to the executor exactly once, so work polled alongside the
@@ -477,6 +491,10 @@ impl<P: CountedLoads> Counting<P> {
             counts: Arc::new(Mutex::new(BTreeMap::new())),
             reads: Arc::new(Mutex::new(InFlight::default())),
             forks: Arc::new(Mutex::new(InFlight::default())),
+            remote: None,
+            gate: Arc::default(),
+            fetched: Arc::new(Mutex::new(Vec::new())),
+            late: None,
             loads: Loads {
                 block: load_block::<P>,
                 blob: load_blob::<P>,
@@ -530,6 +548,91 @@ impl<P> Counting<P> {
         self.forks.lock().longest_alone.clone()
     }
 
+    /// The round trips the remote fetches so far took: the longest run of
+    /// them in which each was issued only after the one before it had been
+    /// answered. Fetches open together count once. Two that only chance put
+    /// one after the other count as two, so this is never too low.
+    pub fn fetch_chain(&self) -> u64 {
+        self.forks.lock().longest_chain
+    }
+
+    /// Runs `work`, a read over this env, and counts the round trips it
+    /// takes by what waits for what: each remote block read is held until
+    /// the program can go no further, then all that is held is made, and
+    /// once all of it is here the answers are given, in `order`. Returns how
+    /// many blocks each round fetched, one asked for twice counted once.
+    ///
+    /// Unlike [`fetch_chain`](Self::fetch_chain), this does not count two
+    /// reads as two because chance answered one of them first. Nor does
+    /// how soon the store answers decide what the program finds answered
+    /// when it looks. What it asks for may still depend on the order of the
+    /// answers, and so may the trips, so a test asks in each ([`Order::ALL`]).
+    ///
+    /// Two things still make the count vary: another tree, so a test builds
+    /// its own from a fixed seed, and a program that itself asks in another
+    /// order from run to run.
+    ///
+    /// That a program can go no further is seen by looking, so it goes by
+    /// time in four cases:
+    ///
+    /// - A wait of some 6 ms with no effect running and nothing waking the
+    ///   program, as for a timer, ends a round. Where no read is held then,
+    ///   no round can end, and it panics after some 4 s.
+    /// - So does a local read that takes 200 ms.
+    /// - A remote read that takes 4 s loses its turn, and is answered once it
+    ///   is here.
+    /// - A timer that wakes the program every few milliseconds keeps the
+    ///   round open, and the count never ends.
+    ///
+    /// The first three, where a read is held, can put one that waited for
+    /// nothing in a round of its own, which counts a trip too many.
+    pub async fn rounds<T>(&self, order: Order, work: impl Future<Output = T>) -> (T, Vec<usize>) {
+        self.gate.rounds(order, work).await
+    }
+
+    /// Take each read of a block from the local store for one of a remote, in
+    /// what [`rounds`](Self::rounds) counts, and say so ([`Routes::ask`]): the
+    /// replica has a store beside it and still reads as a cold one does.
+    ///
+    /// [`Routes::ask`]: crate::Routes::ask
+    pub fn as_remote(mut self) -> Self
+    where
+        P: dialog_common::Holds,
+    {
+        self.remote = Some(crate::Routes::of(&self.inner));
+        self
+    }
+
+    /// How many rounds the [`rounds`](Self::rounds) that is under way has
+    /// answered: what is run inside of it tells its own trips by the
+    /// difference. None once it is over.
+    pub fn rounds_so_far(&self) -> usize {
+        self.gate.rounds_so_far()
+    }
+
+    /// Fetch nothing ahead of what is read: the wrapped peer's fetch budget
+    /// becomes zero, and stays so for every other handle of that peer.
+    ///
+    /// Refusing each hint instead is a state no peer is in: a read hears that
+    /// hints are taken, offers its next rows as hints, and looks ahead no
+    /// more once the first is refused. At a budget of zero it hears that they
+    /// are not, and asks for the rows it holds itself, together.
+    pub async fn on_demand(self) -> Self
+    where
+        P: Provider<Speculation>,
+    {
+        let queue = Provider::<Speculation>::execute(&self.inner, ()).await;
+        queue.set_budget(FetchBudget::ZERO);
+        self
+    }
+
+    /// Answer every other block read, local or remote, a little late, as a
+    /// busy store does.
+    pub fn late(mut self) -> Self {
+        self.late = Some(Arc::default());
+        self
+    }
+
     /// Total executions of effects whose type name contains `needle`
     /// (e.g. `"archive::Get"`).
     pub fn count(&self, needle: &str) -> u64 {
@@ -546,8 +649,26 @@ impl<P> Counting<P> {
         self.count("archive::Get")
     }
 
-    /// Clear the tally and the observed concurrency.
+    /// The blocks fetched from a remote, each once, in the order they
+    /// arrived: tree nodes and spilled values alike, so a test can say what
+    /// was fetched and not only how much. Several reads that asked for one
+    /// block while it was on its way were answered by one fetch, and a
+    /// block is here once however many asked.
+    pub fn fetched(&self) -> Vec<Arc<Vec<u8>>> {
+        self.fetched.lock().clone()
+    }
+
+    /// How many blocks were [`fetched`](Self::fetched), and their bytes.
+    pub fn fetched_blocks(&self) -> (u64, u64) {
+        let fetched = self.fetched.lock();
+        let bytes: usize = fetched.iter().map(|block| block.len()).sum();
+        (fetched.len() as u64, bytes as u64)
+    }
+
+    /// Clear the tally, the observed concurrency and the fetched blocks. No
+    /// fetch may be in flight.
     pub fn reset(&self) {
+        self.fetched.lock().clear();
         self.counts.lock().clear();
         *self.reads.lock() = InFlight::default();
         *self.forks.lock() = InFlight::default();
@@ -612,10 +733,19 @@ impl<P> Counting<P> {
     async fn counted<C>(&self, input: C::Input) -> C::Output
     where
         C: Command + 'static,
+        C::Input: 'static,
+        C::Output: 'static,
         P: Provider<C> + ConditionalSync,
     {
         let name = type_name::<C>();
         *self.counts.lock().entry(name).or_insert(0) += 1;
+        let fetched = (&input as &dyn Any).downcast_ref::<HydrationRequest>();
+        let fetched = fetched.map(|request| request.digest.clone()).or_else(|| {
+            let remote = self.remote.as_ref()?;
+            let read = (&input as &dyn Any).downcast_ref::<Capability<Get>>()?;
+            remote.ask();
+            Some(Get::of(read).digest.clone())
+        });
 
         // What costs a round trip, and what does not.
         //
@@ -634,11 +764,14 @@ impl<P> Counting<P> {
         } else if name.contains("archive::Get") {
             &self.reads
         } else {
+            let _running = self.gate.begin(None).await;
             return self.inner.execute(input).await;
         };
 
-        {
+        let depth = {
             let mut open = gauge.lock();
+            let depth = open.answered + 1;
+            open.longest_chain = open.longest_chain.max(depth);
             open.current += 1;
             open.peak = open.peak.max(open.current);
             if open.current == 1 {
@@ -649,15 +782,34 @@ impl<P> Counting<P> {
             } else {
                 open.alone.clear();
             }
-        }
+            depth
+        };
         // Yield before answering, so a read issued by work polled
         // alongside this one is in flight together with it. Without this
         // a same-tick read could complete before its sibling is polled,
         // and genuinely concurrent work would measure as serial.
         yield_once().await;
+        let running = self.gate.begin(fetched).await;
+        if let Some(asked) = &self.late
+            && asked.fetch_add(1, Ordering::Relaxed) % 2 == 0
+        {
+            sleep(Duration::from_millis(1)).await;
+        }
         let output = self.inner.execute(input).await;
-        gauge.lock().current -= 1;
-
+        if name == type_name::<crate::Hydrate>()
+            && let Some(Ok(Some(block))) =
+                (&output as &dyn Any).downcast_ref::<<crate::Hydrate as Command>::Output>()
+        {
+            let mut fetched = self.fetched.lock();
+            if !fetched.iter().any(|held| held == block) {
+                fetched.push(block.clone());
+            }
+        }
+        running.answered().await;
+        let mut open = gauge.lock();
+        open.current -= 1;
+        open.answered = open.answered.max(depth);
+        drop(open);
         output
     }
 }
@@ -687,12 +839,28 @@ pub enum Under {
     /// A spilled value's load ([`blob::Load`](BlobLoad)): a value too
     /// large for its row, read from the blob store when the row is.
     BlobLoad,
+    /// A write of a memory cell ([`Publish`]): a
+    /// branch's head, and what a commit keeps beside it.
+    CellWrite,
+    /// The same, once the store has taken the write and before its writer
+    /// is answered.
+    CellTaken,
+}
+
+impl Under {
+    /// What it is counted as: a cell write once, before the store takes it.
+    fn counted(self) -> Self {
+        match self {
+            Under::CellTaken => Under::CellWrite,
+            other => other,
+        }
+    }
 }
 
 /// A [`Provider`] wrapper that does something else under one read:
 /// forwards every effect to the env it wraps, and before answering the
-/// k-th tree node read (or the k-th blob load) runs an action the test
-/// armed, against the wrapped env.
+/// k-th tree node read (or the k-th blob load, or cell write) runs an
+/// action the test armed, against the wrapped env.
 ///
 /// This is how a test puts a commit *inside* a read path: arm it with a
 /// commit through another handle of the branch, and the k-th read the
@@ -708,6 +876,7 @@ pub struct Interposing<P> {
     inner: P,
     reads: Arc<AtomicU64>,
     loads: Arc<AtomicU64>,
+    writes: Arc<AtomicU64>,
     armed: Arc<Mutex<Armed<P>>>,
     fired: Arc<AtomicBool>,
 }
@@ -728,6 +897,7 @@ impl<P: Clone> Clone for Interposing<P> {
             inner: self.inner.clone(),
             reads: Arc::clone(&self.reads),
             loads: Arc::clone(&self.loads),
+            writes: Arc::clone(&self.writes),
             armed: Arc::clone(&self.armed),
             fired: Arc::clone(&self.fired),
         }
@@ -742,6 +912,7 @@ impl<P> Interposing<P> {
             inner,
             reads: Arc::new(AtomicU64::new(0)),
             loads: Arc::new(AtomicU64::new(0)),
+            writes: Arc::new(AtomicU64::new(0)),
             armed: Arc::new(Mutex::new(None)),
             fired: Arc::new(AtomicBool::new(false)),
         }
@@ -761,6 +932,7 @@ impl<P> Interposing<P> {
     {
         self.reads.store(0, Ordering::SeqCst);
         self.loads.store(0, Ordering::SeqCst);
+        self.writes.store(0, Ordering::SeqCst);
         self.fired.store(false, Ordering::SeqCst);
         *self.armed.lock() = Some((under, at, Box::new(action)));
     }
@@ -785,19 +957,25 @@ impl<P> Interposing<P> {
         self.loads.load(Ordering::SeqCst)
     }
 
+    /// Cell writes performed so far.
+    pub fn writes(&self) -> u64 {
+        self.writes.load(Ordering::SeqCst)
+    }
+
     /// Count one read of the kind `under`, and take the armed action when
     /// this read is the one it waits for.
-    fn due(&self, under: Under) -> Option<Interposition<P>> {
+    fn due(&self, under: Under) -> Option<(Under, Interposition<P>)> {
         let counter = match under {
             Under::NodeRead => &self.reads,
             Under::BlobLoad => &self.loads,
+            Under::CellWrite | Under::CellTaken => &self.writes,
         };
         let count = counter.fetch_add(1, Ordering::SeqCst) + 1;
         let mut armed = self.armed.lock();
         match armed.as_ref() {
-            Some((kind, at, _)) if *kind == under && *at == count => {
+            Some((kind, at, _)) if kind.counted() == under && *at == count => {
                 self.fired.store(true, Ordering::SeqCst);
-                armed.take().map(|(_, _, action)| action)
+                armed.take().map(|(kind, _, action)| (kind, action))
             }
             _ => None,
         }
@@ -831,16 +1009,359 @@ where
             Some(Under::NodeRead)
         } else if input_of.is::<BlobLoad>() {
             Some(Under::BlobLoad)
+        } else if input_of.is::<Capability<Publish>>() {
+            Some(Under::CellWrite)
         } else {
             None
         };
-        let Some(action) = under.and_then(|under| self.due(under)) else {
+        let Some((kind, action)) = under.and_then(|under| self.due(under)) else {
             return self.inner.execute(input);
         };
         Resume::later(async move {
+            if kind == Under::CellTaken {
+                let answer = self.inner.execute(input).await;
+                action(&self.inner).await;
+                return answer;
+            }
             action(&self.inner).await;
             self.inner.execute(input).await
         })
+    }
+}
+
+/// How a [`Failing`] env answers the read of the tree node, or of the value too
+/// large for its row, it was given.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fault {
+    /// The store fails to answer, however the read is asked: a backend
+    /// that could not be read.
+    Fails,
+    /// The store answers bytes that are not the block, however the read
+    /// is asked: this replica holds the block and it does not verify.
+    Corrupt,
+    /// No store holds the block: the local archive and the remote both
+    /// answer that they do not have it.
+    Absent,
+    /// The local archive does not hold the block, and a read that may fetch
+    /// it is answered as the wrapped env answers it.
+    Unheld,
+    /// The local archive does not hold the block and the remote does not
+    /// answer.
+    Away,
+    /// The local archive does not hold the block and the remote answers
+    /// bytes that are not it.
+    Tampered,
+    /// The read is never answered: a remote that took the request and says
+    /// nothing.
+    Silent,
+}
+
+/// What a read says of the block `name` that is not held here while the remote
+/// that has it does not answer, as a hydrating read says it.
+fn unanswered(name: &Blake3Hash) -> dialog_effects::Rejection {
+    dialog_effects::Rejection::unavailable(format!(
+        "block {name} is not in the local archive and could not hydrate: no answer"
+    ))
+}
+
+/// A write a [`Failing`] env answers with an error.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refusal {
+    /// A write of tree nodes ([`nodes::Write`]), which is not made.
+    Nodes,
+    /// A write of a memory cell ([`Publish`]), which is not made.
+    Cell,
+    /// A write of a memory cell the store does take: its answer is lost.
+    CellTaken,
+}
+
+/// A [`Provider`] wrapper whose storage does not read some tree nodes:
+/// forwards every effect to the env it wraps, except a read of a node a
+/// test names ([`fail`](Self::fail), [`fault`](Self::fault)), which is
+/// answered as its [`Fault`] says.
+///
+/// This is how a test tells a store that failed, or that holds bytes
+/// that do not verify, from a block that is not held: the first two must
+/// fail the operation that read it, where the last is a claim passed
+/// over.
+///
+/// Clones share the nodes, the count and the record of what was asked.
+pub struct Failing<P> {
+    inner: P,
+    nodes: Arc<Mutex<HashMap<Blake3Hash, Fault>>>,
+    failed: Arc<AtomicU64>,
+    fetched: Arc<AtomicU64>,
+    asked: Arc<Mutex<HashSet<Blake3Hash>>>,
+    slow: Arc<Mutex<Option<crate::Routes>>>,
+    refusing: Arc<Mutex<Option<(Refusal, u64)>>>,
+    /// What this env holds itself, where it is [`cold`](Self::cold).
+    handles: Option<Arc<Mutex<HashMap<String, dialog_common::Held>>>>,
+}
+
+impl<P: fmt::Debug> fmt::Debug for Failing<P> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Failing")
+            .field("inner", &self.inner)
+            .field("failed", &self.failed)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<P: Clone> Clone for Failing<P> {
+    fn clone(&self) -> Self {
+        Self {
+            inner: self.inner.clone(),
+            nodes: Arc::clone(&self.nodes),
+            failed: Arc::clone(&self.failed),
+            fetched: Arc::clone(&self.fetched),
+            asked: Arc::clone(&self.asked),
+            slow: Arc::clone(&self.slow),
+            refusing: Arc::clone(&self.refusing),
+            handles: self.handles.clone(),
+        }
+    }
+}
+
+impl<P> Failing<P> {
+    /// Wrap `inner`, failing nothing: every read is answered as the
+    /// wrapped env answers it.
+    pub fn new(inner: P) -> Self {
+        Self {
+            inner,
+            nodes: Arc::new(Mutex::new(HashMap::new())),
+            failed: Arc::new(AtomicU64::new(0)),
+            fetched: Arc::new(AtomicU64::new(0)),
+            asked: Arc::new(Mutex::new(HashSet::new())),
+            slow: Arc::default(),
+            refusing: Arc::new(Mutex::new(None)),
+            handles: None,
+        }
+    }
+
+    /// [`new`](Self::new), with none of what the wrapped env holds warm: a
+    /// block that env read or wrote before is asked for again, as after a
+    /// restart. Without this, a block that a [`Fault`] says is not here is
+    /// answered from the caches of the env that wrote it.
+    pub fn cold(inner: P) -> Self {
+        Self {
+            handles: Some(Arc::new(Mutex::new(HashMap::new()))),
+            ..Self::new(inner)
+        }
+    }
+
+    /// The env this one wraps.
+    pub fn inner(&self) -> &P {
+        &self.inner
+    }
+
+    /// Answer every read of a tree node no sooner than the second time it is
+    /// polled, from now, and say a remote is asked: what reads one beside other
+    /// work lets that go on, as a read of a remote does.
+    pub fn slowly(&self)
+    where
+        P: dialog_common::Holds,
+    {
+        *self.slow.lock() = Some(crate::Routes::of(&self.inner));
+    }
+
+    /// Fail every read of the tree node `node` from now.
+    pub fn fail(&self, node: Blake3Hash) {
+        self.fault(node, Fault::Fails);
+    }
+
+    /// Answer every read of the tree node `node`, or of the value too large
+    /// for its row that `node` names, as `fault` says from now, beside those
+    /// named before.
+    pub fn fault(&self, node: Blake3Hash, fault: Fault) {
+        self.nodes.lock().insert(node, fault);
+    }
+
+    /// Refuse the `at`-th write of the kind `refusal` (counted from 1, from
+    /// now) and every later one, as a full disk does, until
+    /// [`heal`](Self::heal). A write refused once alone may be made again:
+    /// a durable layer's is.
+    pub fn refuse(&self, refusal: Refusal, at: u64) {
+        *self.refusing.lock() = Some((refusal, at));
+    }
+
+    /// The refusal this write meets, where it is one of the `kinds`.
+    fn refuses(&self, kinds: &[Refusal]) -> Option<Refusal> {
+        let mut refusing = self.refusing.lock();
+        let (refusal, at) = refusing.as_mut()?;
+        if !kinds.contains(refusal) {
+            return None;
+        }
+        *at = at.saturating_sub(1);
+        (*at == 0).then_some(*refusal)
+    }
+
+    /// Answer every read and write again.
+    pub fn heal(&self) {
+        self.nodes.lock().clear();
+        *self.refusing.lock() = None;
+    }
+
+    /// Every tree node a read has asked for, answered as a fault says
+    /// or not: how a test learns which blocks a path reads.
+    pub fn asked(&self) -> HashSet<Blake3Hash> {
+        self.asked.lock().clone()
+    }
+
+    /// How many reads have been answered as the fault says.
+    pub fn failed(&self) -> u64 {
+        self.failed.load(Ordering::SeqCst)
+    }
+
+    /// The requests so far for a block set to fail that asked a remote for it
+    /// too, and not the local archive alone.
+    pub fn fetched(&self) -> u64 {
+        self.fetched.load(Ordering::SeqCst)
+    }
+}
+
+impl<P: dialog_common::Holds> dialog_common::Holds for Failing<P> {
+    fn held(&self, key: &str) -> Option<dialog_common::Held> {
+        match &self.handles {
+            Some(handles) => handles.lock().get(key).cloned(),
+            None => self.inner.held(key),
+        }
+    }
+
+    fn hold(&self, key: String, handle: dialog_common::Held) {
+        match &self.handles {
+            Some(handles) => {
+                handles.lock().insert(key, handle);
+            }
+            None => self.inner.hold(key, handle),
+        }
+    }
+
+    fn held_or(&self, key: &str, make: &dyn Fn() -> dialog_common::Held) -> dialog_common::Held {
+        match &self.handles {
+            Some(handles) => handles
+                .lock()
+                .entry(key.to_string())
+                .or_insert_with(make)
+                .clone(),
+            None => self.inner.held_or(key, make),
+        }
+    }
+}
+
+impl<C, P> Provider<C> for Failing<P>
+where
+    C: Command + 'static,
+    C::Input: ConditionalSend + 'static,
+    C::Output: ConditionalSend + 'static,
+    P: Provider<C> + ConditionalSync,
+{
+    fn execute(&self, input: C::Input) -> Resume<'_, C::Output> {
+        let read = (&input as &dyn Any).is::<nodes::Read<CorpusNode>>();
+        let hit = (&input as &dyn Any)
+            .downcast_ref::<nodes::Read<CorpusNode>>()
+            .and_then(|read| {
+                self.asked.lock().insert(read.name.clone());
+                self.nodes
+                    .lock()
+                    .get(&read.name)
+                    .map(|fault| (*fault, read.local, read.name.clone()))
+            })
+            .filter(|(fault, local, _)| *local || *fault != Fault::Unheld);
+        if let Some((fault, local, name)) = hit {
+            use dialog_storage::DialogStorageError;
+            if fault == Fault::Silent {
+                self.failed.fetch_add(1, Ordering::SeqCst);
+                return Resume::later(pending());
+            }
+            let storage = |error| Err(DialogSearchTreeError::Storage(error));
+            let unverified = || {
+                DialogStorageError::Verification(
+                    "Retrieved bytes did not match the provided hash".into(),
+                )
+            };
+            let answer: Result<Option<CorpusNode>, DialogSearchTreeError> = match (fault, local) {
+                (Fault::Fails, _) => storage(DialogStorageError::Storage("the disk failed".into())),
+                (Fault::Corrupt, _) | (Fault::Tampered, false) => storage(unverified()),
+                (Fault::Absent | Fault::Silent | Fault::Unheld, _)
+                | (Fault::Away | Fault::Tampered, true) => Ok(None),
+                (Fault::Away, false) => storage(DialogStorageError::Rejected(unanswered(&name))),
+            };
+            let answer: Box<dyn Any> = Box::new(answer);
+            if let Ok(output) = answer.downcast::<C::Output>() {
+                self.failed.fetch_add(1, Ordering::SeqCst);
+                self.fetched.fetch_add(u64::from(!local), Ordering::SeqCst);
+                return Resume::now(*output);
+            }
+        }
+        let hit = (&input as &dyn Any)
+            .downcast_ref::<BlobLoad>()
+            .and_then(|load| {
+                let fault = self.nodes.lock().get(&load.digest).copied()?;
+                Some((fault, load.local, load.digest.clone()))
+            })
+            .filter(|(fault, local, _)| *local || *fault != Fault::Unheld);
+        if let Some((fault, local, name)) = hit {
+            if fault == Fault::Silent {
+                self.failed.fetch_add(1, Ordering::SeqCst);
+                return Resume::later(pending());
+            }
+            let storage = |text: String| Err(ArchiveError::Storage(text));
+            let answer: Result<Option<Buffer>, ArchiveError> = match (fault, local) {
+                (Fault::Fails, _) => storage("the disk failed".into()),
+                (Fault::Corrupt, _) | (Fault::Tampered, false) => {
+                    storage("Retrieved bytes did not match the provided hash".into())
+                }
+                (Fault::Absent | Fault::Silent | Fault::Unheld, _)
+                | (Fault::Away | Fault::Tampered, true) => Ok(None),
+                (Fault::Away, false) => Err(ArchiveError::Rejected(unanswered(&name))),
+            };
+            let answer: Box<dyn Any> = Box::new(answer);
+            if let Ok(output) = answer.downcast::<C::Output>() {
+                self.failed.fetch_add(1, Ordering::SeqCst);
+                self.fetched.fetch_add(u64::from(!local), Ordering::SeqCst);
+                return Resume::now(*output);
+            }
+        }
+        let input_of = &input as &dyn Any;
+        let refusal = if input_of.is::<nodes::Write<CorpusNode>>() {
+            self.refuses(&[Refusal::Nodes])
+        } else if input_of.is::<Capability<Publish>>() {
+            self.refuses(&[Refusal::Cell, Refusal::CellTaken])
+        } else {
+            None
+        };
+        if let Some(refusal) = refusal {
+            let full = "the disk is full".to_string();
+            let answer: Box<dyn Any> = match refusal {
+                Refusal::Nodes => {
+                    let full = dialog_storage::DialogStorageError::Storage(full);
+                    Box::new(Err::<(), _>(DialogSearchTreeError::Storage(full)))
+                }
+                Refusal::Cell | Refusal::CellTaken => {
+                    Box::new(Err::<Version, _>(MemoryError::Storage(full)))
+                }
+            };
+            if let Ok(output) = answer.downcast::<C::Output>() {
+                self.failed.fetch_add(1, Ordering::SeqCst);
+                if refusal != Refusal::CellTaken {
+                    return Resume::now(*output);
+                }
+                let output = *output;
+                return Resume::later(async move {
+                    self.inner.execute(input).await;
+                    output
+                });
+            }
+        }
+        let slow = self.slow.lock().clone();
+        if let Some(remote) = slow.filter(|_| read) {
+            return Resume::later(async move {
+                remote.ask();
+                yield_once().await;
+                self.inner.execute(input).await
+            });
+        }
+        self.inner.execute(input)
     }
 }
 
@@ -925,14 +1446,18 @@ pub(crate) async fn prune_unreachable<Env: RegistryEnv>(
 /// Land `changes` on `branch` as facts that arrive from elsewhere, a
 /// replica on another release or another implementation: through the
 /// machinery's commit, which neither refuses a rule body that does not
-/// compile here, nor induces, nor settles successions, as a pull lands
-/// what another replica wrote. What a test of foreign or older data
-/// writes with; a transaction refuses a rule body that is no rule here.
-#[cfg(test)]
-pub(crate) async fn arrive<Env>(
-    branch: &Branch,
+/// compile here, nor induces, nor settles successions, nor refuses a
+/// reserved `dialog.` relation (a durable layer's pointer, say), as a
+/// pull lands what another replica wrote. What a test of foreign or
+/// older data writes with; a transaction refuses a rule body that is no
+/// rule here, and a `dialog.` relation an application writes. It grants
+/// nothing a pull from such a peer does not; an embedder must not call
+/// it.
+#[doc(hidden)]
+pub async fn arrive<Env>(
+    branch: &crate::Branch,
     env: &Env,
-    changes: dialog_corpus::Changes,
+    mut changes: dialog_corpus::Changes,
 ) -> Result<crate::Revision, crate::CommitError>
 where
     Env: Provider<BlobImport>
@@ -956,10 +1481,75 @@ where
         + 'static,
 {
     use futures_util::stream::iter;
-    branch
-        .commit(iter(changes.into_instructions()))
-        .perform(env)
-        .await
+    // What names `memory:` is a fact of the primary, as a commit takes it. A
+    // branch alone holds no other layer to write.
+    for (layer, share) in changes.take_shares() {
+        assert_eq!(layer, crate::memory_layer(), "it arrives in the primary");
+        changes.merge(share);
+    }
+    Box::pin(
+        branch
+            .commit(iter(changes.into_instructions()))
+            .machinery()
+            .perform(env),
+    )
+    .await
+}
+
+/// How many levels the tree `branch` stands at has, from its root to its
+/// leaves, every one of which lies equally deep: what a bound on the round
+/// trips of a lookup is stated by. `env` holds a whole path of the tree, as
+/// one that wrote it does, or one that looked something up in it.
+pub async fn levels<Env>(branch: &crate::Branch, env: &Env) -> Result<usize, DialogSearchTreeError>
+where
+    Env: Provider<nodes::Read<CorpusNode>> + ConditionalSync,
+{
+    let revision = branch.revision().expect("the branch has a revision");
+    let mut open = vec![Blake3Hash::from(*revision.tree.hash())];
+    let mut levels = 0;
+    loop {
+        let mut held = None;
+        for at in open {
+            let read = nodes::Read::<CorpusNode>::new(branch.subject(), at);
+            held = read.perform(env).await?;
+            if held.is_some() {
+                break;
+            }
+        }
+        let node = held.expect("a whole path of the tree is held");
+        levels += 1;
+        open = match node.body() {
+            NodeBody::Index(index) if !index.is_empty() => {
+                index.links()?.into_iter().map(|link| link.node).collect()
+            }
+            _ => return Ok(levels),
+        };
+    }
+}
+
+/// Hide the rules deriving `relation` (`domain/name`) from `branch`'s
+/// program analysis, as the analysis would not see a cycle a peer's rules
+/// close through an edge it does not model. Evaluation still follows
+/// them: a read going round the cycle meets what the analysis missed.
+/// Only `branch` is affected, for as long as it is held, so no other
+/// test's branch is.
+pub fn hide_from_analysis(branch: &crate::Branch, relation: &str) {
+    let node: dialog_corpus::Entity = format!("on:{relation}")
+        .parse()
+        .expect("a relation names an `on:` entity");
+    branch.rule_cache().hide(node);
+}
+
+/// Fail every evaluation of the recursion deriving `relation`
+/// (`domain/name`) on `branch` with an
+/// [`EvaluationError`](dialog_query::EvaluationError), as a fault met while a
+/// rule is evaluated would: no rule a peer can write is known to raise one.
+/// Only `branch` is affected, for as long as it is held.
+pub fn fail_recursion(branch: &crate::Branch, relation: &str) {
+    let node: dialog_corpus::Entity = format!("on:{relation}")
+        .parse()
+        .expect("a relation names an `on:` entity");
+    branch.rule_cache().fail(node);
 }
 
 #[cfg(test)]

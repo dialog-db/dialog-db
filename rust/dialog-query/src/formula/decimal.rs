@@ -215,11 +215,20 @@ pub(crate) fn bound(kind: &Type) -> Decimal {
     }
 }
 
+/// Whether a variable of `types` is declared a decimal: asked once for all the
+/// formulas of a rule.
+pub(crate) fn declares(types: &TypeEnv) -> bool {
+    types.iter().any(|(_, kind)| declaration(kind).is_some())
+}
+
 impl FormulaQuery {
     /// Resolve the producer's precision once, independently of its callers.
+    /// `declares` is whether `types` holds a declaration at all
+    /// ([`declares`]).
     pub(crate) fn check_decimal(
         &mut self,
         types: &TypeEnv,
+        declares: bool,
         head: &[(String, Type)],
         scales: &mut BTreeMap<String, u32>,
     ) -> Result<bool, AnalysisError> {
@@ -229,9 +238,7 @@ impl FormulaQuery {
             Self::DecimalProduct(q) => (Operation::Product, &mut q.0),
             Self::DecimalQuotient(q) => (Operation::Quotient, &mut q.0),
             Self::Sum(_) | Self::Difference(_) | Self::Product(_) | Self::Quotient(_) => {
-                if !head.iter().any(|(_, kind)| declaration(kind).is_some())
-                    && !types.iter().any(|(_, kind)| declaration(kind).is_some())
-                {
+                if !declares && !head.iter().any(|(_, kind)| declaration(kind).is_some()) {
                     return Ok(false);
                 }
                 let parameters = self.parameters();

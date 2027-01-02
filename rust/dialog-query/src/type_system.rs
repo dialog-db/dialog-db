@@ -21,18 +21,24 @@
 //! have.
 
 pub mod decimal;
+pub mod shape;
 pub mod unifier;
 pub mod wire;
 
+use crate::corpus::Entity;
 use crate::corpus::Type as ValueType;
 use crate::corpus::Value;
 use crate::corpus::{decode_value, encode_value_owned};
+use crate::pattern::{MapPatternError, Pattern};
 use serde::de::Error as DeError;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use shape::ValueShape;
 use std::cmp::Ordering;
 use std::collections::BTreeSet;
 use std::fmt::{Display, Formatter, Result as FmtResult};
 use std::iter::from_fn;
+use std::ops::Deref;
+use std::sync::Arc;
 
 /// A bitfield over [`ValueType`] variants plus a `Nothing` bit:
 /// the set of admissible primitive shapes.
@@ -43,9 +49,12 @@ use std::iter::from_fn;
 /// them. The `Nothing` bit (position 9) is a synthetic atom with
 /// no corresponding [`ValueType`]; it marks an admissible absent
 /// value at the row layer.
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize,
-)]
+///
+/// The bits are this build's own: nothing writes them. A type is written
+/// by the names of its members (see [`wire`]); the bits are only read,
+/// from a rule body a release before named types stored.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Deserialize)]
+#[cfg_attr(test, derive(Serialize))]
 pub struct Primitive {
     /// One bit per [`ValueType`] variant (positions 0-8, 10 for a
     /// composite map and 11 for a composite list), plus a `Nothing` bit at
@@ -61,7 +70,7 @@ impl Display for Primitive {
         if self.required() == Self::ALL {
             write!(f, "Value")?;
         } else {
-            const ATOMS: [ValueType; 12] = [
+            const ATOMS: [ValueType; 13] = [
                 ValueType::String,
                 ValueType::Boolean,
                 ValueType::UnsignedInt,
@@ -73,6 +82,7 @@ impl Display for Primitive {
                 ValueType::Symbol,
                 ValueType::Record,
                 ValueType::Map,
+                ValueType::Tuple,
                 ValueType::List,
             ];
             let mut first = true;
@@ -110,7 +120,7 @@ impl Primitive {
     /// variable that "accepts anything" still demands a Present
     /// value.
     pub const ALL: Self = Self {
-        bits: 0b1_1101_1111_1111,
+        bits: 0b11_1101_1111_1111,
     };
 
     /// Every shape including the `Nothing` atom: the broadest
@@ -127,6 +137,16 @@ impl Primitive {
         bits: Self::bit_for(ValueType::UnsignedInt)
             | Self::bit_for(ValueType::SignedInt)
             | Self::bit_for(ValueType::Float),
+    };
+
+    /// Every shape but the whole numbers, absence among them: what a
+    /// variable is of that reads another as a float, by an `=` of the two.
+    /// It takes the other's value and says nothing of the other's type, so
+    /// type inference does not tie the two: a quotient reads its operands
+    /// through one, and an operand is read as it is everywhere else.
+    pub const FRACTIONAL: Self = Self {
+        bits: Self::ANY.bits
+            & !(Self::bit_for(ValueType::UnsignedInt) | Self::bit_for(ValueType::SignedInt)),
     };
 
     /// All stored numbers, including exact decimals. The machine
@@ -186,12 +206,13 @@ impl Primitive {
             ValueType::Entity => 1 << 6,
             ValueType::Symbol => 1 << 7,
             ValueType::Record => 1 << 8,
-            // Position 9 is the `Nothing` atom. A composite is a map or a
-            // list, as a number is one of three; a record is a member of
+            // Position 9 is the `Nothing` atom. A composite is a map, a
+            // tuple or a list, as a number is one of three; a record is a member of
             // the map's, as a sized number type is of its storage type's.
             ValueType::Map | ValueType::CompositeRecord => 1 << 10,
-            ValueType::List => 1 << 11,
-            ValueType::Composite => (1 << 10) | (1 << 11),
+            ValueType::Tuple => 1 << 11,
+            ValueType::List => 1 << 13,
+            ValueType::Composite => (1 << 10) | (1 << 11) | (1 << 13),
             // Any number, including exact decimals.
             ValueType::Number => (1 << 2) | (1 << 3) | (1 << 4) | (1 << 12),
             ValueType::Decimal | ValueType::DecimalPlaces(_) => 1 << 12,
@@ -202,7 +223,6 @@ impl Primitive {
             ValueType::I8 | ValueType::I16 | ValueType::I32 | ValueType::I64 | ValueType::I128 => {
                 1 << 3
             }
-            ValueType::F32 | ValueType::F64 => 1 << 4,
         }
     }
 
@@ -239,6 +259,63 @@ impl Primitive {
         } else {
             Some(merged)
         }
+    }
+
+    /// Whether a comparison, `<` or another, can hold of a value of this set
+    /// and one of `other`: it orders two numbers whatever their types, and
+    /// two values of one other type of [`Self::COMPARABLE`], and nothing else.
+    /// Where this says no, no row ever matches
+    /// ([`LessThan`](crate::constraint::LessThan)).
+    pub fn is_ordered_with(self, other: Self) -> bool {
+        let (left, right) = (
+            self.bits & Self::COMPARABLE.bits,
+            other.bits & Self::COMPARABLE.bits,
+        );
+        let number = |bits: u16| bits & Self::NUMBERS.bits != 0;
+        left & right != 0 || (number(left) && number(right))
+    }
+
+    /// The values both sets hold, where a number type is the set of
+    /// numbers it holds: a natural is an integer, and a whole float is
+    /// an integer, so naturals meet integers and floats as naturals, and
+    /// integers meet floats as integers. Two sets whose number types
+    /// overlap, or one with no number type, meet as
+    /// [`Self::intersect`] meets them. `None` iff no value is in both.
+    ///
+    /// This is the meet of the values one variable reads, joined or tied
+    /// by `=`. A formula scheme's bounds keep [`Self::intersect`], whose
+    /// number types are disjoint.
+    pub fn meet_values(self, other: Self) -> Option<Self> {
+        let left = self.bits & Self::NUMERIC.bits;
+        let right = other.bits & Self::NUMERIC.bits;
+        if left == 0 || right == 0 || left & right != 0 {
+            return self.intersect(other);
+        }
+        // Narrowest first: each number type holds the values of every
+        // type before it, so a number type of one side is in the meet
+        // when the other side holds it or a wider type.
+        const RANKED: [ValueType; 3] = [
+            ValueType::UnsignedInt,
+            ValueType::SignedInt,
+            ValueType::Float,
+        ];
+        let mut bits = self.bits & other.bits;
+        for (at, number) in RANKED.iter().enumerate() {
+            let bit = Self::bit_for(*number);
+            let other_side = match (left & bit != 0, right & bit != 0) {
+                (true, _) => right,
+                (_, true) => left,
+                _ => continue,
+            };
+            if RANKED[at..]
+                .iter()
+                .any(|wider| other_side & Self::bit_for(*wider) != 0)
+            {
+                bits |= bit;
+            }
+        }
+        let met = Self { bits };
+        (!met.is_empty()).then_some(met)
     }
 
     /// This set without the members of `other`. May be empty.
@@ -304,8 +381,9 @@ fn value_type_for_bit(pos: u32) -> Option<ValueType> {
         8 => ValueType::Record,
         // 9 is the `Nothing` atom, which no value type is.
         10 => ValueType::Map,
-        11 => ValueType::List,
+        11 => ValueType::Tuple,
         12 => ValueType::Decimal,
+        13 => ValueType::List,
         _ => return None,
     })
 }
@@ -353,8 +431,12 @@ impl Display for Type {
 /// `Type` is fully static: no type variables, no allocation
 /// state. Deriving [`PartialEq`]/[`Eq`]/[`Hash`] is safe and
 /// produces stable values for equivalent types.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+///
+/// A type is written by its stable names, not by the lattice's bits: the
+/// spelling of [`wire`], which a stored rule body, and so a rule's
+/// identity, holds. See [`wire`] for the spelling, and for the earlier
+/// derived spelling, which is still read.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Type {
     /// Pure primitive membership set.
     Primitive(Primitive),
@@ -391,17 +473,19 @@ pub use crate::corpus::NameShape;
 /// constraints), the join their weakest common implication — see
 /// [`Refinement::meet`] and [`Refinement::join`].
 ///
-/// Four constraints exist: a lexical prefix over the TEXTUAL kinds,
+/// Seven constraints exist: a lexical prefix over the TEXTUAL kinds,
 /// a conformance set over Entity — the value must satisfy a
 /// concept-typed field's target concepts — an interval over the
-/// COMPARABLE kinds proved by the comparison predicates, and a name
+/// COMPARABLE kinds proved by the comparison predicates, a name
 /// shape over Symbol — the attribute's name half must be a symbol
-/// or a position.
+/// or a position — the sized number types a number is read through,
+/// a listing over Entity — the value is one of those listed — and the
+/// shapes of a map, a tuple or a list.
 ///
-/// Invariant: never empty (no prefix, no conformance, no interval,
-/// and no name shape is no refinement; the constructors collapse it
-/// to an unrefined type).
-#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+/// Invariant: never empty (a refinement that constrains nothing is no
+/// refinement; the constructors collapse it to an unrefined type).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Deserialize)]
+#[cfg_attr(test, derive(Serialize))]
 pub struct Refinement {
     /// Lexical prefix every admitted value must begin with.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -413,8 +497,8 @@ pub struct Refinement {
     /// conjoins the target concept's premises on the field — while
     /// this set feeds inclusion ordering, demand covers, and
     /// diagnostics.
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub conforms: BTreeSet<ConceptRef>,
+    #[serde(default, skip_serializing_if = "Conformance::is_unconstrained")]
+    pub conforms: Conformance,
     /// An interval a comparison predicate proved about the
     /// value. Carried as *information*, like `conforms`: enforcement
     /// stays with the comparison premise itself (whose literal-
@@ -427,21 +511,141 @@ pub struct Refinement {
     /// the attribute string alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name_shape: Option<NameShape>,
-    /// sized number types (`natural:8` .. `float:64`) the value is read through,
+    /// sized number types (`natural:8` .. `integer:128`) the value is read through,
     /// all of them: a row is read through each, which filters what is
-    /// out of its range and rounds what it reads less precisely, and is
+    /// out of its range, and is
     /// admitted when each holds what it reads. The meet unions the set
     /// (a `natural:16` field joined with an `integer:8` one reads 0 to 127), and a
     /// view another in the set nests in is dropped.
     #[serde(default, skip_serializing_if = "Views::is_empty")]
     pub views: Views,
+    /// What the value is one of ([`Among`]): the entities of a listing, or
+    /// the values of a shape. Checked on each row, so what is not among them
+    /// is passed over before a value is elected, as a value of another type
+    /// is.
+    ///
+    /// No release wrote it in the derived spelling, which does not read it.
+    /// Shared, since a plan clones its types with its terms.
+    #[serde(skip)]
+    pub among: Option<Arc<Among>>,
 }
 
-/// A set of sized number types (`natural:8` .. `float:64`), one bit each, so a
+/// Which values of its types a refined type holds ([`Refinement::among`]).
+/// No entity has a shape, so a type holds one of the two, behind one pointer.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Among {
+    /// The entities listed: a listing of cases, written on a variable. The
+    /// meet intersects two listings, and one that admits nothing is no type.
+    Entities(BTreeSet<Entity>),
+    /// The values of every one of these shapes: what a rule takes them apart
+    /// by. The rule's own premises say it, so it is never written.
+    Shapes(BTreeSet<Arc<ValueShape>>),
+}
+
+impl Among {
+    fn admits(&self, value: &Value) -> bool {
+        match self {
+            Among::Entities(listed) => {
+                matches!(value, Value::Entity(entity) if listed.contains(entity))
+            }
+            Among::Shapes(shapes) => shapes.iter().all(|shape| shape.admits(value)),
+        }
+    }
+
+    /// What is in both: `None` where nothing is.
+    fn meet(&self, other: &Self) -> Option<Self> {
+        match (self, other) {
+            (Among::Entities(a), Among::Entities(b)) => {
+                let shared: BTreeSet<Entity> = a.intersection(b).cloned().collect();
+                (!shared.is_empty()).then_some(Among::Entities(shared))
+            }
+            (Among::Shapes(a), Among::Shapes(b)) => {
+                Some(Among::Shapes(a.union(b).cloned().collect()))
+            }
+            _ => None,
+        }
+    }
+
+    /// What holds everything in either: `None` where that is not said.
+    fn join(&self, other: &Self) -> Option<Self> {
+        match (self, other) {
+            (Among::Entities(a), Among::Entities(b)) => {
+                Some(Among::Entities(a.union(b).cloned().collect()))
+            }
+            (Among::Shapes(a), Among::Shapes(b)) => {
+                Some(a.intersection(b).cloned().collect::<BTreeSet<_>>())
+                    .filter(|shared| !shared.is_empty())
+                    .map(Among::Shapes)
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether everything in `other` is in this.
+    fn holds(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Among::Entities(a), Among::Entities(b)) => b.is_subset(a),
+            (Among::Shapes(a), Among::Shapes(b)) => a.is_subset(b),
+            _ => false,
+        }
+    }
+}
+
+/// The concepts a value's entity must conform to
+/// ([`Refinement::conforms`]), read as the set it holds.
+///
+/// A plan moves a refinement with each term it types, and few name a
+/// concept: the set is kept beside the refinement rather than in it, and
+/// an empty one is always `None`, so equal sets are equal.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Deserialize)]
+#[cfg_attr(test, derive(Serialize), serde(into = "BTreeSet<ConceptRef>"))]
+#[serde(from = "BTreeSet<ConceptRef>")]
+pub struct Conformance(Option<Arc<BTreeSet<ConceptRef>>>);
+
+impl Conformance {
+    /// Adds `concept` to the concepts conformed to.
+    fn insert(&mut self, concept: ConceptRef) {
+        Arc::make_mut(self.0.get_or_insert_default()).insert(concept);
+    }
+
+    #[cfg(test)]
+    fn is_unconstrained(&self) -> bool {
+        self.0.is_none()
+    }
+}
+
+impl Deref for Conformance {
+    type Target = BTreeSet<ConceptRef>;
+
+    fn deref(&self) -> &BTreeSet<ConceptRef> {
+        static NONE: BTreeSet<ConceptRef> = BTreeSet::new();
+        self.0.as_deref().unwrap_or(&NONE)
+    }
+}
+
+impl From<BTreeSet<ConceptRef>> for Conformance {
+    fn from(concepts: BTreeSet<ConceptRef>) -> Self {
+        Self((!concepts.is_empty()).then(|| Arc::new(concepts)))
+    }
+}
+
+impl From<Conformance> for BTreeSet<ConceptRef> {
+    fn from(conformance: Conformance) -> Self {
+        conformance.0.map(Arc::unwrap_or_clone).unwrap_or_default()
+    }
+}
+
+impl FromIterator<ConceptRef> for Conformance {
+    fn from_iter<I: IntoIterator<Item = ConceptRef>>(concepts: I) -> Self {
+        concepts.into_iter().collect::<BTreeSet<_>>().into()
+    }
+}
+
+/// A set of sized number types (`natural:8` .. `integer:128`), one bit each, so a
 /// refinement carrying them stays small.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Views {
-    // The low twelve bits hold sized views. One more marks the scale
+    // The low ten bits hold sized views. One more marks the scale
     // present, so even u32::MAX is distinct from an absent scale. Byte
     // alignment keeps Views in the space beside the other refinement tags.
     bits: u16,
@@ -465,7 +669,7 @@ impl Views {
     }
 
     /// Every sized number type, in type order: what a set can hold.
-    const SIZED: [ValueType; 12] = [
+    const SIZED: [ValueType; 10] = [
         ValueType::U8,
         ValueType::U16,
         ValueType::U32,
@@ -476,8 +680,6 @@ impl Views {
         ValueType::I32,
         ValueType::I64,
         ValueType::I128,
-        ValueType::F32,
-        ValueType::F64,
     ];
 
     /// The views, in type order. It walks the sized number types alone,
@@ -517,164 +719,247 @@ impl Serialize for Views {
 impl<'de> Deserialize<'de> for Views {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let views = Vec::<ValueType>::deserialize(deserializer)?;
-        if let Some(view) = views.iter().find(|view| !view.is_view()) {
-            return Err(DeError::custom(format!(
-                "`{}` is not a sized number type",
-                view.uri()
-            )));
-        }
-        Ok(views.into_iter().collect())
+        // An earlier release's sized float is read as `float:`, which is no
+        // view of what the type holds.
+        let views = views.into_iter().filter(|view| *view != ValueType::Float);
+        views
+            .map(|view| {
+                view.is_view().then_some(view).ok_or_else(|| {
+                    DeError::custom(format!("`{}` is not a sized number type", view.uri()))
+                })
+            })
+            .collect()
     }
 }
 
-/// An interval over a single COMPARABLE value type, proved by
-/// comparison predicates on a variable: at most one lower and one
-/// upper bound.
+/// An interval over COMPARABLE values, proved by comparison predicates
+/// on a variable: at most one lower and one upper bound.
 ///
-/// Bounds are stored in the value's ORDER-PRESERVING encoding (see
-/// `dialog_corpus::encode_value_owned`), so within one
-/// `value_type` the lattice operations are plain byte comparisons and
-/// the struct stays `Eq`/`Ord`/`Hash` for the type lattice (a raw
-/// `Value` would not, floats being only partially ordered).
-///
-/// The interval records the LITERAL's own type. A NUMERIC comparison
-/// adapts its literal to each row's type, so an interval typed
-/// `UnsignedInt` still admits floats; consumers that cannot honor
+/// Each bound records its LITERAL's own type. A NUMERIC comparison
+/// adapts its literal to each row's type, so a bound typed
+/// `UnsignedInt` still admits floats, and the two bounds of one interval
+/// may be numbers of different types; consumers that cannot honor
 /// that (the scan pushdown) must gate on the variable's kind being
 /// exactly one comparable type and adapt the bound, as the comparison
 /// would.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Deserialize)]
+#[serde(from = "StoredInterval")]
 pub struct Interval {
-    /// The numeric type the bound literals were written in.
-    pub value_type: ValueType,
     /// The lower bound, if one was proved.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lower: Option<IntervalBound>,
     /// The upper bound, if one was proved.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub upper: Option<IntervalBound>,
 }
 
-/// One side of an [`Interval`]: the bound value's order-preserving
-/// encoding and whether the bound itself is admitted.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+/// One side of an [`Interval`]: the bound value's type, its
+/// order-preserving encoding (see `dialog_corpus::encode_value_owned`) and
+/// whether the bound itself is admitted.
+///
+/// The encoding keeps the type lattice `Eq`/`Ord`/`Hash`, which a raw
+/// `Value` would not, floats being only partially ordered.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct IntervalBound {
+    /// The type the bound literal was written in.
+    pub value_type: ValueType,
     /// The bound value's order-preserving encoding.
     pub encoded: Vec<u8>,
     /// Whether the bound is inclusive (`>=`/`<=`) rather than strict.
     pub inclusive: bool,
 }
 
-impl Interval {
-    /// The interval a single comparison proves: one bound of one side.
-    fn bound(value_type: ValueType, encoded: Vec<u8>, inclusive: bool, lower: bool) -> Interval {
-        let bound = Some(IntervalBound { encoded, inclusive });
+/// An interval as a release before named types stored it, its two bounds
+/// under one type.
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(Serialize))]
+struct StoredInterval {
+    value_type: ValueType,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    lower: Option<StoredBound>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    upper: Option<StoredBound>,
+}
+
+/// One side of a [`StoredInterval`].
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(Serialize))]
+struct StoredBound {
+    encoded: Vec<u8>,
+    inclusive: bool,
+}
+
+impl From<StoredInterval> for Interval {
+    fn from(stored: StoredInterval) -> Self {
+        let bound = |side: Option<StoredBound>| {
+            side.map(|StoredBound { encoded, inclusive }| IntervalBound {
+                value_type: stored.value_type,
+                encoded,
+                inclusive,
+            })
+        };
         Interval {
-            value_type,
-            lower: if lower { bound.clone() } else { None },
-            upper: if lower { None } else { bound },
+            lower: bound(stored.lower),
+            upper: bound(stored.upper),
         }
-    }
-
-    /// Meet: the conjunction. Same-typed intervals intersect
-    /// (byte order equals numeric order within one type: the higher
-    /// lower bound and the lower upper bound win; equal encodings
-    /// keep the STRICTER inclusivity). Differently-typed intervals
-    /// cannot be compared without per-row adaptation, so the meet
-    /// conservatively keeps neither — a weaker refinement is always
-    /// sound, because enforcement lives with the comparison premises
-    /// themselves.
-    fn meet(&self, other: &Interval) -> Option<Interval> {
-        if self.value_type != other.value_type {
-            return None;
-        }
-        let lower = match (&self.lower, &other.lower) {
-            (Some(a), Some(b)) => Some(pick(a, b, Ordering::Greater, true)),
-            (Some(bound), None) | (None, Some(bound)) => Some(bound.clone()),
-            (None, None) => None,
-        };
-        let upper = match (&self.upper, &other.upper) {
-            (Some(a), Some(b)) => Some(pick(a, b, Ordering::Less, true)),
-            (Some(bound), None) | (None, Some(bound)) => Some(bound.clone()),
-            (None, None) => None,
-        };
-        Some(Interval {
-            value_type: self.value_type,
-            lower,
-            upper,
-        })
-    }
-
-    /// Join: the weakest interval both sides imply — same-typed
-    /// intervals take the convex hull; differently-typed intervals
-    /// share no interval.
-    fn join(&self, other: &Interval) -> Option<Interval> {
-        if self.value_type != other.value_type {
-            return None;
-        }
-        let lower = match (&self.lower, &other.lower) {
-            (Some(a), Some(b)) => Some(pick(a, b, Ordering::Less, false)),
-            _ => None,
-        };
-        let upper = match (&self.upper, &other.upper) {
-            (Some(a), Some(b)) => Some(pick(a, b, Ordering::Greater, false)),
-            _ => None,
-        };
-        if lower.is_none() && upper.is_none() {
-            return None;
-        }
-        Some(Interval {
-            value_type: self.value_type,
-            lower,
-            upper,
-        })
-    }
-
-    /// True when `other` implies `self`: same type, and `other`'s
-    /// bounds sit within `self`'s. Conservative (differently-typed
-    /// intervals are treated as unrelated), which only weakens
-    /// subsumption, never soundness.
-    fn implied_by(&self, other: &Interval) -> bool {
-        if self.value_type != other.value_type {
-            return false;
-        }
-        let lower_implied = match (&self.lower, &other.lower) {
-            (Some(a), Some(b)) => match a.encoded.cmp(&b.encoded) {
-                Ordering::Less => true,
-                Ordering::Equal => a.inclusive || !b.inclusive,
-                Ordering::Greater => false,
-            },
-            (Some(_), None) => false,
-            (None, _) => true,
-        };
-        let upper_implied = match (&self.upper, &other.upper) {
-            (Some(a), Some(b)) => match a.encoded.cmp(&b.encoded) {
-                Ordering::Greater => true,
-                Ordering::Equal => a.inclusive || !b.inclusive,
-                Ordering::Less => false,
-            },
-            (Some(_), None) => false,
-            (None, _) => true,
-        };
-        lower_implied && upper_implied
     }
 }
 
-/// Of two same-side bounds, the one whose encoding wins `prefer` (for
-/// a meet: the greater lower bound / the lesser upper bound; reversed
-/// for a join). Equal encodings resolve by inclusivity: a meet
-/// (`strict`) admits the bound only if BOTH sides do; a join admits
-/// it if EITHER does.
+#[cfg(test)]
+impl Serialize for Interval {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut value_type = None;
+        let mut stored = |side: &Option<IntervalBound>| {
+            side.clone().map(|bound| {
+                let known = *value_type.get_or_insert(bound.value_type);
+                assert_eq!(
+                    known, bound.value_type,
+                    "that release had one type for both"
+                );
+                StoredBound {
+                    encoded: bound.encoded,
+                    inclusive: bound.inclusive,
+                }
+            })
+        };
+        let (lower, upper) = (stored(&self.lower), stored(&self.upper));
+        StoredInterval {
+            value_type: value_type.expect("an interval has a bound"),
+            lower,
+            upper,
+        }
+        .serialize(serializer)
+    }
+}
+
+impl IntervalBound {
+    /// The value this bound was written as.
+    pub fn value(&self) -> Option<Value> {
+        match decode_value(self.value_type, &self.encoded) {
+            Some((value, [])) => Some(value),
+            _ => None,
+        }
+    }
+
+    /// How the bounded value orders against `other`'s: two numbers by
+    /// value, whatever their types, two values of one type by their
+    /// encoding, and any other two by their type, as no value lies within
+    /// both. The order is total, so whichever of several bounds is picked by
+    /// it does not follow the order they are met in.
+    fn order(&self, other: &IntervalBound) -> Ordering {
+        self.value()
+            .zip(other.value())
+            .and_then(|(value, with)| value.cmp_number(&with))
+            .unwrap_or_else(|| {
+                (self.value_type, &self.encoded).cmp(&(other.value_type, &other.encoded))
+            })
+    }
+}
+
+/// Whether `literal` bounds nothing on its side: the infinity at the end
+/// of it, `inf` above or `-inf` below. Every number lies on that side of
+/// it, an infinity of that sign included under `<=`/`>=` and every other
+/// number under `<`/`>`, and the interval is advisory (enforcement is the
+/// comparison's), so such a bound is no bound.
+pub(crate) fn unbounding(literal: &Value, lower: bool) -> bool {
+    matches!(literal, Value::Float(float)
+        if float.is_infinite() && float.is_sign_negative() == lower)
+}
+
+impl Interval {
+    /// This interval without a bound at the infinity that ends its side
+    /// (see [`unbounding`]): `{int} <= inf` is `{int}`. `None` when no
+    /// bound is left. An infinity at the other end, `>= inf` or `< -inf`,
+    /// is a bound, and is kept.
+    fn without_unbounding(self) -> Option<Interval> {
+        let open = |bound: &IntervalBound, lower: bool| {
+            bound
+                .value()
+                .is_some_and(|literal| unbounding(&literal, lower))
+        };
+        let lower = self.lower.filter(|bound| !open(bound, true));
+        let upper = self.upper.filter(|bound| !open(bound, false));
+        (lower.is_some() || upper.is_some()).then_some(Interval { lower, upper })
+    }
+
+    /// The interval a single comparison proves: one bound of one side.
+    fn bound(bound: IntervalBound, lower: bool) -> Interval {
+        let (lower, upper) = match lower {
+            true => (Some(bound), None),
+            false => (None, Some(bound)),
+        };
+        Interval { lower, upper }
+    }
+
+    /// Meet: the conjunction. The higher lower bound and the lower upper
+    /// bound win, numbers compared by value whatever their types, so the
+    /// natural 4 and the integer -4 bound from above as -4 does.
+    ///
+    /// Each side of the meet is one of the bounds met, picked by a total
+    /// order: intervals met in any order, and any number of times, meet in
+    /// one interval, and typing a rule, which meets intervals until nothing
+    /// narrows, ends.
+    fn meet(&self, other: &Interval) -> Interval {
+        let side = |a: &Option<IntervalBound>, b: &Option<IntervalBound>, prefer| match (a, b) {
+            (Some(a), Some(b)) => Some(pick(a, b, prefer, true)),
+            (Some(bound), None) | (None, Some(bound)) => Some(bound.clone()),
+            (None, None) => None,
+        };
+        Interval {
+            lower: side(&self.lower, &other.lower, Ordering::Greater),
+            upper: side(&self.upper, &other.upper, Ordering::Less),
+        }
+    }
+
+    /// Join: the weakest interval both sides imply, the convex hull. Two
+    /// bounds of different types share none.
+    fn join(&self, other: &Interval) -> Option<Interval> {
+        let side = |a: &Option<IntervalBound>, b: &Option<IntervalBound>, prefer| match (a, b) {
+            (Some(a), Some(b)) if a.value_type == b.value_type => Some(pick(a, b, prefer, false)),
+            _ => None,
+        };
+        let lower = side(&self.lower, &other.lower, Ordering::Less);
+        let upper = side(&self.upper, &other.upper, Ordering::Greater);
+        (lower.is_some() || upper.is_some()).then_some(Interval { lower, upper })
+    }
+
+    /// True when `other` implies `self`: `other`'s bounds sit within
+    /// `self`'s. Conservative (bounds of different types are treated as
+    /// unrelated), which only weakens subsumption, never soundness.
+    fn implied_by(&self, other: &Interval) -> bool {
+        let implied = |a: &Option<IntervalBound>, b: &Option<IntervalBound>, wider| match (a, b) {
+            (Some(a), Some(b)) => {
+                a.value_type == b.value_type
+                    && match a.encoded.cmp(&b.encoded) {
+                        Ordering::Equal => a.inclusive || !b.inclusive,
+                        order => order == wider,
+                    }
+            }
+            (Some(_), None) => false,
+            (None, _) => true,
+        };
+        implied(&self.lower, &other.lower, Ordering::Less)
+            && implied(&self.upper, &other.upper, Ordering::Greater)
+    }
+}
+
+/// Of two same-side bounds, the one that wins `prefer` (for a meet: the
+/// greater lower bound / the lesser upper bound; reversed for a join). Two
+/// at one value resolve by inclusivity: a meet (`strict`) admits the bound
+/// only if BOTH sides do; a join admits it if EITHER does. Of two numbers of
+/// different types at one value the lesser type is kept, so the pick is one
+/// whichever comes first.
 fn pick(a: &IntervalBound, b: &IntervalBound, prefer: Ordering, strict: bool) -> IntervalBound {
-    match a.encoded.cmp(&b.encoded) {
-        Ordering::Equal => IntervalBound {
-            encoded: a.encoded.clone(),
-            inclusive: if strict {
-                a.inclusive && b.inclusive
-            } else {
-                a.inclusive || b.inclusive
-            },
-        },
+    match a.order(b) {
+        Ordering::Equal => {
+            let kept = a.min(b);
+            IntervalBound {
+                inclusive: if strict {
+                    a.inclusive && b.inclusive
+                } else {
+                    a.inclusive || b.inclusive
+                },
+                ..kept.clone()
+            }
+        }
         ordering if ordering == prefer => a.clone(),
         _ => b.clone(),
     }
@@ -714,6 +999,14 @@ impl Refinement {
         }
     }
 
+    /// A listing-only refinement.
+    fn among(listed: BTreeSet<Entity>) -> Refinement {
+        Refinement {
+            among: Some(Arc::new(Among::Entities(listed))),
+            ..Refinement::default()
+        }
+    }
+
     /// `views` without the ones another in the set nests in: reading
     /// through `natural:8` already holds whatever `natural:16` would.
     fn narrowest(views: impl IntoIterator<Item = ValueType>) -> Views {
@@ -736,15 +1029,15 @@ impl Refinement {
             && self.interval.is_none()
             && self.name_shape.is_none()
             && self.views.is_empty()
+            && self.among.is_none()
     }
 
     /// Meet: the conjunction of both constraints. Two prefixes are
     /// jointly satisfiable iff one extends the other (the meet is
     /// the longer; disjoint prefixes admit nothing); conformance
     /// sets union — the value must satisfy both sides' concepts;
-    /// same-typed intervals intersect, and differently-typed ones
-    /// conservatively drop (the interval is advisory — see the field
-    /// doc — so a weaker meet is sound); name shapes must agree (an
+    /// intervals intersect, numbers of different types by value; listings intersect, and two that
+    /// share no entity admit nothing; name shapes must agree (an
     /// attribute name is a symbol or a position, never both, so
     /// conflicting shapes admit nothing).
     fn meet(&self, other: &Refinement) -> Option<Refinement> {
@@ -763,7 +1056,7 @@ impl Refinement {
         };
         let conforms = self.conforms.union(&other.conforms).cloned().collect();
         let interval = match (&self.interval, &other.interval) {
-            (Some(a), Some(b)) => a.meet(b).map(Box::new),
+            (Some(a), Some(b)) => Some(Box::new(a.meet(b))),
             (Some(interval), None) | (None, Some(interval)) => Some(interval.clone()),
             (None, None) => None,
         };
@@ -772,19 +1065,25 @@ impl Refinement {
             (a, b) => a.or(b),
         };
         let views = Self::narrowest(self.views.iter().chain(other.views.iter()));
+        let among = match (&self.among, &other.among) {
+            (Some(a), Some(b)) => Some(Arc::new(a.meet(b)?)),
+            (a, b) => a.as_ref().or(b.as_ref()).cloned(),
+        };
         Some(Refinement {
             prefix,
             conforms,
             interval,
             name_shape,
             views,
+            among,
         })
     }
 
     /// Join: the weakest constraint both sides imply — the longest
     /// common prefix (a side without one implies none), the
-    /// intersection of the conformance sets, and the name shape only
-    /// when both sides pin the same one. `None` when nothing remains
+    /// intersection of the conformance sets, the union of the listings
+    /// where both sides have one, and the name shape only when both sides
+    /// pin the same one. `None` when nothing remains
     /// (the join carries no refinement).
     fn join(&self, other: &Refinement) -> Option<Refinement> {
         let prefix = match (&self.prefix, &other.prefix) {
@@ -803,7 +1102,7 @@ impl Refinement {
             }
             _ => None,
         };
-        let conforms: BTreeSet<ConceptRef> = self
+        let conforms = self
             .conforms
             .intersection(&other.conforms)
             .cloned()
@@ -828,12 +1127,17 @@ impl Refinement {
                 }
             })
         }));
+        let among = match (&self.among, &other.among) {
+            (Some(a), Some(b)) => a.join(b).map(Arc::new),
+            _ => None,
+        };
         let joined = Refinement {
             prefix,
             conforms,
             interval,
             name_shape,
             views,
+            among,
         };
         if joined.is_empty() {
             None
@@ -865,7 +1169,13 @@ impl Refinement {
             .views
             .iter()
             .all(|mine| other.views.iter().any(|theirs| theirs.nests_in(mine)));
+        let among_implied = match (&self.among, &other.among) {
+            (Some(a), Some(b)) => a.holds(b),
+            (Some(_), None) => false,
+            (None, _) => true,
+        };
         prefix_implied
+            && among_implied
             && interval_implied
             && shape_implied
             && views_implied
@@ -873,8 +1183,8 @@ impl Refinement {
     }
 
     /// True when the value satisfies the row-locally checkable
-    /// halves of the refinement: the lexical prefix and the name
-    /// shape. Values without a lexical form satisfy no prefix; only
+    /// halves of the refinement: the lexical prefix, the listing and the
+    /// name shape. A value that is no entity is in no listing. Values without a lexical form satisfy no prefix; only
     /// an attribute value has a name half, and one whose halves do
     /// not parse under the strict domain/name vocabulary (a legacy
     /// shape like `person/display_name`) satisfies no shape rather
@@ -899,6 +1209,11 @@ impl Refinement {
                 return false;
             }
         }
+        if let Some(among) = &self.among
+            && !among.admits(value)
+        {
+            return false;
+        }
         self.views.iter().all(|view| view.holds(value))
     }
 }
@@ -921,7 +1236,29 @@ impl Display for Refinement {
             write!(f, "named-by {shape}")?;
             separate = true;
         }
-        for concept in &self.conforms {
+        match self.among.as_deref() {
+            Some(Among::Entities(listed)) => {
+                if separate {
+                    write!(f, " & ")?;
+                }
+                write!(f, "among")?;
+                for entity in listed {
+                    write!(f, " {entity}")?;
+                }
+                separate = true;
+            }
+            Some(Among::Shapes(shapes)) => {
+                for shape in shapes {
+                    if separate {
+                        write!(f, " & ")?;
+                    }
+                    write!(f, "shaped {shape}")?;
+                    separate = true;
+                }
+            }
+            None => {}
+        }
+        for concept in self.conforms.iter() {
             if separate {
                 write!(f, " & ")?;
             }
@@ -946,8 +1283,8 @@ impl Display for Refinement {
                         write!(f, " & ")?;
                     }
                     let relation = if bound.inclusive { inclusive } else { strict };
-                    match decode_value(interval.value_type, &bound.encoded) {
-                        Some((value, [])) => write!(f, "{relation} {value:?}")?,
+                    match bound.value() {
+                        Some(value) => write!(f, "{relation} {value:?}")?,
                         _ => write!(f, "{relation} <{} bytes>", bound.encoded.len())?,
                     }
                     *separate = true;
@@ -958,6 +1295,28 @@ impl Display for Refinement {
             side(&interval.upper, "<", "<=", &mut separate)?;
         }
         Ok(())
+    }
+}
+
+/// Whether a read declaring the type `read` over a relation reads what a
+/// rule head declaring `concluded` over it derives: a rule is found by
+/// the relation's identifier and type. A read declaring no type reads
+/// every type, as it reads stored facts of every type, and a head
+/// declaring none concludes what any read may take, its values read
+/// through the read's type one by one. Two types read each other where
+/// their value shapes meet (`composite:` and `map:`), and every number
+/// type reads every other, as a number read sees each number through
+/// its own type: numbers are one band.
+pub fn reads_concluded(read: Option<ValueType>, concluded: Option<ValueType>) -> bool {
+    match (read, concluded) {
+        (Some(read), Some(concluded)) => {
+            read == concluded
+                || (read.is_number() && concluded.is_number())
+                || Primitive::singleton(read)
+                    .intersect(Primitive::singleton(concluded))
+                    .is_some()
+        }
+        _ => true,
     }
 }
 
@@ -1032,13 +1391,40 @@ impl Type {
         }
     }
 
+    /// `value` as a head of this type holds it once the body gave it: one a
+    /// shape takes apart with each part read through the type the shape has
+    /// there, and the whole read as [`Self::view`] reads it. `None` where the
+    /// head holds nothing of it.
+    pub fn concluding(&self, value: Value) -> Option<Value> {
+        let value = match self.refinement().and_then(|held| held.among.as_deref()) {
+            // The parts are read first: as stored, a `3.5` is of no shape with
+            // an integer there.
+            Some(Among::Shapes(shapes)) => {
+                (shapes.iter()).try_fold(value, |value, shape| shape.reading(&value))?
+            }
+            _ => value,
+        };
+        self.view(value)
+    }
+
     /// Whether `value` is a decimal past the place limit and this type reads
     /// numbers only as decimals or integers, which omit it on every peer.
     /// No commit writes one, so it is a peer's; a type that also reads
     /// floats sees it. TODO(#1159): report it as set aside, not only omit it.
+    #[inline]
     pub(crate) fn omits_past_place_limit(&self, value: &Value) -> bool {
-        matches!(value, Value::Decimal(n) if n.exceeds_decimal_places())
-            && !self.primitive_part().contains(ValueType::Float)
+        match value {
+            Value::Decimal(decimal) => self.omits_decimal(decimal),
+            _ => false,
+        }
+    }
+
+    // Out of line and cold: a decimal is rare on a read, and keeping the
+    // check out of `view` and `admits` keeps them small enough to inline.
+    #[cold]
+    #[inline(never)]
+    fn omits_decimal(&self, decimal: &dialog_number::Number) -> bool {
+        decimal.exceeds_decimal_places() && !self.primitive_part().contains(ValueType::Float)
     }
 
     /// Whether a variable of this type reads `value` at all: as it is,
@@ -1051,9 +1437,76 @@ impl Type {
             || self.view(value.clone()).is_some()
     }
 
+    /// The sized number type this type reads its numbers through, a sized
+    /// natural or integer, `natural:8` or `integer:16`, if it reads them through
+    /// one: a number it reads is that type's value of it, a number past
+    /// a sized integer's range none. An unrefined type reads through
+    /// none.
+    pub(crate) fn sized_view(&self) -> Option<ValueType> {
+        match self {
+            Type::Primitive(_) => None,
+            // A sized number type only: `decimal:N` is checked by the
+            // decimal precision rules, which require explicit rounding.
+            Type::Refined(_, refinement) => refinement
+                .views
+                .iter()
+                .find(|view| view.is_view() && !matches!(view, ValueType::DecimalPlaces(_))),
+        }
+    }
+
+    /// The type of what is stored that this one reads: the types of value and
+    /// the number types it reads them through. Whatever else it asks of a
+    /// value is left out, and so is absence.
+    pub(crate) fn stored(&self) -> Self {
+        match self.clone().required() {
+            Type::Refined(primitive, refinement) if !refinement.views.is_empty() => {
+                let views = refinement.views;
+                Type::Refined(
+                    primitive,
+                    Refinement {
+                        views,
+                        ..Refinement::default()
+                    },
+                )
+            }
+            Type::Refined(primitive, _) | Type::Primitive(primitive) => Type::Primitive(primitive),
+        }
+    }
+
+    /// This type without any comparison interval: range pushdown for an
+    /// interval is decided separately by `ConceptQuery::bounds` (which
+    /// checks `pushes_interval`), whereas every other part of the type
+    /// (primitive membership, sized views, prefix, name shape, conformance)
+    /// can narrow an inner concept scan directly.
+    pub(crate) fn without_interval(&self) -> Self {
+        match self {
+            Type::Primitive(primitive) => Type::Primitive(*primitive),
+            Type::Refined(primitive, refinement) if refinement.interval.is_some() => {
+                let mut stripped = refinement.clone();
+                stripped.interval = None;
+                if stripped.is_empty() {
+                    Type::Primitive(*primitive)
+                } else {
+                    Type::Refined(*primitive, stripped)
+                }
+            }
+            other => other.clone(),
+        }
+    }
+
+    /// Whether this type reads every number as a float, the natural
+    /// 2^53 + 1 as 2^53. A number written out is compared with what such a
+    /// type reads as the value the type would read of it. The literal
+    /// adapts as written to every other type.
+    pub(crate) fn reads_floats(&self) -> bool {
+        self.primitive_part().required() == Primitive::from(ValueType::Float)
+    }
+
     /// True when the given runtime value inhabits this type: the
     /// value's data type is a member of the primitive part, and the
     /// refinement (if any) admits the value itself.
+    // Asked of every row a read finds: a call here is one more for each.
+    #[inline]
     pub fn admits(&self, value: &Value) -> bool {
         if !self.primitive_part().contains(value.data_type()) || self.omits_past_place_limit(value)
         {
@@ -1115,10 +1568,27 @@ impl Type {
     /// no member could be comparable — an empty meet. A
     /// non-comparable bound value is no constraint and returns the
     /// type unchanged (the comparison itself will filter every row).
+    ///
+    /// An infinity at the end of its side (`inf` above, `-inf` below)
+    /// bounds nothing: the membership narrows as for any number, and no
+    /// interval is added, so `int <= inf` is `int`. An infinity at the
+    /// other end (`int >= inf`) is a bound like any other.
     pub fn with_interval(self, bound: &Value, inclusive: bool, lower: bool) -> Option<Type> {
         let value_type = bound.data_type();
         if !Primitive::COMPARABLE.contains(value_type) {
             return Some(self);
+        }
+        if unbounding(bound, lower) {
+            let membership = self
+                .primitive_part()
+                .intersect(Primitive::NUMBERS.union(Primitive::NOTHING))?;
+            if membership.required().is_empty() {
+                return None;
+            }
+            return Some(match self {
+                Type::Refined(_, refinement) => Type::Refined(membership, refinement),
+                Type::Primitive(_) => Type::Primitive(membership),
+            });
         }
         // A numeric literal adapts to each row's numeric type, so any
         // numeric member may still match; a non-numeric literal never
@@ -1135,7 +1605,12 @@ impl Type {
         if membership.required().is_empty() {
             return None;
         }
-        let interval = Interval::bound(value_type, encode_value_owned(bound), inclusive, lower);
+        let bound = IntervalBound {
+            value_type,
+            encoded: encode_value_owned(bound),
+            inclusive,
+        };
+        let interval = Interval::bound(bound, lower);
         let refinement = match &self {
             Type::Refined(_, existing) => existing.meet(&Refinement::interval(interval))?,
             _ => Refinement::interval(interval),
@@ -1167,6 +1642,175 @@ impl Type {
         Some(Type::Refined(membership, refinement))
     }
 
+    /// Whether this type says which values it is of, beyond their kind, as
+    /// it is written: it lists the entities they are among
+    /// ([`Refinement::among`]) or states a record ([`Self::record`]). A shape
+    /// that a rule's premises say is not written.
+    pub(crate) fn lists(&self) -> bool {
+        match self.refinement().and_then(|held| held.among.as_deref()) {
+            Some(Among::Entities(_)) => true,
+            Some(Among::Shapes(shapes)) => shapes.iter().any(|shape| !shape.stated().is_empty()),
+            None => false,
+        }
+    }
+
+    /// Constrain this type's values to the entities of `listed`.
+    ///
+    /// The membership narrows to Entity (the `Nothing` bit, if present,
+    /// rides along). `None` when nothing is left: `listed` is empty, the
+    /// membership excludes Entity, or an existing listing shares no
+    /// entity with this one.
+    pub fn with_among(self, listed: impl IntoIterator<Item = Entity>) -> Option<Type> {
+        let listed: BTreeSet<Entity> = listed.into_iter().collect();
+        let membership = self
+            .primitive_part()
+            .intersect(Primitive::from(ValueType::Entity).union(Primitive::NOTHING))?;
+        if listed.is_empty() || membership.required().is_empty() {
+            return None;
+        }
+        let refinement = match &self {
+            Type::Refined(_, existing) => existing.meet(&Refinement::among(listed))?,
+            Type::Primitive(_) => Refinement::among(listed),
+        };
+        Some(Type::Refined(membership, refinement))
+    }
+
+    /// The type of the records that hold, under each key of `members`, a
+    /// value of its type, or none where that type admits absence. A record
+    /// with entries besides these is one too.
+    pub fn record(
+        members: impl IntoIterator<Item = (Value, Type)>,
+    ) -> Result<Type, MapPatternError> {
+        let shape = ValueShape::record(members)?;
+        let map = Primitive::from(ValueType::Map);
+        let shapes = BTreeSet::from([Arc::new(shape)]);
+        Ok(Type::Refined(
+            map,
+            Refinement {
+                among: Some(Arc::new(Among::Shapes(shapes))),
+                ..Refinement::default()
+            },
+        ))
+    }
+
+    /// The members of the record this type states ([`Self::record`]), in the
+    /// order a map holds their keys. `None` where it states none, or several.
+    pub fn stated_record(&self) -> Option<&[(Value, Type)]> {
+        let Some(Among::Shapes(shapes)) = self.refinement()?.among.as_deref() else {
+            return None;
+        };
+        let mut stated = shapes.iter().filter(|shape| !shape.stated().is_empty());
+        let one = stated.next()?;
+        stated.next().is_none().then(|| one.stated())
+    }
+
+    /// Constrain this type's values to those of `shape`. `None` where this
+    /// type holds no value of its kind.
+    pub(crate) fn with_shape(self, shape: Arc<ValueShape>) -> Option<Type> {
+        self.with_shapes(&Arc::new(Among::Shapes(BTreeSet::from([shape]))))
+    }
+
+    /// Constrain this type's values to those of every shape of `among`,
+    /// which is shared by each type it is given to.
+    pub(crate) fn with_shapes(self, among: &Arc<Among>) -> Option<Type> {
+        let Among::Shapes(shapes) = among.as_ref() else {
+            return None;
+        };
+        let membership = shapes
+            .iter()
+            .try_fold(self.primitive_part(), |membership, shape| {
+                membership.intersect(shape.membership().union(Primitive::NOTHING))
+            })?;
+        if membership.required().is_empty() {
+            return None;
+        }
+        let shaped = Refinement {
+            among: Some(among.clone()),
+            ..Refinement::default()
+        };
+        let refinement = match &self {
+            Type::Refined(_, existing) => existing.meet(&shaped)?,
+            Type::Primitive(_) => shaped,
+        };
+        Some(Type::Refined(membership, refinement))
+    }
+
+    /// How many leaves the shapes of this type look at, at most, to tell
+    /// whether a value is of them.
+    pub(crate) fn shape_checks(&self) -> usize {
+        match self.refinement().and_then(|held| held.among.as_deref()) {
+            Some(Among::Shapes(shapes)) => shapes
+                .iter()
+                .fold(0, |checks, shape| checks.saturating_add(shape.checks())),
+            _ => 0,
+        }
+    }
+
+    /// This type of values of any shape.
+    pub(crate) fn without_shapes(&self) -> Self {
+        match self {
+            Type::Refined(primitive, refinement) if self.has_shape() => {
+                let mut open = refinement.clone();
+                open.among = None;
+                match open.is_empty() {
+                    true => Type::Primitive(*primitive),
+                    false => Type::Refined(*primitive, open),
+                }
+            }
+            other => other.clone(),
+        }
+    }
+
+    /// This type with no shape but those of the records it states
+    /// ([`ValueShape::record`]).
+    pub(crate) fn of_stated_shapes(&self) -> Self {
+        let stated: BTreeSet<_> = match self.refinement().and_then(|held| held.among.as_deref()) {
+            Some(Among::Shapes(shapes)) => shapes
+                .iter()
+                .filter(|shape| !shape.stated().is_empty())
+                .cloned()
+                .collect(),
+            _ => return self.clone(),
+        };
+        let open = self.without_shapes();
+        match stated.is_empty() {
+            true => open,
+            false => open
+                .with_shapes(&Arc::new(Among::Shapes(stated)))
+                .unwrap_or_else(|| self.clone()),
+        }
+    }
+
+    /// Whether this type is of the values of a shape ([`ValueShape`]).
+    pub(crate) fn has_shape(&self) -> bool {
+        self.refinement()
+            .is_some_and(|held| matches!(held.among.as_deref(), Some(Among::Shapes(_))))
+    }
+
+    /// The type of the values of the shape of `pattern`, a map, a tuple or a
+    /// list.
+    pub(crate) fn shaped(pattern: &Pattern) -> Option<Type> {
+        Type::from(Primitive::ALL).with_shape(Arc::new(ValueShape::of(pattern)))
+    }
+
+    /// The type of the values that are elected among where `value` is asked
+    /// for: every number for a number, whatever type holds it (#1145), those
+    /// of its shape for a map, a tuple or a list, and else those of its own
+    /// type.
+    pub(crate) fn of_equal(value: &Value) -> Type {
+        let own = value.data_type();
+        if own.is_number() {
+            return Type::Primitive(Primitive::NUMBERS);
+        }
+        let held = Type::from(own);
+        match value {
+            Value::Composite(composite) => Pattern::holding(composite)
+                .and_then(|pattern| held.clone().with_shape(Arc::new(ValueShape::of(&pattern))))
+                .unwrap_or(held),
+            _ => held,
+        }
+    }
+
     /// Constrain this type's values to attributes whose name half
     /// has the given shape — symbols for a dictionary's entries,
     /// positions for an ordered relation's members.
@@ -1191,6 +1835,28 @@ impl Type {
         Some(Type::Refined(membership, refinement))
     }
 
+    /// This type without a bound at the infinity that ends its side
+    /// (`<= inf`, `< inf`, `>= -inf`, `> -inf`), which bounds nothing (see
+    /// [`Type::with_interval`]): a type a release before this one stored
+    /// so is read as the type without that bound. Unrefined when nothing
+    /// else refines it.
+    pub(crate) fn without_unbounding(self) -> Type {
+        match self {
+            Type::Refined(primitive, mut refinement) => {
+                refinement.interval = refinement
+                    .interval
+                    .and_then(|interval| interval.without_unbounding())
+                    .map(Box::new);
+                if refinement.is_empty() {
+                    Type::Primitive(primitive)
+                } else {
+                    Type::Refined(primitive, refinement)
+                }
+            }
+            unrefined => unrefined,
+        }
+    }
+
     /// The refinement layered onto this type, if any.
     pub fn refinement(&self) -> Option<&Refinement> {
         match self {
@@ -1209,7 +1875,7 @@ impl Type {
         let Some(lower) = &interval.lower else {
             return false;
         };
-        let Some((bound, _)) = decode_value(interval.value_type, &lower.encoded) else {
+        let Some(bound) = lower.value() else {
             return false;
         };
         match bound {
@@ -1258,6 +1924,107 @@ impl Type {
         }
     }
 
+    /// `written`, a number written out, as a value of this type, where the
+    /// type holds it: a float the float nearest it, and every other type that
+    /// number alone, so a natural holds no `1.5` and a `natural:8` no `300`.
+    /// A type of several number types holds what one of them does. A stored
+    /// `1.5` is another thing: a natural reads it, as `1`.
+    pub(crate) fn holds_written(&self, written: &Value) -> Option<Value> {
+        let read = self.view(written.clone())?;
+        if read.same_number(written) {
+            return Some(read);
+        }
+        // Read through the first number type it lists, the number is another.
+        // A float is last, which holds the one nearest the number.
+        [
+            ValueType::SignedInt,
+            ValueType::UnsignedInt,
+            ValueType::Decimal,
+            ValueType::Float,
+        ]
+        .into_iter()
+        .filter(|number| self.primitive_part().contains(*number))
+        .find_map(|number| {
+            let held = written.clone().viewed_as(number)?;
+            let held = (held.data_type() == number).then_some(held)?;
+            let nearest = number == ValueType::Float || held.same_number(written);
+            (nearest && self.view(held.clone())? == held).then_some(held)
+        })
+    }
+
+    /// What this type reads a number as and nothing else of it: its number
+    /// types and the sized ones it reads through. `None` where it holds none.
+    pub(crate) fn number_reading(&self) -> Option<Type> {
+        let numbers = self.primitive_part().intersect(Primitive::NUMBERS)?;
+        let views = self.refinement().map(|refinement| &refinement.views);
+        Some(match views.filter(|views| !views.is_empty()) {
+            // A sized type reads a number the same whichever number types it
+            // is met with.
+            Some(views) => Type::Refined(
+                Primitive::NUMBERS,
+                Refinement {
+                    views: *views,
+                    ..Refinement::default()
+                },
+            ),
+            None => Type::Primitive(numbers),
+        })
+    }
+
+    /// This type with every number, each read as it is stored: its other
+    /// members and refinements stay, and what it reads a number through goes.
+    pub(crate) fn reading_every_number(&self) -> Type {
+        let primitive = self.primitive_part().union(Primitive::NUMBERS);
+        match self.refinement() {
+            Some(refinement) => {
+                let refinement = Refinement {
+                    views: Views::default(),
+                    ..refinement.clone()
+                };
+                match refinement.is_empty() {
+                    true => Type::Primitive(primitive),
+                    false => Type::Refined(primitive, refinement),
+                }
+            }
+            None => Type::Primitive(primitive),
+        }
+    }
+
+    /// This type within the range of the stored numbers that `sized`, a sized
+    /// whole number type, reads. A fraction reads as the whole number below
+    /// it, so the range is from the least number of the type up to the one
+    /// past its greatest: `natural:8` reads `255.9` and not `-0.5`, which
+    /// reads as `-1`. A type of another kind has no range, and adds none.
+    pub(crate) fn within_range_of(self, sized: &Type) -> Type {
+        let (least, past) = match sized.sized_view() {
+            Some(ValueType::U8) => (Value::UnsignedInt(0), Some(Value::UnsignedInt(1 << 8))),
+            Some(ValueType::U16) => (Value::UnsignedInt(0), Some(Value::UnsignedInt(1 << 16))),
+            Some(ValueType::U32) => (Value::UnsignedInt(0), Some(Value::UnsignedInt(1 << 32))),
+            Some(ValueType::U64) => (Value::UnsignedInt(0), Some(Value::UnsignedInt(1 << 64))),
+            Some(ValueType::U128) => (Value::UnsignedInt(0), None),
+            Some(ValueType::I8) => (Value::SignedInt(-(1 << 7)), Some(Value::SignedInt(1 << 7))),
+            Some(ValueType::I16) => (
+                Value::SignedInt(-(1 << 15)),
+                Some(Value::SignedInt(1 << 15)),
+            ),
+            Some(ValueType::I32) => (
+                Value::SignedInt(-(1 << 31)),
+                Some(Value::SignedInt(1 << 31)),
+            ),
+            Some(ValueType::I64) => (
+                Value::SignedInt(-(1 << 63)),
+                Some(Value::SignedInt(1 << 63)),
+            ),
+            _ => return self,
+        };
+        let within = self.clone().with_interval(&least, true, true);
+        let within = match past {
+            Some(past) => within.and_then(|kind| kind.with_interval(&past, false, false)),
+            None => within,
+        };
+        within.unwrap_or(self)
+    }
+
     /// Set intersection: the meet of both memberships and both
     /// refinements. Returns `None` when the result is empty: no
     /// admissible shapes survive.
@@ -1266,15 +2033,38 @@ impl Type {
     /// conjunction. Two refined sides must have jointly
     /// satisfiable refinements.
     pub fn intersect(&self, other: &Type) -> Option<Type> {
-        let p = self.primitive_part().intersect(other.primitive_part())?;
+        self.meet_with(other, Primitive::intersect)
+    }
+
+    /// [`Self::intersect`] with memberships met as sets of values
+    /// ([`Primitive::meet_values`]): a natural read and an integer read
+    /// of one value meet as a natural.
+    pub fn meet_values(&self, other: &Type) -> Option<Type> {
+        self.meet_with(other, Primitive::meet_values)
+    }
+
+    fn meet_with(
+        &self,
+        other: &Type,
+        meet: fn(Primitive, Primitive) -> Option<Primitive>,
+    ) -> Option<Type> {
+        let p = meet(self.primitive_part(), other.primitive_part())?;
+        // A refinement says nothing of a value that is missing.
+        if p == Primitive::NOTHING {
+            return Some(Type::nothing());
+        }
         let refinement = match (self.refinement(), other.refinement()) {
-            (Some(a), Some(b)) => Some(a.meet(b)?),
+            (Some(a), Some(b)) => match a.meet(b) {
+                Some(met) => Some(met),
+                // No value satisfies both, but where each may be missing
+                // that is in both.
+                None => return p.contains_nothing().then(Type::nothing),
+            },
             (Some(r), None) | (None, Some(r)) => Some(r.clone()),
             (None, None) => None,
         };
         Some(match refinement {
-            // A meet can leave nothing behind (mixed-type intervals drop
-            // conservatively); uphold the never-empty refinement invariant.
+            // Uphold the never-empty refinement invariant.
             Some(refinement) if !refinement.is_empty() => Type::Refined(p, refinement),
             _ => Type::Primitive(p),
         })
@@ -1342,6 +2132,7 @@ impl Type {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dialog_corpus::SizedFloat;
     use std::collections::hash_map::DefaultHasher;
     use std::hash::{Hash, Hasher};
 
@@ -1364,10 +2155,10 @@ mod tests {
         assert_eq!(Views::SIZED.to_vec(), sized);
         let all = Views::from_iter(sized.iter().copied());
         assert_eq!(all.iter().collect::<Vec<_>>(), sized);
-        let some = Views::from_iter([ValueType::U16, ValueType::F64]);
+        let some = Views::from_iter([ValueType::U16, ValueType::I8]);
         assert_eq!(
             some.iter().collect::<Vec<_>>(),
-            [ValueType::U16, ValueType::F64]
+            [ValueType::U16, ValueType::I8]
         );
     }
 
@@ -1513,28 +2304,38 @@ mod tests {
         assert!(unchanged.refinement().is_none());
     }
 
-    /// Differently-typed intervals cannot be compared without per-row
-    /// literal adaptation, so the lattice treats them conservatively:
-    /// the meet keeps neither (weaker is sound — enforcement lives with
-    /// the comparison premises) and inclusion says "unrelated".
+    /// Bounds of different number types meet by value, each kept as it was
+    /// written, in any order and however often. Inclusion says such bounds
+    /// are unrelated.
     #[dialog_common::test]
-    fn it_drops_mixed_type_intervals_conservatively() {
-        let base = Type::from(Primitive::NUMERIC);
-        let ge_int = base
-            .clone()
-            .with_interval(&Value::UnsignedInt(1), true, true)
-            .unwrap();
-        let le_float = base
-            .clone()
-            .with_interval(&Value::Float(10.5), true, false)
-            .unwrap();
-
-        let met = ge_int.clone().intersect(&le_float).expect("compatible");
-        assert!(
-            met.refinement().is_none(),
-            "mixed-type intervals drop rather than conflict: {met}"
+    fn it_meets_bounds_of_different_number_types_by_value() {
+        let bounded = |bound: Value, inclusive: bool, lower: bool| {
+            Type::from(Primitive::NUMERIC)
+                .with_interval(&bound, inclusive, lower)
+                .expect("a number bounds numbers")
+        };
+        let natural = |bound| bounded(Value::UnsignedInt(bound), false, false);
+        let integer = |bound| bounded(Value::SignedInt(bound), true, false);
+        let from = bounded(Value::UnsignedInt(1), true, true);
+        let to = bounded(Value::Float(10.5), true, false);
+        let met = from.intersect(&to).expect("they meet");
+        assert_eq!(
+            met.refinement().map(ToString::to_string).as_deref(),
+            Some(">= UnsignedInt(1) & <= Float(10.5)")
         );
-        assert!(!ge_int.includes(&le_float));
+        assert!(!from.includes(&to));
+
+        for (one, other, least) in [
+            (natural(4), integer(-4), integer(-4)),
+            // At one value the strict bound is the lesser.
+            (integer(4), natural(4), natural(4)),
+        ] {
+            let met = one.intersect(&other).expect("they meet");
+            assert_eq!(met, other.intersect(&one).expect("they meet"));
+            assert_eq!(met, met.intersect(&one).expect("met again"));
+            assert_eq!(met, met.intersect(&other).expect("met again"));
+            assert_eq!(met.refinement(), least.refinement());
+        }
     }
 
     #[dialog_common::test]
@@ -1692,6 +2493,15 @@ mod tests {
         assert_eq!(Type::from(Primitive::NUMERIC).as_value_type(), None);
     }
 
+    /// A refinement stays within seven words. Each term a plan moves
+    /// holds one inline, so one constraint more, put beside the others,
+    /// would be paid by the rules that do not use it.
+    #[cfg(target_pointer_width = "64")]
+    #[dialog_common::test]
+    fn it_keeps_a_refinement_within_seven_words() {
+        assert!(size_of::<Refinement>() <= 56);
+    }
+
     /// `with_prefix` narrows membership to the TEXTUAL kinds and
     /// attaches the refinement; non-textual membership is an empty
     /// meet.
@@ -1715,6 +2525,29 @@ mod tests {
             Some(Type::from(ValueType::String)),
             "an empty prefix is no refinement"
         );
+    }
+
+    /// Two refinements that no value satisfies leave nothing in both types,
+    /// but where each admits a missing value that is in both. The order they
+    /// are met in is not told, nor what a third refines.
+    #[dialog_common::test]
+    fn refinements_that_exclude_each_other_meet_where_both_may_be_missing() {
+        let named = |prefix: &str| Type::from(ValueType::Entity).with_prefix(prefix).unwrap();
+        let (a, b, c) = (named("a:"), named("b:"), named("c:"));
+        let missing = |it: &Type| it.clone().optional();
+        for meet in [Type::intersect, Type::meet_values] {
+            assert_eq!(meet(&a, &b), None);
+            assert_eq!(meet(&missing(&a), &b), None);
+            assert_eq!(meet(&a, &missing(&b)), None);
+            let met = meet(&missing(&a), &missing(&b));
+            assert_eq!(met, Some(Type::nothing()));
+            assert_eq!(meet(&missing(&b), &missing(&a)), met);
+            for third in [&a, &b, &c] {
+                let third = missing(third);
+                assert_eq!(meet(&Type::nothing(), &third), met);
+                assert_eq!(meet(&third, &Type::nothing()), met);
+            }
+        }
     }
 
     /// The meet of two refined types takes the stronger prefix;
@@ -2118,12 +2951,6 @@ mod tests {
         assert_eq!(narrow, p(ValueType::U8));
         assert!(p(ValueType::U16).includes(&p(ValueType::U8)));
         assert!(!p(ValueType::U8).includes(&p(ValueType::U16)));
-
-        // `float:32` rounds what it reads.
-        assert_eq!(
-            p(ValueType::F32).view(Value::Float(0.1)),
-            Some(Value::Float(f64::from(0.1f32)))
-        );
     }
 
     /// Views survive the kind wire format.
@@ -2131,7 +2958,6 @@ mod tests {
     fn views_round_trip_through_the_wire() {
         for kind in [
             p(ValueType::U8),
-            p(ValueType::F32),
             p(ValueType::U16)
                 .intersect(&p(ValueType::I8))
                 .expect("overlap"),
@@ -2139,5 +2965,21 @@ mod tests {
             let json = wire::encode(&kind);
             assert_eq!(wire::decode(&json).expect("decodes"), kind, "{json}");
         }
+    }
+
+    /// The sized floats earlier releases wrote are read as `float:`, as a
+    /// type and among the views of one, and a type that sizes nothing is
+    /// no view.
+    #[dialog_common::test]
+    fn it_reads_the_sized_floats_of_earlier_releases() -> Result<(), serde_json::Error> {
+        for sized in [SizedFloat::Single, SizedFloat::Double] {
+            let views: Views = serde_json::from_value(serde_json::json!([sized.uri()]))?;
+            assert!(views.is_empty());
+            let kind: ValueType = serde_json::from_value(serde_json::json!(sized.uri()))?;
+            assert_eq!(kind, ValueType::Float);
+        }
+        let text: Result<Views, _> = serde_json::from_value(serde_json::json!(["text:"]));
+        assert!(text.is_err_and(|error| error.to_string().contains("not a sized number type")));
+        Ok(())
     }
 }

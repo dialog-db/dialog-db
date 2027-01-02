@@ -15,13 +15,13 @@
 //!
 //! `Secret` storage remains the IndexedDb provider's job on the web.
 
-use super::FileSystem;
+use super::{FileSystem, FileSystemError, Swap};
 use dialog_capability::{Capability, Provider};
 use dialog_credentials::Credential;
 use dialog_effects::credential::prelude::{
-    LoadCredentialExt, RetractCredentialExt, SaveCredentialExt,
+    CreateCredentialExt, LoadCredentialExt, RetractCredentialExt, SaveCredentialExt,
 };
-use dialog_effects::credential::{CredentialError, Load, Retract, Save};
+use dialog_effects::credential::{Create, CredentialError, Load, Retract, Save};
 
 const CREDENTIAL: &str = "credential";
 const KEY: &str = "key";
@@ -40,7 +40,24 @@ impl Provider<Load<Credential>> for FileSystem {
         input: Capability<Load<Credential>>,
     ) -> Result<Credential, CredentialError> {
         let bytes = self.credential_key(input.address())?.read().await?;
+        // A file is there before its contents are: an empty one is a write
+        // that has not finished, or never will, and keeps nothing.
+        if bytes.is_empty() {
+            return Err(CredentialError::NotFound(input.address().to_string()));
+        }
         Credential::identity(&bytes).map_err(|e| CredentialError::Corrupted(e.to_string()))
+    }
+}
+
+#[dialog_capability::provider]
+impl Provider<Create<Credential>> for FileSystem {
+    async fn execute(&self, input: Capability<Create<Credential>>) -> Result<(), CredentialError> {
+        let handle = self.credential_key(input.address())?;
+        let bytes = input.credential().to_identity_bytes();
+        if !handle.create_atomic(&bytes).await? {
+            return Err(CredentialError::AlreadyExists(input.address().to_string()));
+        }
+        Ok(())
     }
 }
 
@@ -50,7 +67,11 @@ impl Provider<Save<Credential>> for FileSystem {
         // Only the public identity is persisted; a non-extractable web signer
         // cannot be stored, and the identity is all the FS layout needs.
         let bytes = input.credential().to_identity_bytes();
-        self.credential_key(input.address())?.write(&bytes).await?;
+        // As one step, and a retract too: neither lands over a later one that
+        // succeeded where its caller gives up.
+        self.credential_key(input.address())?
+            .swap(move |_| Ok::<_, FileSystemError>((Swap::Put(bytes), ())))
+            .await?;
         Ok(())
     }
 }
@@ -58,7 +79,9 @@ impl Provider<Save<Credential>> for FileSystem {
 #[dialog_capability::provider]
 impl Provider<Retract<Credential>> for FileSystem {
     async fn execute(&self, input: Capability<Retract<Credential>>) -> Result<(), CredentialError> {
-        self.credential_key(input.address())?.remove().await?;
+        self.credential_key(input.address())?
+            .swap(|_| Ok::<_, FileSystemError>((Swap::Remove, ())))
+            .await?;
         Ok(())
     }
 }

@@ -1,6 +1,8 @@
 use core::pin::Pin;
 
-use crate::selection::Selection;
+use crate::Value;
+use crate::concept::query::nesting::Descent;
+use crate::selection::{Match, Selection};
 use crate::stream::{fork_stream, stream_select};
 use crate::try_stream;
 use crate::type_system::Type as Kind;
@@ -69,6 +71,86 @@ impl Disjunction {
         }
     }
 
+    /// Whether [`ranges_widely`](Self::ranges_widely) is worth asking. See
+    /// [`Conjunction::may_range_widely`].
+    pub(crate) fn may_range_widely(&self, whole: &Self, base: &Match) -> bool {
+        match (self.conjunctions().first(), whole.conjunctions().first()) {
+            (Some(ranged), Some(whole)) => ranged.may_range_widely(whole, base),
+            _ => false,
+        }
+    }
+
+    /// Whether the first alternative, the one [`bounded`](Self::bounded)
+    /// ranges, does better as `whole` has it. See
+    /// [`Conjunction::ranges_widely`].
+    pub(crate) async fn ranges_widely<'a, Env>(
+        &self,
+        whole: &Self,
+        base: &Match,
+        env: &'a Env,
+    ) -> bool
+    where
+        Env: crate::Scope<'a>,
+    {
+        match (self.conjunctions().first(), whole.conjunctions().first()) {
+            (Some(ranged), Some(whole)) => ranged.ranges_widely(whole, base, env).await,
+            _ => false,
+        }
+    }
+
+    /// This disjunction with `narrowed` stated on every alternative's scans
+    /// and nested concept reads. See [`Conjunction::narrowed`].
+    pub fn narrowed(&self, narrowed: &[(String, Kind)]) -> Self {
+        match self {
+            Self::Empty => Self::Empty,
+            Self::Solo(first) => Self::Solo(first.narrowed(narrowed)),
+            Self::Duet(first, second) => {
+                Self::Duet(first.narrowed(narrowed), second.narrowed(narrowed))
+            }
+            Self::Or(rest, last) => {
+                Self::Or(Box::new(rest.narrowed(narrowed)), last.narrowed(narrowed))
+            }
+        }
+    }
+
+    /// This disjunction asking what each alternative gathers for the entities
+    /// of `named` alone, or `None` where none gathers for one. See
+    /// [`Conjunction::gathering_for`].
+    pub(crate) fn gathering_for(&self, named: &[(&str, &Value)]) -> Option<Self> {
+        match self {
+            Self::Empty => None,
+            Self::Solo(first) => first.gathering_for(named).map(Self::Solo),
+            Self::Duet(one, other) => {
+                match (one.gathering_for(named), other.gathering_for(named)) {
+                    (None, None) => None,
+                    (first, second) => Some(Self::Duet(
+                        first.unwrap_or_else(|| one.clone()),
+                        second.unwrap_or_else(|| other.clone()),
+                    )),
+                }
+            }
+            Self::Or(rest, last) => match (rest.gathering_for(named), last.gathering_for(named)) {
+                (None, None) => None,
+                (rested, lasted) => Some(Self::Or(
+                    Box::new(rested.unwrap_or_else(|| (**rest).clone())),
+                    lasted.unwrap_or_else(|| last.clone()),
+                )),
+            },
+        }
+    }
+
+    /// This disjunction with the value of its first alternative's scan, the
+    /// one of the stored facts, read as it is stored. See
+    /// [`Conjunction::reading_stored`].
+    pub(crate) fn reading_stored(&self) -> Self {
+        match self {
+            Self::Empty => Self::Empty,
+            Self::Solo(first) => Self::Solo(first.reading_stored()),
+            Self::Duet(first, second) => Self::Duet(first.reading_stored(), second.clone()),
+            Self::Or(rest, last) => Self::Or(Box::new(rest.reading_stored()), last.clone()),
+        }
+    }
+
     /// Evaluate all alternatives, merging their result streams.
     ///
     /// Returns `Pin<Box<...>>` because Disjunction is recursive — Or holds a
@@ -82,11 +164,28 @@ impl Disjunction {
     where
         Env: crate::Scope<'a>,
     {
+        self.evaluate_within(selection, env, Descent::default())
+    }
+
+    /// [`evaluate`](Self::evaluate), the reads of the alternatives polled
+    /// on `descent`: that of the read whose rules these are (see
+    /// [`nesting`](crate::concept::query::nesting)).
+    pub(crate) fn evaluate_within<'a, Env, M: Selection + 'a>(
+        self,
+        selection: M,
+        env: &'a Env,
+        descent: Descent<'a>,
+    ) -> Pin<Box<dyn Selection + 'a>>
+    where
+        Env: crate::Scope<'a>,
+    {
         match self {
             Self::Empty => Box::pin(empty()),
-            Self::Solo(join) => Box::pin(join.evaluate(selection, env)),
-            Self::Duet(left, right) => Self::merge(Self::Solo(left), right, selection, env),
-            Self::Or(left, right) => Self::merge(*left, right, selection, env),
+            Self::Solo(join) => Box::pin(join.evaluate_within(selection, env, descent)),
+            Self::Duet(left, right) => {
+                Self::merge(Self::Solo(left), right, selection, env, descent)
+            }
+            Self::Or(left, right) => Self::merge(*left, right, selection, env, descent),
         }
     }
 }
@@ -105,6 +204,7 @@ impl Disjunction {
         right: Conjunction,
         selection: M,
         env: &'a Env,
+        descent: Descent<'a>,
     ) -> Pin<Box<dyn Selection + 'a>>
     where
         Env: crate::Scope<'a>,
@@ -112,8 +212,8 @@ impl Disjunction {
         Box::pin(try_stream! {
             let (left_input, right_input) = fork_stream(selection);
 
-            let left_output = left.evaluate(left_input, env);
-            let right_output = right.evaluate(right_input, env);
+            let left_output = left.evaluate_within(left_input, env, descent.clone());
+            let right_output = right.evaluate_within(right_input, env, descent);
 
             tokio::pin!(left_output);
             tokio::pin!(right_output);

@@ -367,6 +367,11 @@ pub fn check_failed_to_authorize_error(reason: CheckFailed) -> AuthorizeError {
 /// link, and the policy the chain admits. Answers with the chain, from
 /// which the invocation's subject, command and arguments are read.
 ///
+/// The invocation has to be addressed to its subject. Whoever answers it
+/// does so for the subject, not as itself, so any other audience is
+/// refused as [`AuthorizeError::InvalidAudience`]. That is a rule about
+/// the invocation alone; each delegation names whom it was issued to.
+///
 /// The one verification every UCAN access service runs, whether it then
 /// answers with a permit or performs the operation itself.
 ///
@@ -411,6 +416,12 @@ where
     let chain = InvocationChain::try_from(container).map_err(|e| AuthorizeError::Malformed {
         detail: e.to_string(),
     })?;
+    if chain.invocation.audience() != chain.subject() {
+        return Err(AuthorizeError::InvalidAudience {
+            claimed: chain.invocation.audience().clone(),
+            authorized: chain.subject().clone(),
+        });
+    }
     let resolver = PerformingResolver::new(resolver);
     let environment = Environment::new(chain.proof_store(), resolver, revocations);
     let context = VerificationContext::at(&environment, Some(at));

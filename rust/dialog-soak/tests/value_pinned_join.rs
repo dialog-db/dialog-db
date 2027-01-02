@@ -37,6 +37,7 @@ fn chain_and_requests(phases: &[PhaseReport], name: &str) -> Result<(u64, u64)> 
 /// rule body's, and `filtered`, where it is a concept query's own.
 #[tokio::test(start_paused = true)]
 async fn it_overlaps_the_entity_reads_of_a_value_pinned_join() -> Result<()> {
+    let _alone = crate::ALONE.lock().await;
     let vault = std::env::temp_dir().join("dialog-soak-value-pinned-join");
     let report = run(Scenario {
         kind: Kind::Join,

@@ -4,6 +4,7 @@ use std::collections::{HashSet, VecDeque};
 use std::marker::PhantomData;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::selector::Constrained;
 use crate::{DialogCorpusError, Entity, FactView, Selector, memory_layer};
@@ -59,7 +60,8 @@ pub struct Layered<'a> {
     /// [`memory:`](crate::MEMORY).
     pub layers: Vec<Entity>,
     /// The rows, in the order a [`Select`] of the same selector yields
-    /// them.
+    /// them. A claim is one a layer: a fact two layers hold is two rows,
+    /// where a [`Select`] yields one.
     pub rows: LayeredStream<'a>,
 }
 
@@ -97,6 +99,18 @@ impl<'a> Command for SelectIn<'a> {
 /// work (leaf frontiers, ranges a decision point may abandon).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Likelihood {
+    /// A lookup of a row the evaluation already holds, which it makes
+    /// itself once its reader asks for that row: no guess, so it is asked
+    /// for beside the others also where nothing is fetched on a guess. It
+    /// belongs to the evaluation that holds the row: only that one drives
+    /// it, and what is left of it ends with the evaluation. The ambient
+    /// [`PreloadQueue`] refuses it.
+    ///
+    /// An evaluation also asks so for the block a rule it reads lies in by
+    /// entity, where facts it reads next may lie. That one is a guess, and
+    /// whoever asks checks first that the ambient queue is
+    /// [`listening`](PreloadQueue::listening).
+    Needed,
     /// The evaluation will read this range unless it fails first.
     Likely,
     /// The evaluation may read this range; a decision point ahead may
@@ -109,7 +123,8 @@ impl From<Likelihood> for dialog_common::Priority {
     /// site, and a committed range before one a decision may abandon.
     fn from(likelihood: Likelihood) -> Self {
         match likelihood {
-            Likelihood::Likely => Self::Likely,
+            // The read being waited for goes first here too.
+            Likelihood::Needed | Likelihood::Likely => Self::Likely,
             Likelihood::Maybe => Self::Maybe,
         }
     }
@@ -138,6 +153,53 @@ pub struct Preload;
 impl Command for Preload {
     type Input = PreloadRequest;
     type Output = bool;
+}
+
+/// Command an evaluator performs before it looks ahead, to say how many rows
+/// it is to hold and learn what the env makes of the lookups of them.
+pub struct Lookahead;
+
+impl Command for Lookahead {
+    type Input = Holding;
+    type Output = Outlook;
+}
+
+/// How many rows a premise holds ahead of the one it reads for a reader that
+/// may stop: what it said it would hold the last time, and what it is to hold
+/// from now on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Holding {
+    /// What it said last, zero at first.
+    pub before: usize,
+    /// What it is to hold now, zero once it has ended, and once its reader took
+    /// so much that it no longer looks ahead with care: the rows it holds then
+    /// are rows its reader reads.
+    pub now: usize,
+    /// Its [`place`](Outlook::place), `None` until it is told one.
+    pub place: Option<usize>,
+}
+
+/// What an env makes of looking ahead ([`Lookahead`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Outlook {
+    /// What a hint of a lookup is taken as: [`Likelihood::Likely`] where
+    /// ranges are fetched on a guess, [`Likelihood::Needed`] where only
+    /// lookups of rows in hand are. `None` where hints are refused, or are
+    /// not worth making yet, as nothing that the evaluation, or the poll it
+    /// is a part of, read had to be fetched from a remote so far: an
+    /// evaluator may ask again.
+    pub likelihood: Option<Likelihood>,
+    /// The asking premise's place among those of the evaluation, in the order
+    /// they first asked. A premise asks once it has a row in hand, so one that
+    /// reads the rows of another comes after it.
+    pub place: usize,
+    /// How many rows the premises placed after the asking one hold ahead
+    /// between them. They may have taken as many from it.
+    pub held: usize,
+    /// Whether what the evaluation is a part of, the poll of a live query,
+    /// has asked a remote for something so far. `false` where the env was not
+    /// told when that began.
+    pub waited: bool,
 }
 
 /// Command acquiring the env's ambient speculative-fetch state: the
@@ -242,6 +304,7 @@ impl Rank {
 #[derive(Debug)]
 pub struct PreloadQueue {
     state: parking_lot::Mutex<QueueState>,
+    fetched: AtomicU64,
 }
 
 impl Default for PreloadQueue {
@@ -259,7 +322,19 @@ impl PreloadQueue {
                 likely: Rank::default(),
                 maybe: Rank::default(),
             }),
+            fetched: AtomicU64::new(0),
         }
+    }
+
+    /// Say that the env asks a remote for a block, whoever wants it.
+    pub fn fetch(&self) {
+        self.fetched.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// How many blocks the env has asked a remote for. A reader that finds
+    /// it as it was when it began has had all it read at hand.
+    pub fn fetched(&self) -> u64 {
+        self.fetched.load(Ordering::Relaxed)
     }
 
     /// Whether hints are acted on: the budget admits at least one job.
@@ -290,6 +365,8 @@ impl PreloadQueue {
             return false;
         }
         let rank = match request.likelihood {
+            // Whoever drives this queue next need not hold the row.
+            Likelihood::Needed => return false,
             Likelihood::Likely => &mut state.likely,
             Likelihood::Maybe => &mut state.maybe,
         };
@@ -400,6 +477,15 @@ mod tests {
         // what is pending, not what has run.
         assert!(queue.preload(hint("a/b", Likelihood::Likely)));
         assert_eq!(queue.pending(), 2);
+    }
+
+    /// A lookup of a row one evaluation holds is refused, whatever the
+    /// budget: another evaluation may be the next to drive this queue.
+    #[dialog_common::test]
+    fn it_refuses_a_lookup_of_a_row_an_evaluation_holds() {
+        let queue = PreloadQueue::default();
+        assert!(!queue.preload(hint("a/b", Likelihood::Needed)));
+        assert_eq!(queue.pending(), 0);
     }
 
     /// Past the pending limit the rank's oldest hint drops: hints

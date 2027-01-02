@@ -75,17 +75,18 @@ use std::future::Future;
 use std::mem;
 
 use dialog_common::{ConditionalSend, ConditionalSync};
-use dialog_corpus::{Changes, Statement};
+use dialog_corpus::{Changes, Overlaid, Statement};
 use dialog_query::attribute::query::all::AttributeQueryAll;
 use dialog_query::attribute::query::only::AttributeQueryOnly;
 use dialog_query::error::EvaluationError;
 use dialog_query::query::{Application, PremiseQuery};
 use dialog_query::reduce::{Reduce, ReduceEntry, Running};
 use dialog_query::selection::Match;
+use dialog_query::unmade::LimitsMet;
 use dialog_query::{ConceptQuery, Conclusion, DynamicAttributeQuery, Fold, FoldConclusion};
 
 use super::{Delta, Subscription};
-use crate::{Branch, OpenStackEnv, Stack};
+use crate::{Branch, Entry, OpenStackEnv, Stack};
 
 /// How many times one poll polls both inner subscriptions again when
 /// something they read moved while they were polled. Past it the poll
@@ -117,10 +118,17 @@ pub struct FoldSubscription<G: Application, Q: Application, I = Subscription<Q>>
     inputs: I,
     /// The group rows that hold, by key.
     held: Rows<G::Conclusion>,
-    /// Every input row, by the key of its group.
+    /// Every input row, by the key of its group. Empty for a fold over
+    /// one query, whose group rows are its inputs (see
+    /// [`joined`](Self::joined)).
     rows: Rows<Q::Conclusion>,
     /// The folded row each group last reported, by key.
     folded: HashMap<Vec<u8>, FoldConclusion>,
+    /// The limits met by each group left out because a value it folds to,
+    /// or its projection, is past one.
+    outgrown: HashMap<Vec<u8>, LimitsMet>,
+    /// What the last fresh evaluation of the whole fold left out.
+    whole: Vec<Entry>,
     /// The keys of groups a moved row is of, not yet folded again: kept
     /// across a poll that failed, so the next one folds them.
     pending: BTreeSet<Vec<u8>>,
@@ -313,7 +321,7 @@ where
     /// with different statements laid are different standing queries.
     pub fn with<S: Statement>(self, statement: S) -> Self {
         let mut laid = Changes::new();
-        statement.assert(&mut laid);
+        statement.assert(&mut Overlaid(&mut laid));
         self.laid_over(laid)
     }
 
@@ -341,6 +349,8 @@ impl<G: Application, Q: Application, I> FoldSubscription<G, Q, I> {
             held: HashMap::new(),
             rows: HashMap::new(),
             folded: HashMap::new(),
+            outgrown: HashMap::new(),
+            whole: Vec::new(),
             pending: BTreeSet::new(),
             initialized: false,
             refolds: 0,
@@ -365,9 +375,22 @@ impl<G: Application, Q: Application, I> FoldSubscription<G, Q, I> {
     }
 
     /// The subscription of the fold's inputs query, which can itself
-    /// be a standing fold.
+    /// be a standing fold. Never polled for a fold over one query
+    /// ([`Fold::is_over_one`]): its groups' subscription gives its inputs.
     pub fn inputs(&self) -> &I {
         &self.inputs
+    }
+
+    /// The input rows kept for the group of `key`.
+    fn joined<'k>(&'k self, key: &[u8]) -> impl Iterator<Item = &'k Match> + use<'k, G, Q, I> {
+        let one = self.fold.is_over_one();
+        let groups = self.held.get(key).filter(|_| one);
+        let inputs = self.rows.get(key).filter(|_| !one);
+        groups
+            .into_iter()
+            .flatten()
+            .map(|(_, row)| row)
+            .chain(inputs.into_iter().flatten().map(|(_, row)| row))
     }
 
     /// The folded rows as the last poll left them, one for each group.
@@ -440,6 +463,11 @@ pub trait FoldInput<C>: sealed::Sealed + ConditionalSend {
     /// outermost first: none for a plain query.
     fn level_counts(&self, _counts: &mut Vec<LevelCounts>) {}
 
+    /// What the rows this source and every level below it hold left
+    /// out, added to `into`, each once: what their evaluations reported
+    /// (see [`Subscription::report`]).
+    fn left_out(&self, into: &mut Vec<Entry>);
+
     /// This source with `laid` laid over every evaluation of it, at
     /// every level below.
     fn lay(self, laid: Changes) -> Self
@@ -457,6 +485,7 @@ where
         env: &'a Env,
     ) -> impl Future<Output = Result<Option<Delta<Q::Conclusion>>, EvaluationError>> + ConditionalSend + 'a
     {
+        self.results.count();
         self.poll(env)
     }
 
@@ -468,8 +497,35 @@ where
         self.maintenances()
     }
 
+    fn left_out(&self, into: &mut Vec<Entry>) {
+        for entry in self.report.entries() {
+            if !into.contains(&entry) {
+                into.push(entry);
+            }
+        }
+    }
+
     fn lay(self, laid: Changes) -> Self {
         self.with(laid)
+    }
+}
+
+impl<G, Q, I> FoldSubscription<G, Q, I>
+where
+    G: Application + ConditionalSync,
+    G::Conclusion: Conclusion + PartialEq + Clone + ConditionalSync,
+    Q: Application + ConditionalSync,
+    Q::Conclusion: Conclusion + PartialEq + Clone + ConditionalSync,
+    I: FoldInput<Q::Conclusion> + ConditionalSync,
+{
+    /// What the rows this subscription holds left out, each once: what its
+    /// group rows and its input rows did ([`Subscription::report`]), and
+    /// what folding them does now, a group left out because a value of it
+    /// would be past a limit ([`Entry::RowsLeftOut`]).
+    pub fn leaves_out(&self) -> Vec<Entry> {
+        let mut left_out = Vec::new();
+        self.left_out(&mut left_out);
+        left_out
     }
 }
 
@@ -524,6 +580,20 @@ where
             recomputes: self.recomputes(),
         });
         self.inputs.level_counts(counts);
+    }
+
+    fn left_out(&self, into: &mut Vec<Entry>) {
+        self.groups.left_out(into);
+        self.inputs.left_out(into);
+        let met: LimitsMet = self.outgrown.values().flatten().copied().collect();
+        let own = met
+            .into_iter()
+            .map(|limit| Entry::RowsLeftOut { rule: None, limit });
+        for entry in own.chain(self.whole.iter().cloned()) {
+            if !into.contains(&entry) {
+                into.push(entry);
+            }
+        }
     }
 
     fn lay(self, laid: Changes) -> Self {
@@ -691,7 +761,7 @@ where
         let mut below = Vec::new();
         for _ in 0..ROUNDS {
             let stamp = self.groups.stamp();
-            if let Some(delta) = self.groups.poll(env).await? {
+            if let Some(delta) = self.groups.poll_input(env).await? {
                 reported = true;
                 if let Some(levels) = self.levels.as_mut() {
                     for conclusion in delta.asserted.iter().chain(&delta.retracted) {
@@ -710,7 +780,13 @@ where
                     delta,
                 )?;
             }
-            let polled = self.inputs.poll_input(env).await?;
+            // A fold over one query has what moved among its inputs in
+            // what moved among its groups.
+            let polled = if self.fold.is_over_one() {
+                None
+            } else {
+                self.inputs.poll_input(env).await?
+            };
             if self.levels.is_some() {
                 below.extend(self.inputs.take_lifted());
             }
@@ -793,14 +869,15 @@ where
                 continue;
             }
             let journal = self.journal.remove(key).unwrap_or_default();
+            let mut met = LimitsMet::new();
             let row = match self.held.get(key) {
                 Some(groups) => {
-                    let inputs = self.rows.get(key).filter(|rows| !rows.is_empty());
+                    let filled = self.joined(key).next().is_some();
                     // A running value keeps a group of one group row with
                     // inputs: one of no inputs is folded over inputs all
                     // absent, and one of two group rows over each.
-                    let one = match (groups.as_slice(), inputs) {
-                        ([(_, group)], Some(_)) => Some(group),
+                    let one = match groups.as_slice() {
+                        [(_, group)] if filled => Some(group),
                         _ => None,
                     };
                     let stepped = match (one, self.running.get_mut(key)) {
@@ -820,9 +897,9 @@ where
                             // its next change, made from its rows, which
                             // gives its row as a fold of them would. Where
                             // none can be made the rows are folded.
-                            let built = match (one, inputs) {
-                                (Some(group), Some(inputs)) if self.runs && self.initialized => {
-                                    build(reduce, group, inputs.iter().map(|(_, row)| row))
+                            let built = match one {
+                                Some(group) if self.runs && self.initialized => {
+                                    build(reduce, group, self.joined(key))
                                 }
                                 _ => None,
                             };
@@ -837,16 +914,18 @@ where
                                 }
                                 _ => self
                                     .fold
-                                    .fold_groups(groups.iter().map(|(_, row)| row), |key| {
-                                        self.rows.get(key).into_iter().flatten().map(|(_, row)| row)
-                                    })?
+                                    .fold_groups(
+                                        groups.iter().map(|(_, row)| row),
+                                        |key| self.joined(key),
+                                        &mut met,
+                                    )?
                                     .into_iter()
                                     .next(),
                             }
                         }
                     };
                     match folded {
-                        Some(row) => Some(self.fold.realize_group(row)?),
+                        Some(row) => self.fold.realize_group(row, &mut met)?,
                         None => None,
                     }
                 }
@@ -854,6 +933,10 @@ where
                     self.running.remove(key);
                     None
                 }
+            };
+            match met.is_empty() {
+                true => self.outgrown.remove(key),
+                false => self.outgrown.insert(key.clone(), met),
             };
             now.push(Some(row));
         }
@@ -928,6 +1011,7 @@ where
             now.insert(self.fold.key(&bindings)?, row);
         }
         self.evaluations += 1;
+        self.whole = whole.report.entries();
         let mut delta = Delta {
             asserted: Vec::new(),
             retracted: Vec::new(),
@@ -948,6 +1032,9 @@ where
         Ok(delta)
     }
 }
+
+mod deep;
+pub use deep::DeepSubscription;
 
 mod levels;
 pub use levels::{

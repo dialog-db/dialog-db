@@ -980,6 +980,14 @@ fn it_round_trips_all_formula_selectors() {
             json!({"text": {"?":{"name":"a"}}, "pattern": {"?":{"name":"b"}}, "is": {"?":{"name":"r"}}}),
         ),
         (
+            "text/suffix",
+            json!({"of": {"?":{"name":"a"}}, "length": {"?":{"name":"b"}}, "is": {"?":{"name":"r"}}}),
+        ),
+        (
+            "text/common-suffix-length",
+            json!({"of": {"?":{"name":"a"}}, "with": {"?":{"name":"b"}}, "is": {"?":{"name":"r"}}}),
+        ),
+        (
             "boolean/and",
             json!({"left": {"?":{"name":"a"}}, "right": {"?":{"name":"b"}}, "is": {"?":{"name":"r"}}}),
         ),

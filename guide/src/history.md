@@ -91,7 +91,7 @@ Editions give a rough sense of order that every replica agrees on without a cloc
 
 ## What a commit writes
 
-Bob's commit asserts `done true` on `item:2`. The done flag is read under `last`, so the assertion supersedes the fact such a read returns, `done false`. Every entry the commit writes carries its version, `(oB, 2)`. Here is all of it:
+Bob's commit asserts `done true` on `item:2`. The done flag has cardinality one, so the assertion supersedes the fact a read returns, `done false`. Every entry the commit writes carries its version, `(oB, 2)`. Here is all of it:
 
 <figure class="dg">
 <svg class="dg" viewBox="0 0 680 184" width="680" height="184" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="One commit writes fact keys, a history record, a coverage record and a revision record">

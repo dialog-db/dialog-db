@@ -466,7 +466,7 @@ mod tests {
             .await
             .into_iter()
             .collect::<Result<Vec<_>, _>>()?;
-        // One per semantic class, beside the account's delegation to the
+        // One per semantic class, beside the persona's delegation to the
         // profile that onboarding recorded.
         assert_eq!(facts.len(), 3, "one record per semantic class");
 

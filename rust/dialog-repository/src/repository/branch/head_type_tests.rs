@@ -258,7 +258,7 @@ async fn inert<S: PeerSpace>(
             listed.as_slice(),
             [(entity, reason)]
                 if *entity == stored_by_release()
-                    && reason.starts_with("undecodable: ")
+                    && reason.starts_with("older: ")
                     && names_the_mismatch(reason)
         ),
         "{how}: the rule is listed as invalid with why: {listed:?}"
@@ -318,7 +318,7 @@ async fn scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> R
     // Upgrading the branch's rules leaves it as it is, listed as
     // undecodable, and it stays inert.
     let upgrading = repo.branch("holding").load().perform(session).await?;
-    let upgraded = upgrading.upgrade_rules().perform(session).await?;
+    let upgraded = upgrading.migrate().perform(session).await?.rules;
     assert_eq!(
         upgraded.undecodable,
         vec![stored_by_release()],

@@ -39,12 +39,17 @@ use crate::concept::query::adornment::Adornment;
 use crate::corpus::Entity;
 use crate::planner::Conjunction;
 use crate::rule::deductive::DeductiveRule;
+use crate::rule::deductive::together::Sources;
+use dialog_common::{ConditionalSend, ConditionalSync};
 
 #[cfg(not(target_arch = "wasm32"))]
 use sieve_cache::ShardedSieveCache as SieveCache;
 #[cfg(target_arch = "wasm32")]
 use sieve_cache::SieveCache;
 use std::fmt;
+use std::hash::Hash;
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::Arc;
 #[cfg(target_arch = "wasm32")]
 use std::{cell::RefCell, rc::Rc};
 
@@ -55,6 +60,39 @@ use std::{cell::RefCell, rc::Rc};
 pub const PLAN_CACHE_CAPACITY: usize = 4096;
 
 type Key = (Entity, Vec<u8>, Adornment);
+
+/// How a rule reads together what one rule derives together: by the rule and
+/// the source of each fact it could read so.
+type TogetherKey = (Entity, Vec<u8>, Sources);
+
+/// How many of those the cache holds.
+const TOGETHER_CAPACITY: usize = 1024;
+
+/// A store that its clones share: one handle, as every commit clones a branch
+/// several times.
+#[cfg(not(target_arch = "wasm32"))]
+type Store<K, V> = Arc<SieveCache<K, V>>;
+#[cfg(target_arch = "wasm32")]
+type Store<K, V> = Rc<RefCell<SieveCache<K, V>>>;
+
+/// A store of up to `capacity` entries.
+fn store<K, V>(capacity: usize) -> Store<K, V>
+where
+    K: Eq + Hash + Clone + ConditionalSend + ConditionalSync,
+    V: Clone + ConditionalSend + ConditionalSync,
+{
+    // A shard holds at least one entry, so a capacity below the
+    // shard count would hold more than asked: shards shrink with the
+    // capacity, as `dialog_search_tree::Cache` does, and the default
+    // keeps all sixteen.
+    // `SieveCache` only errors on a zero capacity or shard count.
+    let capacity = capacity.max(1);
+    #[cfg(not(target_arch = "wasm32"))]
+    let store = SieveCache::with_shards(capacity, (capacity / 128).clamp(1, 16)).map(Arc::new);
+    #[cfg(target_arch = "wasm32")]
+    let store = SieveCache::new(capacity).map(|store| Rc::new(RefCell::new(store)));
+    store.expect("non-zero plan-cache capacity")
+}
 
 /// A shared, bounded cache of planned rule [`Conjunction`]s keyed by
 /// `(content-addressed rule identity, adornment)`.
@@ -67,10 +105,8 @@ type Key = (Entity, Vec<u8>, Adornment);
 /// they all read and fill one cache.
 #[derive(Clone)]
 pub struct PlanCache {
-    #[cfg(not(target_arch = "wasm32"))]
-    cache: SieveCache<Key, Conjunction>,
-    #[cfg(target_arch = "wasm32")]
-    cache: Rc<RefCell<SieveCache<Key, Conjunction>>>,
+    cache: Store<Key, Conjunction>,
+    together: Store<TogetherKey, Option<DeductiveRule>>,
 }
 
 impl fmt::Debug for PlanCache {
@@ -92,23 +128,9 @@ impl Default for PlanCache {
 impl PlanCache {
     /// A cache holding up to `capacity` plans.
     pub fn with_capacity(capacity: usize) -> Self {
-        let capacity = capacity.max(1);
-        // A shard holds at least one entry, so a capacity below the
-        // shard count would hold more than asked: shards shrink with the
-        // capacity, as `dialog_search_tree::Cache` does, and the default
-        // keeps all sixteen.
-        // SAFETY: `SieveCache` only errors on a zero capacity or shard
-        // count; both are at least 1 here.
-        #[cfg(not(target_arch = "wasm32"))]
-        let cache = SieveCache::with_shards(capacity, (capacity / 128).clamp(1, 16))
-            .expect("non-zero plan-cache capacity");
-        #[cfg(target_arch = "wasm32")]
-        let cache = SieveCache::new(capacity).expect("non-zero plan-cache capacity");
         Self {
-            #[cfg(not(target_arch = "wasm32"))]
-            cache,
-            #[cfg(target_arch = "wasm32")]
-            cache: Rc::new(RefCell::new(cache)),
+            cache: store(capacity),
+            together: store(TOGETHER_CAPACITY),
         }
     }
 
@@ -152,10 +174,10 @@ impl PlanCache {
     where
         F: FnOnce() -> Conjunction,
     {
-        let Some(identity) = rule.compiled_identity() else {
+        let Some((identity, spelling)) = rule.plan_key() else {
             return plan();
         };
-        let key = (identity, rule.spelling(), adornment);
+        let key = (identity, spelling, adornment);
 
         if let Some(hit) = self.get(&key) {
             return hit;
@@ -164,6 +186,34 @@ impl PlanCache {
         let planned = plan();
         self.insert(key, planned.clone());
         planned
+    }
+
+    /// `rule` [reading together](DeductiveRule::reading_together) what
+    /// `sources` say one rule derives, `None` where it reads no two facts so:
+    /// what `read` gives, asked once.
+    pub(crate) fn get_or_read_together(
+        &self,
+        rule: &DeductiveRule,
+        sources: Sources,
+        read: impl FnOnce() -> Option<DeductiveRule>,
+    ) -> Option<DeductiveRule> {
+        let Some((identity, spelling)) = rule.plan_key() else {
+            return read();
+        };
+        let key = (identity, spelling, sources);
+        #[cfg(not(target_arch = "wasm32"))]
+        let held = self.together.get(&key);
+        #[cfg(target_arch = "wasm32")]
+        let held = self.together.borrow_mut().get(&key).cloned();
+        if let Some(held) = held {
+            return held;
+        }
+        let read = read();
+        #[cfg(not(target_arch = "wasm32"))]
+        self.together.insert(key, read.clone());
+        #[cfg(target_arch = "wasm32")]
+        self.together.borrow_mut().insert(key, read.clone());
+        read
     }
 
     fn get(&self, key: &Key) -> Option<Conjunction> {

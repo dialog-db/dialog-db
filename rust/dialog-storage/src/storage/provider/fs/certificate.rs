@@ -170,12 +170,10 @@ where
             // filesystems (btrfs moves a renamed entry), so a delegation
             // saved again would vanish from a concurrent `list`. A file
             // that is absent, or not whole (an older release truncated,
-            // then wrote), is written: write_atomic() creates the parent
-            // directories, and a reader never sees the file empty.
-            if file_handle.read().await.is_ok_and(|stored| stored == bytes) {
-                continue;
-            }
-            file_handle.write_atomic(&bytes).await?;
+            // then wrote), is written, and a reader never sees the file
+            // empty. Both are in the file's turn: a `forget` that was given
+            // up does not remove what is saved after it.
+            file_handle.keep(&bytes).await?;
         }
 
         Ok(())

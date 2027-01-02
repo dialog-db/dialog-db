@@ -67,6 +67,8 @@
 //! ```
 
 mod prove;
+#[cfg(test)]
+mod unread_tests;
 pub use prove::*;
 
 use crate::repository::archive::erased;

@@ -15,10 +15,9 @@ suite spend 84 minutes running tests whose actual bodies finish in seconds).
 each runner invocation into a **fresh tab on a fresh origin**:
 
 - **Fast**: tab creation instead of browser boot, codegen cached per
-  binary, and one shared compiled-wasm cache across all test origins
-  (assets are served from a single fixed origin with cache partitioning
-  disabled, plus lazy wasm compilation). Warm per-test overhead is ~0.15s
-  even for a 200MB debug binary. A 76-test suite that took 214s under the
+  binary, and one compiled module that all worker tests of a binary share.
+  With a 62MB debug binary, 350 tests that took 126s when each compiled
+  the module for itself take 60s (4 cores). A 76-test suite that took 214s under the
   stock runner + nextest takes ~12s; a 1,717-test workspace whose CI test
   phase took 84 minutes finishes in ~10 (4 cores, debug builds), at which
   point actual test bodies dominate the wall clock.
@@ -76,6 +75,10 @@ cargo nextest ──spawns──▶ wbg-pool (shim, one per test)
                        └─ wasm-bindgen codegen, once per binary, cached
 ```
 
+- Codegen takes about fifty times the memory that a test binary has bytes, 2
+  to 5 GB for a large one. Each runs in a process of its own (`wbg-pool
+  codegen`), so that the memory is given back, and they share half of the
+  machine's memory: one that does not fit waits.
 - The shim mirrors the stock runner's CLI. `--list` is answered locally by
   parsing the wasm exports (`__wbgt_*`), no browser involved.
 - The daemon runs `wasm-bindgen` over a test binary the first time it is
@@ -94,9 +97,18 @@ cargo nextest ──spawns──▶ wbg-pool (shim, one per test)
 - Generated assets are served from one fixed origin
   (`assets.localhost`, fingerprinted immutable paths, CORS +
   `Cross-Origin-Resource-Policy` for COEP pages), and the browser is
-  launched with HTTP-cache/code-cache partitioning disabled and
-  `--wasm-lazy-compilation`, so all test origins share one fetch and one
-  compilation of each test module instead of recompiling per test.
+  launched with HTTP-cache partitioning disabled and
+  `--wasm-lazy-compilation`: all test origins share one fetch of each test
+  module, and a test compiles only the functions it calls.
+- That alone still reads, decodes and compiles tens of megabytes per test.
+  So for dedicated-worker suites a **keeper** tab per binary
+  (`keeper.wbg.localhost`) compiles the module once. It opens each test's
+  tab, on an origin of its own (`t-42.wbg.localhost`), and that tab reads
+  the module from its opener, which two pages of one site may do once both
+  set `document.domain`, and posts it to its worker. What one test
+  compiled, the next finds compiled. A tab that gets no module loads it.
+  That each still has an origin of its own is tested in
+  `dialog-storage/tests/origin_isolation.rs`, which CI runs.
 - The page (or worker harness) reports the libtest-formatted result back
   over `fetch`; the shim prints it and exits with the appropriate status,
   byte-compatible with the stock runner's output on both success and
@@ -145,6 +157,11 @@ Like `wasm-bindgen-test-runner` itself, the daemon's codegen must match the
 
 ## Known limitations
 
+- Dedicated-worker suites run without cross-origin isolation, which a page
+  cannot have and share a module: no `SharedArrayBuffer`. Their tests share
+  a renderer process per binary, so one that crashes the renderer (a panic
+  or a trap does not) takes the tests running beside it down. They
+  say so at once. The next test gets a new keeper.
 - `--bench` and coverage collection are not implemented.
 - The nested-worker `console.*` forwarding shim that the stock runner
   injects into user-spawned workers is not replicated; harness-captured

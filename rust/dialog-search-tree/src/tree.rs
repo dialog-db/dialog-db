@@ -5,6 +5,7 @@ use std::{marker::PhantomData, ops::RangeBounds};
 
 use dialog_common::{Blake3Hash, ConditionalSend, ConditionalSync, Priority};
 use futures_core::Stream;
+use futures_util::future::try_join;
 use rkyv::{
     Deserialize, Serialize,
     bytecheck::CheckBytes,
@@ -17,15 +18,84 @@ use rkyv::{
 
 use crate::nodes::{Preload, Read};
 use crate::{
-    DialogSearchTreeError, Differential, Distribution, Entry, Geometric, Key, Manifest, NodeBody,
-    NoveltyOp, PersistentNode, Prefetch, Reading, SearchOptions, SearchResult, TreeDifference,
-    TreeWalker, Value, into_owned,
+    Change, DialogSearchTreeError, Differential, Distribution, Entry, Geometric, Key, Manifest,
+    NodeBody, NoveltyOp, PersistentNode, Prefetch, RangeExtent, Reading, Relevance, SearchOptions,
+    SearchResult, TreeDifference, TreeWalker, Value, Wanted, into_owned,
 };
 use dialog_capability::{Provider, Subject};
 
 /// A node on a range estimate's edge path, with the range's bound on each
-/// side it cuts through (`None` where the range runs past the node's edge).
-type Cut<'a> = (Blake3Hash, Option<&'a [u8]>, Option<&'a [u8]>);
+/// side it cuts through (`None` where the range runs past the node's edge) and
+/// the scale its parent gives.
+type Cut<'a> = (Blake3Hash, Option<&'a [u8]>, Option<&'a [u8]>, u64);
+
+/// Where a run of look-ups is in a stored tree: the leaf the last search ended
+/// in, with the path to it.
+pub(crate) struct Place<Key, Value> {
+    root: Blake3Hash,
+    /// The key that was searched for. Every key from it to `until` ends in the
+    /// same leaf.
+    from: Vec<u8>,
+    /// Where the next leaf begins; `None` in the last one.
+    until: Option<Vec<u8>>,
+    found: SearchResult<Key, Value>,
+}
+
+impl<Key, Value> Place<Key, Value> {
+    /// Whether `key` ends in this leaf of the tree under `root`.
+    fn covers(&self, root: &Blake3Hash, key: &[u8]) -> bool {
+        self.root == *root
+            && self.from.as_slice() <= key
+            && self.until.as_deref().is_none_or(|until| key < until)
+    }
+}
+
+/// Where the leaf after the one `found` ends in begins, as the index nodes
+/// above it divide their keys.
+fn next_leaf<Key, Value>(
+    found: &SearchResult<Key, Value>,
+) -> Result<Option<Vec<u8>>, DialogSearchTreeError>
+where
+    Key: self::Key,
+    Value: self::Value + ConditionalSync,
+    Value::Archived: for<'a> CheckBytes<
+            Strategy<Validator<ArchiveValidator<'a>, SharedValidator>, rkyv::rancor::Error>,
+        > + ConditionalSync,
+{
+    for layer in found.path.iter().rev() {
+        let index = layer.host.as_index()?;
+        if layer.index + 1 < index.len() {
+            return index.separator(layer.index + 1).map(Some);
+        }
+    }
+    Ok(None)
+}
+
+/// What the tree holds at `key`, whose search ended in `found`.
+fn held_at<Key, Value>(
+    found: &SearchResult<Key, Value>,
+    key: &Key,
+) -> Result<Option<Value>, DialogSearchTreeError>
+where
+    Key: self::Key + 'static,
+    Value: self::Value + ConditionalSync + 'static,
+    Value::Archived: for<'a> CheckBytes<
+            Strategy<Validator<ArchiveValidator<'a>, SharedValidator>, rkyv::rancor::Error>,
+        > + Deserialize<Value, Strategy<Pool, rkyv::rancor::Error>>
+        + ConditionalSync,
+{
+    // A write lands in an ancestor's buffer and only reaches the leaf when
+    // that buffer overflows, so a buffered op on the path is more recent than
+    // whatever the leaf holds: an assert shadows the stored value, a retract
+    // hides it.
+    if let Some(op) = crate::pending_for_key(&found.path, key.as_ref())? {
+        return Ok(match op {
+            NoveltyOp::Assert(value) => Some(value),
+            NoveltyOp::Retract => None,
+        });
+    }
+    value_in(&found.leaf, key)
+}
 
 /// A key-value store backed by a ranked probabilistic search tree with content-addressed
 /// storage.
@@ -297,34 +367,45 @@ where
         // (each layer is an Arc-backed node plus a child index), so the read
         // pays nothing for the siblings an update would later decode.
         if let Some(result) = self.search(key, storage, SearchOptions::default()).await? {
-            // A write lands in an ancestor's buffer and only reaches the leaf
-            // when that buffer overflows, so a buffered op on the path is more
-            // recent than whatever the leaf holds: an assert shadows the stored
-            // value, a retract hides it.
-            if let Some(op) = crate::pending_for_key(&result.path, key.as_ref())? {
-                return Ok(match op {
-                    crate::NoveltyOp::Assert(value) => Some(value),
-                    crate::NoveltyOp::Retract => None,
-                });
-            }
-            let segment = result.leaf.as_segment()?;
-            // A leaf probed once streams the front-coded keys (decode paid
-            // only as far as the probe); a leaf probed repeatedly — a hot key
-            // or a join landing on the same leaf per outer row — flips to the
-            // memoized flat decode and binary-searches it.
-            let at = if result.leaf.should_memoize_keys() {
-                result.leaf.memoized_keys()?.binary_search(key.as_ref())
-            } else {
-                segment.find::<Key>(key.as_ref())?
-            };
-            if let Some(at) = at {
-                into_owned(segment.value_at(at)?).map(Some)
-            } else {
-                Ok(None)
-            }
+            held_at(&result, key)
         } else {
             Ok(None)
         }
+    }
+
+    /// [`get`](Self::get) for one of a run of keys: one that ends in the leaf
+    /// `place` is at is answered from there, and else `place` moves to its
+    /// leaf. Keys in ascending order walk down once for each leaf.
+    pub(crate) async fn get_along<Env>(
+        &self,
+        key: &Key,
+        place: &mut Option<Place<Key, Value>>,
+        storage: &Env,
+    ) -> Result<Option<Value>, DialogSearchTreeError>
+    where
+        Env: Provider<Read<PersistentNode<Key, Value>>>
+            + Provider<Preload<PersistentNode<Key, Value>>>
+            + ConditionalSync,
+    {
+        if let (Some(place), Some(root)) = (&*place, self.stored_root())
+            && place.covers(root, key.as_ref())
+        {
+            return held_at(&place.found, key);
+        }
+        *place = None;
+        let Some(found) = self.search(key, storage, SearchOptions::default()).await? else {
+            return Ok(None);
+        };
+        let held = held_at(&found, key)?;
+        if let Some(root) = self.stored_root() {
+            *place = Some(Place {
+                root: root.clone(),
+                from: key.as_ref().to_vec(),
+                until: next_leaf(&found)?,
+                found,
+            });
+        }
+        Ok(held)
     }
 
     /// Returns an async stream over all entries in the tree.
@@ -356,8 +437,10 @@ where
     /// is never rounded up to that child (a point range in one leaf counts
     /// as one). At most two blocks per level are read, and they are the
     /// blocks a scan of the range reads first and last anyway; a leaf is
-    /// counted exactly. Returns `None` for an empty tree that was never
-    /// persisted; a stored empty tree is its zero-entry node and counts 0.
+    /// counted exactly. The two of a level are asked for together, so the
+    /// estimate waits a round trip a level. Returns `None` for an empty tree
+    /// that was never persisted; a stored empty tree is its zero-entry node
+    /// and counts 0.
     ///
     /// Interior scales are estimates, so the whole is an upper bound, not
     /// an exact count: it answers "is this range large or small" for a
@@ -379,50 +462,163 @@ where
         // Each pending node is bounded on the sides the range cuts through
         // it: `None` on a side means the range runs past that side, so the
         // node's whole extent on it counts.
-        let mut pending: Vec<Cut<'_>> = vec![(root.clone(), Some(lower), Some(upper))];
+        // A level holds one node while both edges run through it, and two
+        // from where they part.
+        let mut level: Vec<Cut<'_>> = vec![(root.clone(), Some(lower), Some(upper), u64::MAX)];
         let mut total = 0u64;
-        while let Some((hash, lower, upper)) = pending.pop() {
-            let node: PersistentNode<Key, Value> = self.reading.node(storage, &hash).await?;
-            let index = match node.as_index() {
-                Ok(index) => index,
-                Err(_) => {
-                    let segment = node.as_segment()?;
-                    let mut keys = segment.keys::<Key>()?;
-                    while let Some((_, key)) = keys.next_key()? {
-                        if upper.is_some_and(|upper| key >= upper) {
-                            break;
-                        }
-                        if lower.is_none_or(|lower| key >= lower) {
-                            total += 1;
-                        }
-                    }
-                    continue;
+        while let Some((hash, lower, upper, _)) = level.pop() {
+            let mut next = Vec::new();
+            let other = level.pop();
+            let node = match &other {
+                None => self.reading.node(storage, &hash).await?,
+                Some((beside, from, to, _)) => {
+                    let (node, beside) = try_join(
+                        self.reading.node(storage, &hash),
+                        self.reading.node(storage, beside),
+                    )
+                    .await?;
+                    let counted = Self::estimate_node(&beside, (*from, *to), &mut next)?;
+                    total = total.saturating_add(counted);
+                    node
                 }
             };
-            let start = index.route(lower.unwrap_or(&[]))?;
-            let end = match upper {
-                Some(upper) => index.children_spanning(lower.unwrap_or(&[]), upper)?.end,
-                None => index.len(),
-            };
-            if end <= start {
-                continue;
-            }
-            // Whole children between the edges count by scale; the edge
-            // children carry the cut on their side down a level. A single
-            // spanning child carries both cuts.
-            for at in start..end {
-                let first = at == start;
-                let last = at + 1 == end;
-                let cut_lower = if first { lower } else { None };
-                let cut_upper = if last { upper } else { None };
-                if cut_lower.is_none() && cut_upper.is_none() {
-                    total = total.saturating_add(index.scale_at(at)?.estimate());
-                } else {
-                    pending.push((index.hash_at(at)?.clone(), cut_lower, cut_upper));
-                }
-            }
+            let counted = Self::estimate_node(&node, (lower, upper), &mut next)?;
+            total = total.saturating_add(counted);
+            level = next;
         }
         Ok(Some(total))
+    }
+
+    /// The key range `[lower, upper)` of this tree, to be told apart from
+    /// others by how many entries it holds ([`Extents`](crate::Extents)).
+    /// Nothing is read of it yet.
+    pub fn range_extent(&self, lower: Vec<u8>, upper: Vec<u8>) -> RangeExtent {
+        RangeExtent::new(self.stored_root(), self.reading.clone(), lower, upper)
+    }
+
+    /// At most how many entries fall in the key range `[lower, upper)`, told
+    /// from the nodes this replica holds: an estimate as
+    /// [`range_estimate`](Self::range_estimate) makes it, where a node on an
+    /// edge that is not held counts whole, by the scale its parent gives.
+    ///
+    /// Nothing is fetched, so nothing is waited for. `None` where not even
+    /// the root is held.
+    pub async fn range_at_most<Env>(
+        &self,
+        lower: &[u8],
+        upper: &[u8],
+        storage: &Env,
+    ) -> Result<Option<u64>, DialogSearchTreeError>
+    where
+        Env: Provider<Read<PersistentNode<Key, Value>>>
+            + Provider<Preload<PersistentNode<Key, Value>>>
+            + ConditionalSync,
+    {
+        let Some(root) = self.stored_root() else {
+            return Ok(Some(0));
+        };
+        let mut reading = self.reading.clone();
+        reading.local = true;
+        let Ok(node) = reading.node(storage, root).await else {
+            return Ok(None);
+        };
+        let mut cuts = Vec::new();
+        let mut total = Self::estimate_node(&node, (Some(lower), Some(upper)), &mut cuts)?;
+        while let Some((hash, lower, upper, scale)) = cuts.pop() {
+            // A node that is not held is an error to a local read, and of one
+            // that cannot be read no more is known.
+            let counted = match reading.node(storage, &hash).await {
+                Ok(node) => Self::estimate_node(&node, (lower, upper), &mut cuts)?,
+                Err(_) => scale,
+            };
+            total = total.saturating_add(counted);
+        }
+        Ok(Some(total))
+    }
+
+    /// How many entries of `node` between `lower` and `upper` can be told
+    /// from the node alone: each of a leaf, and of an index node the scales
+    /// of the children the range covers whole. The children an edge cuts
+    /// are added to `next`, a single one with both cuts.
+    fn estimate_node<'k>(
+        node: &PersistentNode<Key, Value>,
+        (lower, upper): (Option<&'k [u8]>, Option<&'k [u8]>),
+        next: &mut Vec<Cut<'k>>,
+    ) -> Result<u64, DialogSearchTreeError> {
+        let mut total = 0u64;
+        let index = match node.as_index() {
+            Ok(index) => index,
+            Err(_) => {
+                let segment = node.as_segment()?;
+                let mut keys = segment.keys::<Key>()?;
+                while let Some((_, key)) = keys.next_key()? {
+                    if upper.is_some_and(|upper| key >= upper) {
+                        break;
+                    }
+                    if lower.is_none_or(|lower| key >= lower) {
+                        total += 1;
+                    }
+                }
+                return Ok(total);
+            }
+        };
+        let start = index.route(lower.unwrap_or(&[]))?;
+        let end = match upper {
+            Some(upper) => index.children_spanning(lower.unwrap_or(&[]), upper)?.end,
+            None => index.len(),
+        };
+        for at in start..end {
+            let cut_lower = if at == start { lower } else { None };
+            let cut_upper = if at + 1 == end { upper } else { None };
+            let scale = index.scale_at(at)?.estimate();
+            if cut_lower.is_none() && cut_upper.is_none() {
+                total = total.saturating_add(scale);
+            } else {
+                next.push((index.hash_at(at)?.clone(), cut_lower, cut_upper, scale));
+            }
+        }
+        Ok(total)
+    }
+
+    /// Read the nodes that the route to `one` and the route to `other` have
+    /// in common, from the root to where the two part, or to their leaf where
+    /// they do not.
+    ///
+    /// For a caller about to read both keys at once: each read then finds
+    /// this part of its route in the node cache the environment holds, where
+    /// two reads setting out together would each read it from storage. It
+    /// waits for nothing the reads would not: it goes down one node at a
+    /// time as they do, and they go on, side by side, from where it stops.
+    /// Nothing is read of an empty tree.
+    ///
+    /// Answers whether the two part above their leaf: `false` where one leaf
+    /// is the place of both, and for an empty tree.
+    pub async fn read_shared_route<Env>(
+        &self,
+        one: &[u8],
+        other: &[u8],
+        storage: &Env,
+    ) -> Result<bool, DialogSearchTreeError>
+    where
+        Env: Provider<Read<PersistentNode<Key, Value>>>
+            + Provider<Preload<PersistentNode<Key, Value>>>
+            + ConditionalSync,
+    {
+        let mut next = self.stored_root().cloned();
+        while let Some(hash) = next {
+            let node: PersistentNode<Key, Value> = self.reading.node(storage, &hash).await?;
+            next = match node.as_index() {
+                Ok(index) => {
+                    let at = index.route(one)?;
+                    if at != index.route(other)? {
+                        return Ok(true);
+                    }
+                    Some(index.hash_at(at)?.clone())
+                }
+                Err(_) => None,
+            };
+        }
+        Ok(false)
     }
 
     /// The first answer `accept` gives to an op still buffered on the route
@@ -516,6 +712,39 @@ where
         }
     }
 
+    /// The keys that wait in the buffers of the root, in key order, where
+    /// this replica holds the root: nothing is fetched. `None` where it does
+    /// not, or where the root is a leaf.
+    ///
+    /// A write lands in these buffers and leaves them only when a flush
+    /// pushes it down, so of what one tree received since another they hold
+    /// the newest part, and all of it while that is little.
+    pub async fn root_buffered<Env>(
+        &self,
+        env: &Env,
+    ) -> Result<Option<Vec<Vec<u8>>>, DialogSearchTreeError>
+    where
+        Env: Provider<Read<PersistentNode<Key, Value>>> + ConditionalSync,
+    {
+        let Some(root) = self.stored_root() else {
+            return Ok(None);
+        };
+        let reading = self.reading.clone().locally();
+        let read = reading.read::<PersistentNode<Key, Value>>(root);
+        let Some(node) = read.perform(env).await? else {
+            return Ok(None);
+        };
+        let NodeBody::Index(index) = node.body() else {
+            return Ok(None);
+        };
+        let mut buffered = Vec::new();
+        index.any_novelty_key::<Key>(|key| {
+            buffered.push(key.to_vec());
+            false
+        })?;
+        Ok(Some(buffered))
+    }
+
     /// Returns an async stream over entries with keys within the provided
     /// range.
     ///
@@ -539,11 +768,14 @@ where
     /// [`KeyHandle`](crate::KeyHandle) instead of the typed `Key`: warm
     /// leaves' entries borrow the memoized decoded-keys arena with no
     /// per-entry key copy. For consumers that work directly on the raw key
-    /// bytes (the fact scan paths).
-    pub fn stream_range_handles<R, Env>(
+    /// bytes (the fact scan paths). Subtrees that hold no key `sought` is
+    /// after ([`Relevance`]) are passed over, not read; `()` is after every
+    /// key.
+    pub fn stream_range_handles<R, Env, Sought>(
         &self,
         range: R,
         storage: &Env,
+        sought: Sought,
     ) -> impl Stream<Item = Result<Entry<crate::KeyHandle, Value>, DialogSearchTreeError>>
     + ConditionalSend
     where
@@ -551,18 +783,21 @@ where
             + Provider<Preload<PersistentNode<Key, Value>>>
             + ConditionalSync,
         R: RangeBounds<Key> + ConditionalSend,
+        Sought: Relevance,
     {
         TreeWalker::<Key, Value>::new(self.stored_root().cloned()).stream_handles(
             range,
             storage,
             self.reading.clone(),
+            sought,
         )
     }
 
     /// [`stream_range`](Self::stream_range) in reverse: the entries within
     /// `range`, the greatest key first. A reader that stops after a few
     /// entries reads about the leaves that hold them, from the end of the
-    /// range down: one path of the tree, no read-ahead.
+    /// range down: one path of the tree while it is in the first leaf. Past
+    /// that, the walk asks ahead for as many leaves as it has read.
     pub fn stream_range_reverse<R, Env>(
         &self,
         range: R,
@@ -583,10 +818,11 @@ where
 
     /// [`stream_range_handles`](Self::stream_range_handles) in reverse, as
     /// [`stream_range_reverse`](Self::stream_range_reverse) reads.
-    pub fn stream_range_handles_reverse<R, Env>(
+    pub fn stream_range_handles_reverse<R, Env, Sought>(
         &self,
         range: R,
         storage: &Env,
+        sought: Sought,
     ) -> impl Stream<Item = Result<Entry<crate::KeyHandle, Value>, DialogSearchTreeError>>
     + ConditionalSend
     where
@@ -594,11 +830,13 @@ where
             + Provider<Preload<PersistentNode<Key, Value>>>
             + ConditionalSync,
         R: RangeBounds<Key> + ConditionalSend,
+        Sought: Relevance,
     {
         TreeWalker::<Key, Value>::new(self.stored_root().cloned()).stream_handles_reverse(
             range,
             storage,
             self.reading.clone(),
+            sought,
         )
     }
 
@@ -686,20 +924,58 @@ where
         Value: PartialEq + ConditionalSync,
         D: ConditionalSync,
     {
-        async_stream::try_stream! {
-            let difference = TreeDifference::compute_within_with(
+        self.compare_within(
+            other,
+            scope,
+            self_storage,
+            other_storage,
+            prefetch,
+            Wanted::Difference,
+        )
+    }
+
+    /// The changes [`differentiate_within_with`](Self::differentiate_within_with)
+    /// streams, or, of `wanted` [`Additions`](Wanted::Additions), those that
+    /// add what `other` holds to this tree. One function, so a caller that
+    /// is asked for either has one stream of them.
+    pub fn compare_within<'a, Env>(
+        &'a self,
+        other: &'a Self,
+        scope: &'a [core::ops::RangeInclusive<Key>],
+        self_storage: &'a Env,
+        other_storage: &'a Env,
+        prefetch: Prefetch,
+        wanted: Wanted,
+    ) -> impl Differential<Key, Value> + ConditionalSend + 'a
+    where
+        Env: Provider<Read<PersistentNode<Key, Value>>>
+            + Provider<Preload<PersistentNode<Key, Value>>>
+            + ConditionalSync,
+        Key: ConditionalSync,
+        Value: PartialEq + ConditionalSync,
+        D: ConditionalSync,
+    {
+        // Boxed: a merge wraps this in several streams more, each of which
+        // is built by moving the last one, and a move is a copy on the stack
+        // of whoever polls the merge (#2210).
+        Box::pin(async_stream::try_stream! {
+            let difference = TreeDifference::compute_wanted(
                 self,
                 other,
-                self_storage,
-                other_storage,
+                (self_storage, other_storage),
                 scope,
                 prefetch,
+                wanted,
             )
             .await?;
             for await change in difference.changes_within(scope) {
-                yield change?;
+                // Looked at where it lies: to take it out first would move
+                // every change of a pull once more.
+                if wanted == Wanted::Difference || !matches!(change, Ok(Change::Remove(_))) {
+                    yield change?;
+                }
             }
-        }
+        })
     }
 
     /// [`differentiate_within`](Self::differentiate_within), scoped to the
@@ -838,6 +1114,36 @@ where
     }
 }
 
+/// The value the leaf `leaf` holds at `key`, if any.
+pub(crate) fn value_in<Key, Value>(
+    leaf: &PersistentNode<Key, Value>,
+    key: &Key,
+) -> Result<Option<Value>, DialogSearchTreeError>
+where
+    Key: self::Key + 'static,
+    Value: self::Value + ConditionalSync + 'static,
+    Value::Archived: for<'a> CheckBytes<
+            Strategy<Validator<ArchiveValidator<'a>, SharedValidator>, rkyv::rancor::Error>,
+        > + Deserialize<Value, Strategy<Pool, rkyv::rancor::Error>>
+        + ConditionalSync,
+{
+    let segment = leaf.as_segment()?;
+    // A leaf probed once streams the front-coded keys (decode paid
+    // only as far as the probe); a leaf probed repeatedly — a hot key
+    // or a join landing on the same leaf per outer row — flips to the
+    // memoized flat decode and binary-searches it.
+    let at = if leaf.should_memoize_keys() {
+        leaf.memoized_keys()?.binary_search(key.as_ref())
+    } else {
+        segment.find::<Key>(key.as_ref())?
+    };
+    if let Some(at) = at {
+        into_owned(segment.value_at(at)?).map(Some)
+    } else {
+        Ok(None)
+    }
+}
+
 impl<Key, Value, D> From<&PersistentTree<Key, Value, D>> for TransientTree<Key, Value, D>
 where
     Key: self::Key + ConditionalSync + 'static,
@@ -860,7 +1166,7 @@ where
 mod tests {
     #![allow(unexpected_cfgs)]
 
-    use crate::helpers::Blocks;
+    use crate::helpers::{Blocks, Holding, JournaledBlocks};
     use anyhow::Result;
 
     use crate::{Delta, PersistentTree, Scale};
@@ -920,6 +1226,67 @@ mod tests {
             "scale drifted more than an order of magnitude: {estimate} vs {COUNT}"
         );
 
+        Ok(())
+    }
+
+    /// Two keys' shared route is read once and no further: the nodes read
+    /// are those both routes hold, and reading the two keys afterwards, at
+    /// once, reads only the rest, each node once. Asked of a key against
+    /// itself, it reads the route whole; of an empty tree, nothing.
+    #[dialog_common::test]
+    async fn it_reads_what_two_routes_share_once() -> Result<()> {
+        let storage = JournaledBlocks::new();
+        let mut delta = Delta::zero();
+        const COUNT: u32 = 2_000;
+        let mut tree = PersistentTree::<[u8; 4], Vec<u8>>::empty_in(crate::helpers::test_subject());
+        tree.read_shared_route(&[0; 4], &[1; 4], &storage).await?;
+        assert_eq!(storage.read_count(), 0, "an empty tree has no route");
+        let mut edit = tree.edit();
+        for i in 0..COUNT {
+            edit = edit
+                .insert(i.to_be_bytes(), i.to_be_bytes().to_vec(), &storage)
+                .await?;
+        }
+        tree = edit.persist(&mut delta)?;
+        storage.flush(&mut delta);
+
+        let route = async |key: u32| -> Result<Vec<_>> {
+            storage.clear_journal();
+            let key = key.to_be_bytes();
+            tree.read_shared_route(&key, &key, &storage).await?;
+            Ok(storage.get_reads())
+        };
+        let mut parted = 0;
+        for (one, other) in [(0, 1), (0, COUNT - 1), (700, 900), (1000, 1001)] {
+            let (first, second) = (route(one).await?, route(other).await?);
+            let shared: Vec<_> = first
+                .iter()
+                .zip(&second)
+                .take_while(|(one, other)| one == other)
+                .map(|(one, _)| one.clone())
+                .collect();
+            parted += usize::from(shared.len() < first.len());
+
+            let holding = Holding::new(&storage);
+            let (one, other) = (one.to_be_bytes(), other.to_be_bytes());
+            storage.clear_journal();
+            let part = tree.read_shared_route(&one, &other, &holding).await?;
+            assert_eq!(storage.get_reads(), shared);
+            assert_eq!(part, shared.len() < first.len());
+
+            let (found, beside) = futures_util::future::try_join(
+                tree.get(&one, &holding),
+                tree.get(&other, &holding),
+            )
+            .await?;
+            assert_eq!(found, Some(one.to_vec()));
+            assert_eq!(beside, Some(other.to_vec()));
+            let read = storage.get_reads();
+            let each: std::collections::BTreeSet<_> = read.iter().collect();
+            assert_eq!(read.len(), each.len(), "no node is read twice");
+            assert_eq!(read.len(), first.len() + second.len() - shared.len());
+        }
+        assert!(parted > 0, "fixture: some two keys lie in two leaves");
         Ok(())
     }
 
@@ -995,6 +1362,45 @@ mod tests {
                 .await?
                 .expect("a populated tree estimates");
             assert_eq!(straddling, 40, "forty keys from {start} count as forty");
+        }
+        Ok(())
+    }
+
+    /// What a replica that lacks the leaves says of a range is no less than
+    /// what is in it, and with the leaves it is the estimate.
+    #[dialog_common::test]
+    async fn it_says_at_most_how_many_from_what_is_held() -> Result<()> {
+        let (storage, indexes, nothing) = (Blocks::new(), Blocks::new(), Blocks::new());
+        let mut delta = Delta::zero();
+
+        const COUNT: u32 = 2_000;
+        let mut tree = PersistentTree::<[u8; 4], Vec<u8>>::empty_in(crate::helpers::test_subject());
+        assert_eq!(tree.range_at_most(&[0], &[1], &nothing).await?, Some(0));
+        let mut edit = tree.edit();
+        for i in 0..COUNT {
+            edit = edit
+                .insert(i.to_be_bytes(), i.to_be_bytes().to_vec(), &storage)
+                .await?;
+        }
+        tree = edit.persist(&mut delta)?;
+        for (_, node) in delta.flush() {
+            let block = node.buffer().expect("a node built from its block has one");
+            if node.as_segment().is_err() {
+                indexes.store(block.clone());
+            }
+            storage.store(block.clone());
+        }
+
+        for start in (0..COUNT - 40).step_by(97) {
+            let (lower, upper) = (start.to_be_bytes(), (start + 40).to_be_bytes());
+            let held = tree.range_at_most(&lower, &upper, &storage).await?;
+            assert_eq!(held, Some(40), "from {start}, all held");
+            let most = tree.range_at_most(&lower, &upper, &indexes).await?;
+            assert!(
+                most.is_some_and(|most| (40..u64::from(COUNT)).contains(&most)),
+                "from {start}, no leaf held: {most:?}"
+            );
+            assert_eq!(tree.range_at_most(&lower, &upper, &nothing).await?, None);
         }
         Ok(())
     }

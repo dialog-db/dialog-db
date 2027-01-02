@@ -105,6 +105,12 @@ impl DeductiveRuleDescriptor {
     /// their folds instead — see
     /// [`DeductiveRule::with_reduce`]).
     pub fn compile(self) -> Result<DeductiveRule, TypeError> {
+        self.compile_unstored()?.defined()
+    }
+
+    /// [`compile`](Self::compile), of a rule an engine evaluates and no
+    /// branch stores ([`DeductiveRule::unstored`]).
+    pub fn compile_unstored(self) -> Result<DeductiveRule, TypeError> {
         let mut premises: Vec<Premise> = self
             .when
             .into_iter()
@@ -116,7 +122,7 @@ impl DeductiveRuleDescriptor {
             premises.push(Premise::Unless(Negation::not(proposition.conformed())));
         }
 
-        DeductiveRule::with_reduce(self.deduce, premises, self.reduce)
+        DeductiveRule::unstored_with_reduce(self.deduce, premises, self.reduce)
     }
 }
 
@@ -844,6 +850,22 @@ mod tests {
             error.contains("grand"),
             "the error names the unknown field, got: {error}"
         );
+    }
+
+    /// What tells the rows of a fold apart is said by the rule it was split
+    /// from, and a rule read back from what anyone wrote may say it no more
+    /// than fold at all.
+    #[dialog_common::test]
+    fn it_rejects_a_stored_fold_that_says_what_tells_its_rows_apart() {
+        for told_by in ["salary", "nowhere"] {
+            let mut rule = dept_total_json();
+            rule["reduce"]["total"]["with"] = json!([{ "?": { "name": told_by } }]);
+            let descriptor: DeductiveRuleDescriptor = serde_json::from_value(rule).unwrap();
+            assert!(matches!(
+                descriptor.compile(),
+                Err(TypeError::ReduceInOpenRule { .. })
+            ));
+        }
     }
 
     #[dialog_common::test]

@@ -10,6 +10,8 @@
 //! renamed and its premises reordered, and every way gives one identity
 //! and one body. Two rules share an identity exactly when the oracle,
 //! which tries every naming of their variables, finds them one rule.
+//! A few rules too large for it, of many alike fields that hold two variables
+//! each, are checked beside them.
 //! Every rule that compiles has a body that decodes to the rule of its
 //! identity and its body, and runs the premises that rule runs.
 
@@ -336,7 +338,7 @@ fn spell(rule: &Rule, random: &mut Random) -> Value {
             Some(read) => {
                 let the = match read.relation {
                     Some(relation) => term(relation),
-                    None => ATTRIBUTES[read.attribute].into(),
+                    None => json!({ "symbol:": ATTRIBUTES[read.attribute] }),
                 };
                 let mut bound = serde_json::Map::new();
                 bound.insert("of".into(), term(premise.this));
@@ -400,9 +402,9 @@ fn spell(rule: &Rule, random: &mut Random) -> Value {
 }
 
 /// The identity and body of `spelled`, or the error compiling it gives.
-fn compile(spelled: &Value) -> Result<(String, Vec<u8>), String> {
+fn compile(spelled: &Value) -> Result<(String, String), String> {
     let rule = compiled(spelled)?;
-    Ok((rule.this().to_string(), rule.encode()))
+    Ok((rule.this().to_string(), format!("{:?}", rule.stored())))
 }
 
 /// `spelled` compiled, or the error compiling it gives.
@@ -412,43 +414,21 @@ fn compiled(spelled: &Value) -> Result<DeductiveRule, String> {
     descriptor.compile().map_err(|error| format!("{error:?}"))
 }
 
-/// The premises `rule` runs, compiled as a rule of their own.
-fn running(case: usize, rule: &DeductiveRule) -> DeductiveRule {
-    DeductiveRule::new(
-        rule.conclusion().clone(),
-        rule.analysis().premises().cloned().collect(),
-    )
-    .unwrap_or_else(|error| panic!("case {case}: the premises it runs compile: {error}"))
-}
-
-/// A rule that compiles is stored as the rule it is: its body decodes,
-/// to the rule of its identity and its body, and the premises it runs
-/// are that rule and run as the rule read back from its body runs.
+/// A rule that compiles is stored as the rule it is: the value a branch keeps
+/// of it is read back as the rule of its identity and of that value.
 fn assert_stored(case: usize, spelled: &Value) {
     let rule = compiled(spelled).unwrap_or_else(|error| panic!("case {case}: {error}"));
-    let stored = rule.encode();
-    let decoded = DeductiveRule::decode(&stored)
-        .unwrap_or_else(|error| panic!("case {case}: its body decodes: {error}\n{spelled}"));
+    let restored = DeductiveRule::restore(&rule.stored())
+        .unwrap_or_else(|error| panic!("case {case}: it is read back: {error}\n{spelled}"));
     assert_eq!(
-        decoded.this(),
+        restored.this(),
         rule.this(),
-        "case {case}: its body is read back as the rule of its identity\n{spelled}"
+        "case {case}: it is read back as the rule of its identity\n{spelled}"
     );
     assert_eq!(
-        decoded.encode(),
-        stored,
-        "case {case}: its body is read back as the rule of its body\n{spelled}"
-    );
-    let runs = running(case, &rule);
-    assert_eq!(
-        runs.this(),
-        rule.this(),
-        "case {case}: the premises it runs are the rule of its identity\n{spelled}"
-    );
-    assert_eq!(
-        runs.encode(),
-        running(case, &decoded).encode(),
-        "case {case}: it runs what the rule read back from its body runs\n{spelled}"
+        restored.stored(),
+        rule.stored(),
+        "case {case}: it is read back as the value it is stored as\n{spelled}"
     );
 }
 
@@ -480,7 +460,7 @@ type Read = (usize, Meant, Meant);
 type Read2 = (bool, Meant, Option<Meant>, Vec<Read>);
 
 /// The oracle's canonical form of `rule`: each premise its `this` and the
-/// multiset of its fields as attribute, value and layer (an attribute
+/// set of its fields as attribute, value and layer (an attribute
 /// premise its relation, value and layer), each premise once, every
 /// layer what it means (a slot its binding, or a variable of its own
 /// when unbound, as a slot named like a field always is), a variable named
@@ -561,60 +541,29 @@ fn oracle(rule: &Rule) -> String {
             .collect();
         premises.push((premise.negated, this, None, local(fields, rule.variables)));
     }
-    // A variable read once is a blank, a premise twice is the premise
-    // once, and an optional field whose value is a blank reads nothing,
-    // so it is not read; dropping a repeat or a field can leave a
-    // variable read once, so the three go on until none changes anything.
-    let uses = loop {
-        for (_, _, _, fields) in &mut premises {
-            fields.retain(|(attribute, value, _)| *attribute < OPTIONAL || *value != Meant::Blank);
-            relocal(fields);
-            fields.sort();
+    reduce(&mut premises, &rule.heads);
+    // A concept holds where each fact it reads does, so each is a premise of
+    // its own; what an `unless` reads is not there together.
+    let mut apart: Vec<Read2> = Vec::new();
+    for (negated, this, relation, mut fields) in premises {
+        if negated || relation.is_some() {
+            apart.push((negated, this, relation, fields));
+            continue;
         }
-        premises.sort();
-        premises.dedup();
-        // How often each variable occurs, each head field's once more.
-        let mut uses: BTreeMap<usize, usize> = BTreeMap::new();
-        for head in &rule.heads {
-            uses.insert(*head, 1);
-        }
-        for (_, this, relation, fields) in &premises {
-            let mut count = |meant: &Meant| {
-                if let Meant::Variable(at) = meant {
-                    *uses.entry(*at).or_default() += 1;
-                }
-            };
-            count(this);
-            if let Some(relation) = relation {
-                count(relation);
-            }
-            for (_, value, layer) in fields {
-                count(value);
-                count(layer);
+        let mut layers = BTreeMap::new();
+        for (_, _, layer) in &mut fields {
+            if let Meant::Local(at) = *layer {
+                *layer = Meant::Variable(*layers.entry(at).or_insert_with(&mut fresh));
             }
         }
-        let once = |meant: &mut Meant| match meant {
-            Meant::Variable(at) if *at >= 1 && uses.get(at) == Some(&1) => {
-                *meant = Meant::Blank;
-                true
-            }
-            _ => false,
-        };
-        let mut blanked = false;
-        for (_, this, relation, fields) in &mut premises {
-            blanked |= once(this);
-            if let Some(relation) = relation {
-                blanked |= once(relation);
-            }
-            for (_, value, layer) in fields {
-                blanked |= once(value);
-                blanked |= once(layer);
-            }
-        }
-        if !blanked {
-            break uses;
-        }
-    };
+        apart.extend(
+            fields
+                .into_iter()
+                .map(|field| (false, this, None, vec![field])),
+        );
+    }
+    let mut premises = apart;
+    let uses = reduce(&mut premises, &rule.heads);
     let free: Vec<usize> = uses
         .iter()
         .filter(|(at, uses)| **at >= 1 && **uses > 1)
@@ -647,6 +596,7 @@ fn oracle(rule: &Rule) -> String {
                     })
                     .collect();
                 fields.sort();
+                fields.dedup();
                 let relation = relation
                     .map(|relation| label(&relation))
                     .unwrap_or_default();
@@ -676,6 +626,69 @@ fn oracle(rule: &Rule) -> String {
         }
     }
     best.unwrap_or_default()
+}
+
+/// A variable read once is a blank, a premise twice is the premise
+/// once, a field read twice as one value in one layer is read once, and an optional field whose value is a blank reads nothing,
+/// so it is not read; dropping a repeat or a field can leave a
+/// variable read once, so the three go on until none changes anything.
+///
+/// How often each variable is then read, each of `heads` once more.
+fn reduce(premises: &mut Vec<Read2>, heads: &[usize]) -> BTreeMap<usize, usize> {
+    loop {
+        for (_, _, _, fields) in premises.iter_mut() {
+            fields.retain(|(attribute, value, _)| *attribute < OPTIONAL || *value != Meant::Blank);
+            fields.sort();
+            fields.dedup();
+            relocal(fields);
+            fields.sort();
+        }
+        // A premise all of whose fields are left out reads nothing.
+        premises.retain(|(_, _, _, fields)| !fields.is_empty());
+        premises.sort();
+        premises.dedup();
+        // How often each variable occurs, each head field's once more.
+        let mut uses: BTreeMap<usize, usize> = BTreeMap::new();
+        for head in heads {
+            uses.insert(*head, 1);
+        }
+        for (_, this, relation, fields) in premises.iter() {
+            let mut count = |meant: &Meant| {
+                if let Meant::Variable(at) = meant {
+                    *uses.entry(*at).or_default() += 1;
+                }
+            };
+            count(this);
+            if let Some(relation) = relation {
+                count(relation);
+            }
+            for (_, value, layer) in fields {
+                count(value);
+                count(layer);
+            }
+        }
+        let once = |meant: &mut Meant| match meant {
+            Meant::Variable(at) if *at >= 1 && uses.get(at) == Some(&1) => {
+                *meant = Meant::Blank;
+                true
+            }
+            _ => false,
+        };
+        let mut blanked = false;
+        for (_, this, relation, fields) in premises.iter_mut() {
+            blanked |= once(this);
+            if let Some(relation) = relation {
+                blanked |= once(relation);
+            }
+            for (_, value, layer) in fields {
+                blanked |= once(value);
+                blanked |= once(layer);
+            }
+        }
+        if !blanked {
+            return uses;
+        }
+    }
 }
 
 /// `fields` of one premise with each layer only they read, and two or
@@ -776,10 +789,16 @@ fn it_gives_one_identity_to_a_rule_and_none_other() {
     let mut identities: BTreeMap<String, String> = BTreeMap::new();
     let mut forms: BTreeMap<String, (String, Value)> = BTreeMap::new();
     let mut compiled = 0;
+    let mut named = 0;
     for case in 0..RULES {
         let rule = generate(&mut random);
         let first = spell(&rule, &mut random);
         let given = compile(&first);
+        let mut reads = rule
+            .premises
+            .iter()
+            .filter_map(|read| read.attribute.as_ref());
+        named += usize::from(given.is_ok() && reads.any(|read| read.relation.is_none()));
         for _ in 0..SPELLINGS {
             let other = spell(&rule, &mut random);
             let respelled = compile(&other);
@@ -833,8 +852,112 @@ fn it_gives_one_identity_to_a_rule_and_none_other() {
         "{compiled} of {RULES} random rules compiled"
     );
     assert!(
+        named > RULES / 50,
+        "{named} rules read a relation by its name in an attribute premise"
+    );
+    assert!(
         identities.len() < compiled,
         "{} rules apart among {compiled}: none met again",
         identities.len()
     );
+}
+
+/// What each of the alike fields of [`steps`] holds two variables in.
+#[derive(Clone, Copy, Debug)]
+enum Holds {
+    /// A pair it is bound to.
+    Pair,
+    /// Its value and its entry's key.
+    Key,
+    /// Its value and the layer it is read in.
+    Layer,
+}
+
+/// A rule that reads one concept of as many alike fields as `next` has
+/// numbers: the field `at` holds the variable `at` and the one `next` gives,
+/// as `holds` says. Every variable is read once more, all alike. The names,
+/// and the order of the fields and the premises, are drawn.
+fn steps(next: &[usize], holds: Holds, random: &mut Random) -> Value {
+    let count = next.len();
+    let numbered = |letter: char, random: &mut Random| -> Vec<String> {
+        let mut names: Vec<String> = (0..count).map(|at| format!("{letter}{at:02}")).collect();
+        random.shuffle(&mut names);
+        names
+    };
+    let variables = numbered('v', random);
+    let fields = numbered('f', random);
+    let slots = numbered('s', random);
+    let mut with = serde_json::Map::new();
+    let mut bound = serde_json::Map::new();
+    bound.insert("this".into(), var("this"));
+    for (at, next) in next.iter().enumerate() {
+        let (one, other) = (var(&variables[at]), var(&variables[*next]));
+        let mut descriptor = json!({ "the": "log/to", "cardinality": "many" });
+        match holds {
+            Holds::Pair => {
+                bound.insert(
+                    fields[at].clone(),
+                    json!({ "match": { "tuple": [one, other] } }),
+                );
+            }
+            Holds::Key => {
+                descriptor = json!({ "the": { "domain": "log.to", "keyed": "dictionary" } });
+                bound.insert(fields[at].clone(), one);
+                bound.insert(format!("{}/key", fields[at]), other);
+            }
+            Holds::Layer => {
+                descriptor["as"] = "entity:".into();
+                descriptor["in"] = var(&slots[at]);
+                bound.insert(fields[at].clone(), one);
+                bound.insert(slots[at].clone(), other);
+            }
+        }
+        with.insert(fields[at].clone(), descriptor);
+    }
+    let mut when = vec![
+        json!({ "assert": { "with": with }, "where": bound }),
+        json!({
+            "assert": { "with": { "x": { "the": "log/x", "as": "entity:" } } },
+            "where": { "this": var("this"), "x": var("x") }
+        }),
+    ];
+    when.extend(variables.iter().map(|name| {
+        json!({
+            "assert": { "the": { "symbol:": "log/kept" }, "cardinality": "many" },
+            "where": { "of": {"?": {}}, "is": var(name) }
+        })
+    }));
+    random.shuffle(&mut when);
+    json!({
+        "deduce": { "with": { "x": { "the": "log/x", "as": "entity:" } } },
+        "when": when
+    })
+}
+
+/// Alike fields of one concept that hold two variables each say which two
+/// belong together: a ring of twelve is one rule however it is written, and
+/// two rings of six are another. Slot by slot the two read alike.
+#[dialog_common::test]
+fn it_tells_alike_fields_apart_by_what_each_holds_together() {
+    let mut random = Random(SEED);
+    let ring: Vec<usize> = (0..12).map(|at| (at + 1) % 12).collect();
+    let rings: Vec<usize> = (0..12).map(|at| at / 6 * 6 + (at + 1) % 6).collect();
+    for (case, holds) in [Holds::Pair, Holds::Key, Holds::Layer]
+        .into_iter()
+        .enumerate()
+    {
+        let [one, two] = [&ring, &rings].map(|next| {
+            let mut written = BTreeMap::new();
+            for _ in 0..6 {
+                let spelled = steps(next, holds, &mut random);
+                assert_stored(case, &spelled);
+                let (identity, body) =
+                    compile(&spelled).unwrap_or_else(|error| panic!("{holds:?}: {error}"));
+                written.insert(identity, body);
+            }
+            assert_eq!(written.len(), 1, "{holds:?}: one rule, several identities");
+            written
+        });
+        assert_ne!(one, two, "{holds:?}: two rules, one identity");
+    }
 }

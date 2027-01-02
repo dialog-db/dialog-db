@@ -35,6 +35,7 @@ fn chain_and_requests(phases: &[PhaseReport], name: &str) -> Result<(u64, u64)> 
 /// the chain is the schedule's own and the counts repeat exactly.
 #[tokio::test(start_paused = true)]
 async fn it_rederives_the_touched_entities_of_a_catch_up_together() -> Result<()> {
+    let _alone = crate::ALONE.lock().await;
     let report = run(Scenario {
         kind: Kind::CatchUp,
         entities: 2000,

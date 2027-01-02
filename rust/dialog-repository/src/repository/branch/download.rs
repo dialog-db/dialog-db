@@ -10,6 +10,9 @@
 //! stands on, or of a revision it is about to adopt.
 
 use core::ops::RangeInclusive;
+use std::mem::take;
+use std::sync::{Arc, Mutex};
+
 use dialog_corpus::tree::CorpusNode;
 use dialog_effects::archive::Load as ArchiveLoad;
 use dialog_effects::blob::Load as BlobLoad;
@@ -18,16 +21,18 @@ use dialog_search_tree::nodes;
 use dialog_capability::{Fork, Provider};
 use dialog_common::Blake3Hash as NodeHash;
 use dialog_common::ConditionalSync;
-use dialog_corpus::Index;
 use dialog_corpus::merge::data_scope;
+use dialog_corpus::{Entity, Index};
 use dialog_effects::archive::{Get, Put};
 use dialog_effects::blob::{Import as BlobImport, Read as BlobRead};
-use dialog_effects::memory::Resolve;
+use dialog_effects::memory::{Publish, Resolve};
 use futures_util::StreamExt as _;
 
-use dialog_corpus::history::{History as _, TreeHistory};
+use dialog_corpus::history::{TreeHistory, extend_skips};
 
+use super::held_nowhere::{Answers, Found, Missed, naming};
 use crate::HeldCaches;
+use crate::repository::archive::routes::HydrationRoute;
 use crate::repository::archive::{erased, routes};
 use crate::repository::snapshot::Snapshot;
 use crate::{Branch, DownloadError, RemoteFallback, RemoteSite, Revision, TreeReference, Upstream};
@@ -116,7 +121,7 @@ pub struct DownloadBranch<'a> {
     /// Another tree to download than the revision's, and the tree of it
     /// the replica holds, in place of its head's: a durable layer's tree
     /// a revision points at (see [`tree`](Self::tree)).
-    pointed: Option<(TreeReference, Option<TreeReference>)>,
+    pointed: Option<(Entity, TreeReference, Option<TreeReference>)>,
     extent: Download,
 }
 
@@ -161,21 +166,75 @@ impl<'a> DownloadBranch<'a> {
     /// tree of the layer the replica holds, what
     /// [`Download::QueriedRanges`] walks it in step with; with none held
     /// it brings nothing, as for a branch with no head.
-    pub(crate) fn tree(mut self, tree: TreeReference, held: Option<TreeReference>) -> Self {
-        self.pointed = Some((tree, held));
+    pub(crate) fn tree(
+        mut self,
+        layer: Entity,
+        tree: TreeReference,
+        held: Option<TreeReference>,
+    ) -> Self {
+        self.pointed = Some((layer, tree, held));
         self
     }
 
     /// Download `revision` instead of the branch's current head: how a
     /// caller brings local a revision it prepared and has not adopted,
     /// so the head never advances past the blocks the store holds.
+    ///
+    /// One this release does not read ([`Revision::readable`]) is refused
+    /// when the download is performed, before anything is fetched.
     pub fn of(mut self, revision: Revision) -> Self {
         self.revision = Some(revision);
         self
     }
 
     /// Fetch what the extent names.
+    ///
+    /// A spilled value or a blob that every remote of the branch was asked
+    /// for and none holds is set aside, and does not fail the download (see
+    /// [`Branch::held_nowhere`]). A remote that does not answer fails it, and
+    /// so does a tree node nobody holds.
     pub async fn perform<Env>(self, env: &Env) -> Result<(), DownloadError>
+    where
+        Env: Provider<Get>
+            + Provider<Put>
+            + Provider<Resolve>
+            + Provider<Publish>
+            + Provider<BlobRead>
+            + Provider<BlobImport>
+            + Provider<ArchiveLoad>
+            + Provider<nodes::Write<CorpusNode>>
+            + ConditionalSync
+            + Provider<nodes::Read<CorpusNode>>
+            + Provider<nodes::Preload<CorpusNode>>
+            + ConditionalSync
+            + Provider<BlobLoad>
+            + Provider<dialog_corpus::Preload>
+            + Provider<dialog_corpus::Speculation>
+            + Provider<Fork<RemoteSite, BlobRead>>
+            + dialog_common::Holds
+            + ConditionalSync
+            + 'static,
+    {
+        let branch = self.branch;
+        let adopted = self.revision.is_none();
+        match self.fetch(env).await? {
+            None => Ok(()),
+            // Of the head the branch stands on.
+            Some(found) if adopted => {
+                let nothing = Answers::default();
+                branch
+                    .settle_held_nowhere(Some(&found), &nothing, env)
+                    .await
+            }
+            // Of a revision it has not adopted: the list keeps what stands of
+            // its own head too.
+            Some(found) => branch.list_held_nowhere(&found, env).await,
+        }
+    }
+
+    /// Fetch what the extent names, and answer what of it is held nowhere:
+    /// `None` for a download that does not look.
+    pub(super) async fn fetch<Env>(self, env: &Env) -> Result<Option<Found>, DownloadError>
     where
         Env: Provider<Get>
             + Provider<Put>
@@ -196,15 +255,18 @@ impl<'a> DownloadBranch<'a> {
             + ConditionalSync
             + 'static,
     {
+        if let Some(revision) = &self.revision {
+            super::readable_head(revision)?;
+        }
         let branch = self.branch;
         let scope = match self.extent {
-            Download::MinimalRanges => return Ok(()),
+            Download::MinimalRanges => return Ok(None),
             Download::Everything => None,
             Download::Operational => Some(operational_scope()),
             Download::Ranges(scope) => Some(scope),
             Download::QueriedRanges => {
                 let (held, target, adopted) = match self.pointed {
-                    Some((tree, held)) => (held, Some(tree), None),
+                    Some((_, tree, held)) => (held, Some(tree), None),
                     None => (
                         branch.revision().map(|held| held.tree),
                         self.revision.as_ref().map(|revision| revision.tree.clone()),
@@ -212,10 +274,10 @@ impl<'a> DownloadBranch<'a> {
                     ),
                 };
                 let (Some(held), Some(target)) = (held, target) else {
-                    return Ok(());
+                    return Ok(None);
                 };
                 if held == target {
-                    return Ok(());
+                    return Ok(None);
                 }
                 // The revision may come from an upstream the branch does
                 // not track: lend its route, so what the walk misses is
@@ -238,22 +300,26 @@ impl<'a> DownloadBranch<'a> {
                 // it adopts is kept at a key hashed from that head's version,
                 // which the walk above reaches only when the replica held a
                 // leaf beside it. Read it, so the first commit on the
-                // adopted head waits on nothing.
+                // adopted head waits on nothing. One that cannot be read
+                // stops the pull no more than it stops that commit.
                 if let Some(adopted) = adopted {
-                    TreeHistory::from_root(subject.clone(), adopted.tree.hash(), erased(env))
-                        .revision_record(&adopted.version())
+                    let history =
+                        TreeHistory::from_root(subject.clone(), adopted.tree.hash(), erased(env));
+                    extend_skips(&history, &adopted.version())
                         .await
                         .map_err(|error| DownloadError::Snapshot(error.into()))?;
                 }
-                return Ok(());
+                return Ok(None);
             }
         };
         let Some(mut revision) = self.revision.or_else(|| branch.revision()) else {
-            return Ok(());
+            return Ok(None);
         };
         // A pointed tree is walked from its own root: the walk reads
         // nothing of the revision but its tree.
-        if let Some((tree, _)) = self.pointed {
+        let mut layer = None;
+        if let Some((pointing, tree, _)) = self.pointed {
+            layer = Some(pointing);
             revision.tree = tree;
         }
         let fallback = match self.from {
@@ -262,7 +328,7 @@ impl<'a> DownloadBranch<'a> {
         };
         let remote = match fallback {
             RemoteFallback::Remote(remote) => remote,
-            RemoteFallback::None => return Ok(()),
+            RemoteFallback::None => return Ok(None),
             RemoteFallback::Unavailable { remote, reason } => {
                 return Err(DownloadError::Unreachable {
                     upstream: remote,
@@ -277,10 +343,20 @@ impl<'a> DownloadBranch<'a> {
         // The items themselves carry nothing the local store does not
         // already hold by the time they are yielded, so draining the
         // stream is the whole job.
-        let export = Snapshot::cold(branch.subject(), revision, &HeldCaches::of(env))
+        let tree = Index::at(branch.subject(), NodeHash::from(*revision.tree.hash()));
+        let mut asked = routes::Routes::of(env).to(branch.of());
+        asked.extend(routes::route_of(&RemoteFallback::Remote(remote.clone())));
+        let asked = asked.iter().filter_map(|route| match route {
+            HydrationRoute::Remote { address, subject } => Some(routes::address(address, subject)),
+            HydrationRoute::Unavailable { .. } => None,
+        });
+        let asked = asked.collect();
+        let missed = Arc::new(Mutex::new(Missed::new()));
+        let export = Snapshot::cold(branch.subject(), revision, &HeldCaches::of(env))?
             .export()
-            .download(remote);
-        let export = match scope {
+            .download(remote)
+            .noting(missed.clone());
+        let export = match scope.clone() {
             Some(scope) => export.within(scope),
             None => export,
         };
@@ -289,7 +365,17 @@ impl<'a> DownloadBranch<'a> {
         while let Some(item) = items.next().await {
             item.map_err(DownloadError::Snapshot)?;
         }
-        Ok(())
+        let missed = take(&mut *missed.lock().unwrap_or_else(|poison| poison.into_inner()));
+        let entries = naming(
+            &tree,
+            scope.as_deref(),
+            layer.as_ref(),
+            &missed,
+            &asked,
+            erased(env),
+        )
+        .await?;
+        Ok(Some(Found::new(entries, scope)))
     }
 }
 

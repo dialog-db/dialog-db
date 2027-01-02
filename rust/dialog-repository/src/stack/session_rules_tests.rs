@@ -454,18 +454,14 @@ async fn overwrite<S: PeerSpace>(
     Ok(claims)
 }
 
-/// A write under cardinality one succeeds what a read of the cell
-/// returns, and a read returns the derived `Notes`, newer than the
-/// stored `Old`: the write retracts no claim, and `Old` stays stored
-/// beside `Mine`. That holds whether the rule deriving `Notes` is held
-/// in the primary or only in the stack's own layer. Before the commit
-/// asked the stack's memory layers whether a rule derives the relation,
-/// it found none for the second, elected `Old` and retracted it.
+/// A write under cardinality one succeeds the newest claim stored, though
+/// a read returns the derived `Notes`, newer than the stored `Old`: `Mine`
+/// alone is stored after it. That holds whether the rule deriving `Notes`
+/// is held in the primary or only in the stack's own layer.
 #[dialog_common::test]
-async fn it_succeeds_what_a_read_returns_through_a_rule_in_its_own_layer() -> Result<()> {
+async fn it_succeeds_the_stored_claim_beneath_a_rule_of_either_layer() -> Result<()> {
     let expected = vec![
         "String(\"Mine\")".to_string(),
-        "String(\"Old\")".to_string(),
         "doc:notes String(\"Mine\")".to_string(),
     ];
     let (operator, peer) = test_session_with_peer().await;

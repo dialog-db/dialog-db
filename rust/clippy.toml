@@ -1,0 +1,4 @@
+# `ValueShape` keeps its digest once it was asked for. Its equality, order and
+# hash are of that digest, which never changes, so it can be a key, and so can
+# a type that holds one.
+ignore-interior-mutability = ["..", "dialog_query::type_system::shape::ValueShape"]

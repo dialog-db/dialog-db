@@ -7,6 +7,7 @@
 pub mod coalesce;
 pub mod compare;
 pub mod equality;
+pub mod partition;
 pub mod starts_with;
 pub mod type_of;
 
@@ -15,14 +16,17 @@ use std::fmt;
 pub use coalesce::Coalesce;
 pub use compare::{AtLeast, AtMost, GreaterThan, LessThan};
 pub use equality::Equality;
+pub use partition::Partition;
 pub use starts_with::StartsWith;
 pub use type_of::TypeOf;
 
 use crate::pattern::Pattern;
-use crate::selection::Selection;
+use crate::selection::{Match, Selection};
 use crate::types::Any;
+use crate::unmade::ValueLimit;
 use crate::{Environment, Parameters, Schema, Term};
 use auto_enums::auto_enum;
+use dialog_common::ConditionalSend;
 use std::fmt::Display;
 
 /// Constraint enum representing different types of constraints between terms.
@@ -64,9 +68,41 @@ pub enum Constraint {
     /// kinds.
     #[serde(rename = ">=")]
     AtLeast(AtLeast),
+    /// A list or a set parted by a pattern into the members that fit
+    /// it and the others.
+    #[serde(rename = "collection/partition")]
+    Partition(Partition),
 }
 
 impl Constraint {
+    /// The name each constraint is asserted by, as its premise writes it.
+    pub(crate) const NAMES: [&'static str; 9] = [
+        "==",
+        "coalesce",
+        "type",
+        "starts-with",
+        "<",
+        "<=",
+        ">",
+        ">=",
+        "collection/partition",
+    ];
+
+    /// The name this constraint is asserted by, one of [`NAMES`](Self::NAMES).
+    pub(crate) fn name(&self) -> &'static str {
+        match self {
+            Constraint::Equality(_) => "==",
+            Constraint::Coalesce(_) => "coalesce",
+            Constraint::TypeOf(_) => "type",
+            Constraint::StartsWith(_) => "starts-with",
+            Constraint::LessThan(_) => "<",
+            Constraint::AtMost(_) => "<=",
+            Constraint::GreaterThan(_) => ">",
+            Constraint::AtLeast(_) => ">=",
+            Constraint::Partition(_) => "collection/partition",
+        }
+    }
+
     /// Returns the schema for this constraint.
     pub fn schema(&self) -> Schema {
         match self {
@@ -78,6 +114,35 @@ impl Constraint {
             Constraint::AtMost(c) => c.schema(),
             Constraint::GreaterThan(c) => c.schema(),
             Constraint::AtLeast(c) => c.schema(),
+            Constraint::Partition(c) => c.schema(),
+        }
+    }
+
+    /// The first slot this constraint needs a value of that holds a blank,
+    /// `?a > _`: a blank binds nothing, so evaluating it would fail for every
+    /// row. A `coalesce` with a blank fallback is not among them: where its
+    /// source has no value it filters the row.
+    pub(crate) fn blank_input(&self) -> Option<&'static str> {
+        let blank = |term: &Term<Any>| matches!(term, Term::Variable { name: None, .. });
+        let sides = |of: &Term<Any>, with: &Term<Any>| {
+            blank(of)
+                .then_some("of")
+                .or_else(|| blank(with).then_some("with"))
+        };
+        match self {
+            // One side gives the other its value, so a blank in one is no
+            // fault. A side that holds one at any depth is a value in no row.
+            Constraint::Equality(c) => (c.this.has_blank() && c.is.has_blank()).then_some("this"),
+            Constraint::Coalesce(c) => blank(&c.source).then_some("source"),
+            Constraint::TypeOf(c) => blank(&c.of).then_some("of"),
+            Constraint::Partition(c) => blank(c.of()).then_some("of"),
+            Constraint::StartsWith(c) => blank(&c.of)
+                .then_some("of")
+                .or_else(|| blank(&Term::from(&c.prefix)).then_some("prefix")),
+            Constraint::LessThan(c) => sides(&c.of, &c.with),
+            Constraint::AtMost(c) => sides(&c.of, &c.with),
+            Constraint::GreaterThan(c) => sides(&c.of, &c.with),
+            Constraint::AtLeast(c) => sides(&c.of, &c.with),
         }
     }
 
@@ -92,6 +157,7 @@ impl Constraint {
             Constraint::AtMost(c) => c.estimate(env),
             Constraint::GreaterThan(c) => c.estimate(env),
             Constraint::AtLeast(c) => c.estimate(env),
+            Constraint::Partition(c) => c.estimate(env),
         }
     }
 
@@ -106,6 +172,7 @@ impl Constraint {
             Constraint::AtMost(c) => c.parameters(),
             Constraint::GreaterThan(c) => c.parameters(),
             Constraint::AtLeast(c) => c.parameters(),
+            Constraint::Partition(c) => c.parameters(),
         }
     }
 
@@ -154,14 +221,27 @@ impl Constraint {
                 Constraint::GreaterThan(GreaterThan::new(slot("of"), slot("with")))
             }
             Constraint::AtLeast(_) => Constraint::AtLeast(AtLeast::new(slot("of"), slot("with"))),
+            Constraint::Partition(c) => {
+                Constraint::Partition(c.over(slot("of"), slot("match"), slot("rest")))
+            }
         }
     }
 
     /// Evaluates the constraint against the current selection of matches.
-    #[auto_enum(futures03::Stream)]
     pub fn evaluate<M: Selection>(self, selection: M) -> impl Selection {
+        self.evaluate_telling(selection, |_, _| {})
+    }
+
+    /// [`evaluate`](Self::evaluate), telling `outgrown` of each row left
+    /// out because a value it would hold is past a limit.
+    #[auto_enum(futures03::Stream)]
+    pub(crate) fn evaluate_telling<M: Selection>(
+        self,
+        selection: M,
+        outgrown: impl Fn(ValueLimit, &Match) + ConditionalSend,
+    ) -> impl Selection {
         match self {
-            Constraint::Equality(c) => c.evaluate(selection),
+            Constraint::Equality(c) => c.evaluate_telling(selection, outgrown),
             Constraint::Coalesce(c) => c.evaluate(selection),
             Constraint::TypeOf(c) => c.evaluate(selection),
             Constraint::StartsWith(c) => c.evaluate(selection),
@@ -169,6 +249,7 @@ impl Constraint {
             Constraint::AtMost(c) => c.evaluate(selection),
             Constraint::GreaterThan(c) => c.evaluate(selection),
             Constraint::AtLeast(c) => c.evaluate(selection),
+            Constraint::Partition(c) => c.evaluate(selection),
         }
     }
 }
@@ -184,6 +265,7 @@ impl Display for Constraint {
             Constraint::AtMost(c) => Display::fmt(c, f),
             Constraint::GreaterThan(c) => Display::fmt(c, f),
             Constraint::AtLeast(c) => Display::fmt(c, f),
+            Constraint::Partition(c) => Display::fmt(c, f),
         }
     }
 }
@@ -197,5 +279,11 @@ impl From<Equality> for Constraint {
 impl From<Coalesce> for Constraint {
     fn from(constraint: Coalesce) -> Self {
         Constraint::Coalesce(constraint)
+    }
+}
+
+impl From<Partition> for Constraint {
+    fn from(constraint: Partition) -> Self {
+        Constraint::Partition(constraint)
     }
 }

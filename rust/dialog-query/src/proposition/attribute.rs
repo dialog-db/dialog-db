@@ -11,16 +11,20 @@
 //! { "assert": { "the": <relation term>, "cardinality": "one" | "many",
 //!               "pick": { "aggregate": .., "listed": [..] },
 //!               "optional": true },
-//!   "where": { "of": <term>, "is": <term>, "cause": <term>, "in": <term> } }
+//!   "where": { "of": <term>, "is": <term>, "cause": <term>, "in": <term>,
+//!              "deduced": <term> } }
 //! ```
 //!
 //! `pick` is present for a read that elects one claim of a cell by a
 //! selective aggregator, `optional` for a read that answers a row with no
-//! value, `cause` and `in` when they are not the plain blank. Facts carry no
-//! cause: every claim binds `cause` to 32 zero bytes. It stays in the
-//! spelling so that a rule stored with one reads back as it was stored.
+//! value, `cause` and `deduced` when they are not the plain blank. `in` is
+//! left out for a read across every layer; a blank one, `{ "?": {} }`, is
+//! read as the same.
+//! `deduced` says whether a fact was deduced: `true` reads deduced facts
+//! only, `false` written facts only, a variable both, binding which each
+//! row is; left out, both.
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de};
 
 use crate::attribute::Relation;
 use crate::optional::OptionalAttributeQuery;
@@ -68,9 +72,43 @@ struct Terms {
     #[serde(
         rename = "in",
         default = "Term::blank",
-        skip_serializing_if = "plain_blank"
+        skip_serializing_if = "Term::is_blank",
+        deserialize_with = "in_layer"
     )]
     layer: Term<Entity>,
+    #[serde(
+        default = "Term::blank",
+        skip_serializing_if = "plain_blank",
+        deserialize_with = "boolean"
+    )]
+    deduced: Term<bool>,
+}
+
+/// An `in` term as stored. A blank one, `{ "?": {} }`, is the plain blank
+/// one left out is, so the two are one read.
+pub(super) fn in_layer<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Term<Entity>, D::Error> {
+    let term = Term::<Entity>::deserialize(deserializer)?;
+    Ok(match term.is_blank() {
+        true => Term::blank(),
+        false => term,
+    })
+}
+
+/// A `deduced` term as stored: a variable, or a constant that is a
+/// boolean. Any other constant is refused, as an unknown key is: read
+/// as it is, it would answer as neither.
+fn boolean<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Term<bool>, D::Error> {
+    let term = Term::<bool>::deserialize(deserializer)?;
+    match &term {
+        Term::Constant(value) if !matches!(value, crate::Value::Boolean(_)) => {
+            Err(de::Error::custom(format!(
+                "`deduced` is true, false or a variable, not {value:?}"
+            )))
+        }
+        _ => Ok(term),
+    }
 }
 
 /// Whether `term` is the blank a read without that term carries, which
@@ -101,6 +139,7 @@ impl Spelling {
                 is: query.is().clone(),
                 cause: query.cause().clone(),
                 layer: query.layer().clone(),
+                deduced: query.deduced().clone(),
             },
         }
     }
@@ -120,7 +159,8 @@ impl Spelling {
                 terms.cause,
                 Some(cardinality),
             )
-            .with_layer(terms.layer);
+            .with_layer(terms.layer)
+            .with_deduced(terms.deduced);
             Read::Optional(match assert.pick {
                 Some(ranking) => query.ranked(ranking),
                 None => query,
@@ -133,7 +173,8 @@ impl Spelling {
                 terms.cause,
                 Some(cardinality),
             )
-            .with_layer(terms.layer);
+            .with_layer(terms.layer)
+            .with_deduced(terms.deduced);
             Read::Scan(match assert.pick {
                 Some(ranking) => query.ranked(ranking),
                 None => query,
@@ -280,6 +321,30 @@ pub(crate) mod tests {
         }
     }
 
+    /// A read across every layer spells no `in`, and one spelled with a
+    /// blank `in` is read back as the same, plain and optional.
+    #[dialog_common::test]
+    fn it_reads_a_blank_layer_as_none() {
+        for (name, proposition) in every_read() {
+            if !name.contains("in=blank") {
+                continue;
+            }
+            let json = serde_json::to_value(&proposition)
+                .unwrap_or_else(|error| panic!("{name}: spells: {error}"));
+            assert_eq!(json["where"].get("in"), None, "{name}");
+            let mut blank = json.clone();
+            blank["where"]["in"] = serde_json::json!({ "?": {} });
+            let read: Proposition = serde_json::from_value(blank).expect("reads back");
+            let layer = match &read {
+                Proposition::Attribute(query) => query.layer(),
+                Proposition::OptionalAttribute(query) => query.query().layer(),
+                other => panic!("{name}: an attribute read, not {other:?}"),
+            };
+            assert_eq!(*layer, Term::blank(), "{name}");
+            assert_eq!(serde_json::to_value(&read).expect("spells"), json, "{name}");
+        }
+    }
+
     /// The same holds through the notation's JSON.
     #[dialog_common::test]
     fn it_reads_back_every_attribute_read_from_its_json_spelling() {
@@ -343,17 +408,84 @@ pub(crate) mod tests {
         }
     }
 
+    /// `deduced` is spelled beside `cause` and `in`, left out when blank,
+    /// and read back as it was: a constant either way, or a variable. A
+    /// read that leaves it out spells as it did before the key existed,
+    /// so a body stored before reads as it did and keeps its bytes.
+    #[dialog_common::test]
+    fn it_spells_whether_a_read_asks_for_deduced_facts() {
+        let read = |deduced: Option<serde_json::Value>| {
+            let mut read = serde_json::json!({
+                "assert": { "the": "person/name", "cardinality": "many" },
+                "where": { "of": { "?": { "name": "this" } }, "is": { "?": { "name": "name" } } }
+            });
+            if let Some(deduced) = deduced {
+                read["where"]["deduced"] = deduced;
+            }
+            read
+        };
+        let plain = serde_json::from_value::<Proposition>(read(None)).expect("a read");
+        let Proposition::Attribute(query) = &plain else {
+            panic!("an attribute read");
+        };
+        assert_eq!(query.deduced(), &Term::<bool>::blank());
+        assert!(
+            serde_json::to_value(&plain).expect("spells")["where"]
+                .get("deduced")
+                .is_none(),
+            "a read that does not ask spells no `deduced`"
+        );
+        for (spelled, expected) in [
+            (serde_json::json!(true), Term::<bool>::from(true)),
+            (serde_json::json!(false), Term::<bool>::from(false)),
+            (
+                serde_json::json!({ "?": { "name": "made" } }),
+                Term::<bool>::var("made"),
+            ),
+        ] {
+            let json = read(Some(spelled.clone()));
+            let proposition = serde_json::from_value::<Proposition>(json.clone())
+                .unwrap_or_else(|error| panic!("{spelled}: reads: {error}"));
+            let Proposition::Attribute(query) = &proposition else {
+                panic!("{spelled}: an attribute read");
+            };
+            assert_eq!(query.deduced(), &expected, "{spelled}");
+            let spelled_again = serde_json::to_value(&proposition).expect("spells");
+            let Proposition::Attribute(again) =
+                serde_json::from_value::<Proposition>(spelled_again).expect("reads again")
+            else {
+                panic!("{spelled}: an attribute read again");
+            };
+            assert_eq!(
+                again.deduced(),
+                &expected,
+                "{spelled}: spells as it was read"
+            );
+            let bytes = serde_ipld_dagcbor::to_vec(&proposition).expect("spells");
+            let again: Proposition = serde_ipld_dagcbor::from_slice(&bytes).expect("reads back");
+            assert_eq!(
+                serde_ipld_dagcbor::to_vec(&again).expect("spells again"),
+                bytes,
+                "{spelled}: the stored bytes read back"
+            );
+        }
+        let wrong = read(Some(serde_json::json!("yes")));
+        assert!(
+            serde_json::from_value::<Proposition>(wrong).is_err(),
+            "a `deduced` that is no boolean is refused"
+        );
+    }
+
     /// A blank carrying a type is spelled with it and read back with it,
     /// not as the plain blank, in each position whose term can carry
-    /// one: the value, the entity and the layer. A cause's term has a
-    /// fixed type, so a blank of it is the plain blank.
+    /// one: the value and the entity. A cause's term and a layer's have a
+    /// fixed type, so a blank of either is the plain blank.
     #[dialog_common::test]
     fn it_keeps_a_typed_blank_through_its_spelling() {
         use crate::corpus::Type as ValueType;
         use crate::type_system::Type;
         let value = Term::<Any>::blank().with_kind(Type::from(ValueType::String));
         let entity = Term::<Entity>::blank().with_kind(Type::from(ValueType::Entity).optional());
-        let layer = Term::<Entity>::blank().with_kind(Type::from(ValueType::Entity).optional());
         assert_ne!(
             value,
             Term::<Any>::blank(),
@@ -370,8 +502,7 @@ pub(crate) mod tests {
             value.clone(),
             Term::blank(),
             Some(Cardinality::Many),
-        )
-        .with_layer(layer.clone());
+        );
         let proposition = Proposition::Attribute(Box::new(query));
         for (encoding, read) in [
             (
@@ -401,11 +532,6 @@ pub(crate) mod tests {
                 read.of(),
                 &entity,
                 "{encoding}: the entity's blank keeps its type"
-            );
-            assert_eq!(
-                read.layer(),
-                &layer,
-                "{encoding}: the layer's blank keeps its type"
             );
         }
         assert_eq!(

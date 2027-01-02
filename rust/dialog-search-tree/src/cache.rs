@@ -8,9 +8,14 @@ use sieve_cache::ShardedSieveCache as SieveCache;
 #[cfg(target_arch = "wasm32")]
 use sieve_cache::SieveCache;
 
+#[cfg(target_arch = "wasm32")]
+use std::cell::RefCell;
 use std::hash::Hash;
 #[cfg(target_arch = "wasm32")]
-use std::{cell::RefCell, rc::Rc};
+use std::rc::Rc as Shared;
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::Arc as Shared;
+use std::sync::OnceLock;
 
 /// How many entries a [`Cache`] holds when no capacity is named.
 pub const CACHE_CAPACITY: usize = 2048;
@@ -29,6 +34,25 @@ const ENTRIES_PER_SHARD: usize = 128;
 #[cfg(not(target_arch = "wasm32"))]
 const MAX_SHARDS: usize = 16;
 
+/// The entries of a [`Cache`]. The native cache locks each shard itself;
+/// the single-threaded one takes a cell.
+#[cfg(not(target_arch = "wasm32"))]
+type Entries<K, V> = SieveCache<K, V>;
+#[cfg(target_arch = "wasm32")]
+type Entries<K, V> = RefCell<SieveCache<K, V>>;
+
+/// What the clones of a [`Cache`] share.
+struct Held<K, V>
+where
+    K: Eq + Hash + Clone + ConditionalSend + ConditionalSync,
+    V: Clone + ConditionalSend + ConditionalSync,
+{
+    capacity: usize,
+    /// Built with the cache, or by the first insert into a
+    /// [`deferred`](Cache::deferred) one.
+    entries: OnceLock<Entries<K, V>>,
+}
+
 /// A thread-safe cache for storing frequently accessed values.
 ///
 /// A miss fetches for itself, always. Nothing here waits on a fetch that
@@ -46,14 +70,7 @@ where
     K: Eq + Hash + Clone + ConditionalSend + ConditionalSync,
     V: Clone + ConditionalSend + ConditionalSync,
 {
-    #[cfg(not(target_arch = "wasm32"))]
-    cache: SieveCache<K, V>,
-
-    // NOTE: On "native" we use `SharedSieveCache` which internally wraps
-    // the cached values in an `Arc`. On web we use `SieveCache`, which is
-    // `Clone` but would deep-clone the cache without the wrapping `Rc`.
-    #[cfg(target_arch = "wasm32")]
-    cache: Rc<RefCell<SieveCache<K, V>>>,
+    held: Shared<Held<K, V>>,
 }
 
 impl<K, V> std::fmt::Debug for Cache<K, V>
@@ -62,14 +79,7 @@ where
     V: Clone + ConditionalSend + ConditionalSync,
 {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let mut debug_struct = f.debug_struct("Cache");
-        #[cfg(not(target_arch = "wasm32"))]
-        let debug_struct = debug_struct.field("cache", &self.cache.len());
-
-        #[cfg(target_arch = "wasm32")]
-        let debug_struct = debug_struct.field("cache", &self.cache.borrow().len());
-
-        debug_struct.finish()
+        f.debug_struct("Cache").field("cache", &self.len()).finish()
     }
 }
 
@@ -99,24 +109,46 @@ where
     /// value blocks), since the cache bounds entry COUNT, not total bytes: a
     /// large count cap over large values can hold a lot of memory.
     pub fn with_capacity(capacity: usize) -> Self {
-        let capacity = capacity.max(1);
-        // SAFETY: `SieveCache` only returns an error if the capacity or the
-        // shard count is 0; both are at least 1 here, so this never panics.
-        #[cfg(not(target_arch = "wasm32"))]
-        let cache = SieveCache::with_shards(
-            capacity,
-            (capacity / ENTRIES_PER_SHARD).clamp(1, MAX_SHARDS),
-        )
-        .unwrap();
-        #[cfg(target_arch = "wasm32")]
-        let cache = SieveCache::new(capacity).unwrap();
+        let cache = Self::deferred(capacity);
+        cache.entries();
+        cache
+    }
 
+    /// Creates a new cache holding at most `capacity` entries, which takes
+    /// the memory for them at the first insert rather than now.
+    ///
+    /// For a cache made for one operation that may never write to it: the
+    /// shards reserve the whole capacity as they are built. A cache kept
+    /// across operations is better built up front
+    /// ([`with_capacity`](Self::with_capacity)), so that the first of them
+    /// does not pay for it.
+    pub fn deferred(capacity: usize) -> Self {
         Self {
-            #[cfg(not(target_arch = "wasm32"))]
-            cache,
-            #[cfg(target_arch = "wasm32")]
-            cache: Rc::new(RefCell::new(cache)),
+            held: Shared::new(Held {
+                capacity: capacity.max(1),
+                entries: OnceLock::new(),
+            }),
         }
+    }
+
+    /// The entries, built now if nothing was inserted yet.
+    fn entries(&self) -> &Entries<K, V> {
+        self.held.entries.get_or_init(|| {
+            let capacity = self.held.capacity;
+            // `SieveCache` only returns an error if the capacity or the
+            // shard count is 0; both are at least 1 here, so this never
+            // panics.
+            #[cfg(not(target_arch = "wasm32"))]
+            let entries = SieveCache::with_shards(
+                capacity,
+                (capacity / ENTRIES_PER_SHARD).clamp(1, MAX_SHARDS),
+            )
+            .unwrap();
+            #[cfg(target_arch = "wasm32")]
+            let entries = RefCell::new(SieveCache::new(capacity).unwrap());
+
+            entries
+        })
     }
 
     /// Retrieves a value from the cache, or fetches it using the provided
@@ -144,11 +176,11 @@ where
     /// Inserts a key-value pair into the cache.
     pub fn insert(&self, key: K, value: V) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
-        let cache = &self.cache;
+        let entries = self.entries();
         #[cfg(target_arch = "wasm32")]
-        let mut cache = self.cache.borrow_mut();
+        let mut entries = self.entries().borrow_mut();
 
-        cache.insert(key, value)
+        entries.insert(key, value)
     }
 
     /// The cached value for `key`, if the cache holds it, with no IO.
@@ -162,20 +194,18 @@ where
 
     /// How many entries the cache may hold.
     pub fn capacity(&self) -> usize {
-        #[cfg(not(target_arch = "wasm32"))]
-        let capacity = self.cache.capacity();
-        #[cfg(target_arch = "wasm32")]
-        let capacity = self.cache.borrow().capacity();
-
-        capacity
+        self.held.capacity
     }
 
     /// How many entries the cache holds now.
     pub fn len(&self) -> usize {
+        let Some(entries) = self.held.entries.get() else {
+            return 0;
+        };
         #[cfg(not(target_arch = "wasm32"))]
-        let len = self.cache.len();
+        let len = entries.len();
         #[cfg(target_arch = "wasm32")]
-        let len = self.cache.borrow().len();
+        let len = entries.borrow().len();
 
         len
     }
@@ -187,10 +217,11 @@ where
 
     /// Retrieves a value from the cache, if it is cached.
     fn get(&self, key: &K) -> Option<V> {
+        let entries = self.held.entries.get()?;
         #[cfg(not(target_arch = "wasm32"))]
-        let value = self.cache.get(key);
+        let value = entries.get(key);
         #[cfg(target_arch = "wasm32")]
-        let value = self.cache.borrow_mut().get(key).cloned();
+        let value = entries.borrow_mut().get(key).cloned();
 
         value
     }
@@ -266,6 +297,44 @@ mod tests {
             super::CACHE_CAPACITY,
             "a cache with no named capacity keeps the default"
         );
+        Ok(())
+    }
+
+    /// A deferred cache nothing was inserted into has built no entries: a
+    /// miss, a count or a clone builds none, and it answers for its
+    /// capacity. Any other cache is built with them.
+    #[dialog_common::test]
+    async fn it_builds_a_deferred_cache_on_the_first_insert() -> Result<()> {
+        let cache = Cache::<u32, u32>::deferred(2);
+        assert_eq!(cache.clone().get(&1), None);
+        assert!(cache.is_empty());
+        assert_eq!(cache.capacity(), 2);
+        assert!(cache.held.entries.get().is_none());
+
+        for key in 0..3 {
+            cache.insert(key, key);
+        }
+        assert!(cache.held.entries.get().is_some());
+        assert_eq!(cache.len(), 2, "it holds no more than its capacity");
+
+        let built = Cache::<u32, u32>::with_capacity(2);
+        assert!(built.held.entries.get().is_some());
+        Ok(())
+    }
+
+    /// Clones of a deferred cache share their entries whichever is written
+    /// first: one taken before the first insert sees it.
+    #[dialog_common::test]
+    async fn it_shares_entries_with_a_clone_taken_while_empty() -> Result<()> {
+        let cache = Cache::<u32, u32>::deferred(super::CACHE_CAPACITY);
+        let clone = cache.clone();
+
+        clone.insert(1, 10);
+        assert_eq!(cache.get(&1), Some(10));
+
+        cache.insert(2, 20);
+        assert_eq!(clone.get(&2), Some(20));
+        assert_eq!((cache.len(), clone.len()), (2, 2));
         Ok(())
     }
 

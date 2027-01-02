@@ -120,6 +120,15 @@ impl<K: Ord + Clone, V: Clone> Chunks<K, V> {
         self.len == 0
     }
 
+    /// The value held under `key`.
+    pub(crate) fn get(&self, key: &K) -> Option<&V> {
+        let chunks = self.slice();
+        if chunks.is_empty() {
+            return None;
+        }
+        chunks[locate(chunks, key)].entries.get(key)
+    }
+
     pub(crate) fn contains_key(&self, key: &K) -> bool {
         let chunks = self.slice();
         !chunks.is_empty() && chunks[locate(chunks, key)].entries.contains_key(key)
@@ -146,8 +155,34 @@ impl<K: Ord + Clone, V: Clone> Chunks<K, V> {
         prior
     }
 
-    /// Hold each of `entries`, none of whose keys the map holds: one
-    /// fact's three index entries. A map of one chunk takes them with
+    /// Hold `value` under `key` where the map holds nothing there. Returns
+    /// whether it held nothing: a key it holds keeps its value, and copies
+    /// nothing, shared or not.
+    pub(crate) fn insert_absent(&mut self, key: K, value: V) -> bool {
+        if matches!(self.spine, Spine::Empty) {
+            return self.insert(key, value).is_none();
+        }
+        let at = locate(self.slice(), &key);
+        // As in `remove`: a chunk only this map holds is changed in place, so
+        // the key is looked up once; a shared one is checked first.
+        if !self.owns(at) && self.slice()[at].entries.contains_key(&key) {
+            return false;
+        }
+        let chunk = self.chunk_mut(at);
+        let btree_map::Entry::Vacant(place) = chunk.entries.entry(key) else {
+            return false;
+        };
+        place.insert(value);
+        let full = chunk.entries.len() > MAX;
+        self.len += 1;
+        if full {
+            self.split(at);
+        }
+        true
+    }
+
+    /// Hold each of `entries`, none of whose keys the map holds: the
+    /// other index entries of one fact. A map of one chunk takes them with
     /// one check for sharing, a map of more one at a time.
     pub(crate) fn insert_new<const N: usize>(&mut self, entries: [(K, V); N]) {
         if matches!(self.spine, Spine::Many(_)) {
@@ -351,10 +386,14 @@ pub(super) mod tests {
         let mut held: Vec<(Chunks<u32, u32>, BTreeMap<u32, u32>)> = Vec::new();
         for step in 0..20_000u32 {
             let key = rng.below(2_000) as u32;
-            if rng.below(100) < 55 {
-                assert_eq!(map.insert(key, step), model.insert(key, step));
-            } else {
-                assert_eq!(map.remove(&key), model.remove(&key));
+            match rng.below(100) {
+                0..30 => assert_eq!(map.insert(key, step), model.insert(key, step)),
+                30..55 => {
+                    let absent = !model.contains_key(&key);
+                    model.entry(key).or_insert(step);
+                    assert_eq!(map.insert_absent(key, step), absent);
+                }
+                _ => assert_eq!(map.remove(&key), model.remove(&key)),
             }
             if step % 1_000 == 0 {
                 held.push((map.clone(), model.clone()));
@@ -389,6 +428,10 @@ pub(super) mod tests {
         let (shared, total) = held.shared_with(&map);
         assert_eq!(shared, total, "a clone shares every chunk");
         assert!(total > 50, "ten thousand entries span many chunks");
+
+        assert!(!map.insert_absent(5_000, 0));
+        let (shared, _) = held.shared_with(&map);
+        assert_eq!(shared, total, "a key held already copies nothing");
 
         map.insert(5_000, 0);
         map.remove(&7);

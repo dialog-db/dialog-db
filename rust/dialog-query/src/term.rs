@@ -22,6 +22,7 @@ use crate::attribute::Relation;
 use crate::constraint::{Coalesce, Constraint, Equality};
 use crate::corpus::{Composite, CorpusRelation, Entity, Type, Value};
 use crate::error::{FieldTypeError, TypeError};
+use crate::formula::number::Numeric;
 use crate::proposition::Proposition;
 use crate::rule::body;
 use crate::selection;
@@ -602,6 +603,12 @@ impl<U: Scalar> UnwrapOr<U> {
 
 /// Methods specific to `Term<Any>`: the dynamically-typed term.
 impl Term<Any> {
+    /// Whether this term is a blank that may be left out: one typed by a
+    /// listing of entities says which values it is of.
+    pub(crate) fn says_nothing(&self) -> bool {
+        self.is_blank() && !self.kind().is_some_and(|kind| kind.lists())
+    }
+
     /// Create a named variable with a specific type kind.
     ///
     /// Use `Term::<Any>::var("x")` for an untyped variable
@@ -713,8 +720,8 @@ impl<T: Scalar> From<Term<T>> for Term<Value> {
 /// Serde helper for the variable inner object: `{"name": "x", "type": <type_system::Type>}`.
 ///
 /// The `type` field carries the full unified [`type_system::Type`]
-/// rather than a legacy [`ValueType`](Type); `None` denotes an
-/// "untyped" variable.
+/// rather than a legacy [`ValueType`](Type), written by its names (see
+/// [`type_system::wire`]); `None` denotes an "untyped" variable.
 #[derive(serde::Serialize, serde::Deserialize)]
 struct VarInfo {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -723,19 +730,26 @@ struct VarInfo {
     content_type: Option<type_system::Type>,
 }
 
-/// Serde helper enum for `Term<T>`.
-///
-/// Variables serialize as `{"?": {"name": "x"}}`, constants as plain JSON values.
-/// Uses `#[serde(untagged)]` so variables match on the `"?"` key and constants
-/// fall through to plain value deserialization.
-#[derive(serde::Serialize, serde::Deserialize)]
+/// [`VarInfo`] borrowed from the term it spells, for writing: the same
+/// keys, so the same bytes, with nothing copied.
+#[derive(serde::Serialize)]
+struct VarInfoRef<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    name: Option<&'a str>,
+    #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
+    content_type: Option<type_system::Type>,
+}
+
+/// How a term is written: a variable as `{"?": {"name": "x"}}`, a
+/// constant as its value, borrowed from the term so nothing is copied.
+#[derive(serde::Serialize)]
 #[serde(untagged)]
-enum TermRepr {
+enum TermReprRef<'a> {
     Variable {
         #[serde(rename = "?")]
-        var: VarInfo,
+        var: VarInfoRef<'a>,
     },
-    Constant(Value),
+    Constant(&'a Value),
 }
 
 impl<T: Typed> serde::Serialize for Term<T> {
@@ -743,13 +757,13 @@ impl<T: Typed> serde::Serialize for Term<T> {
         let repr = match self {
             Term::Variable {
                 name, descriptor, ..
-            } => TermRepr::Variable {
-                var: VarInfo {
-                    name: name.as_deref().map(String::from),
+            } => TermReprRef::Variable {
+                var: VarInfoRef {
+                    name: name.as_deref(),
                     content_type: descriptor.kind(),
                 },
             },
-            Term::Constant(value) => TermRepr::Constant(value.clone()),
+            Term::Constant(value) => TermReprRef::Constant(value),
         };
         repr.serialize(serializer)
     }
@@ -766,6 +780,24 @@ impl<'de, T: Typed> serde::Deserialize<'de> for Term<T> {
 }
 
 impl<T: Typed> Term<T> {
+    /// A number read from a body, in the one type of number this term is
+    /// of. A `3` written bare is read as a natural, and as what a floor makes
+    /// it is an integer. A number that type does not have (`2.5` for an
+    /// integer), any other value, and one of a term of no one number type
+    /// are as they were read.
+    fn number_of_type(value: Value) -> Value {
+        let Some(target) = <<T as Typed>::Descriptor as TypeDescriptor>::TYPE else {
+            return value;
+        };
+        if value.data_type() == target || !target.is_number() {
+            return value;
+        }
+        Numeric::try_from(value.clone())
+            .ok()
+            .and_then(|number| number.adapt(target))
+            .map_or(value, Value::from)
+    }
+
     /// The term `raw` is written as, read as [`Deserialize`](serde::Deserialize)
     /// reads one, from a value already read. A [`Pattern`](crate::Pattern)
     /// looks into what stands where a parameter does before it knows
@@ -796,11 +828,11 @@ impl<T: Typed> Term<T> {
                         "unsupported number: {n}"
                     )));
                 };
-                Ok(Term::Constant(value))
+                Ok(Term::Constant(Self::number_of_type(value)))
             }
             raw => {
                 let value: Value = body::from_value(raw)?;
-                Ok(Term::Constant(value))
+                Ok(Term::Constant(Self::number_of_type(value)))
             }
         }
     }
@@ -808,10 +840,10 @@ impl<T: Typed> Term<T> {
 
 /// What a term, a pattern or a proposition is written as, read before it
 /// is known which it is, as JSON holds it. A stored rule body writes a
-/// constant map or list as its canonical bytes, and JSON holds no bytes:
+/// constant composite as its canonical bytes, and JSON holds no bytes:
 /// each byte string is read as the composite it is and held as JSON
-/// writes that composite, `{"map": [[key, value], ...]}` or `{"list":
-/// [...]}`, which a value reads back as the same composite. Bytes that
+/// writes that composite, `{"map": [[key, value], ...]}`, `{"tuple":
+/// [...]}` or `{"list": [...]}`, which a value reads back as the same composite. Bytes that
 /// are no composite are refused. Everything else is held as
 /// [`serde_json::Value`] holds it, so a body that holds no composite is
 /// read exactly as `serde_json::Value` reads it.
@@ -1248,13 +1280,10 @@ mod tests {
             descriptor: Some(Type::String).into(),
         };
         let json = serde_json::to_value(&param).unwrap();
-        // The wire format now carries the full unified type;
-        // a singleton String primitive serializes as the bitfield.
-        let expected_type =
-            serde_json::to_value(type_system::Type::from(Type::String)).expect("type serializes");
+        // A type is written by its names, never by the lattice's bits.
         assert_eq!(
             json,
-            serde_json::json!({"?": {"name": "x", "type": expected_type}})
+            serde_json::json!({"?": {"name": "x", "type": {"type": {"text": {}}}}})
         );
     }
 

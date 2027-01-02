@@ -8,16 +8,19 @@
 //! those types sit above this crate.
 
 use std::cmp::Ordering;
+use std::collections::BTreeMap;
 use std::fmt::{Debug, Display, Formatter, Result as FmtResult};
 
 use base58::ToBase58;
+use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 
 use crate::Did;
 
-use super::Entity;
+use super::{Entity, Fields, MINTS};
 use crate::history::{
-    Context, Edition, HistoryError, Origin, Version, Watermark, verify_issuer_signature,
+    Context, Edition, HistoryError, Origin, Version, Watermark, ed25519_key_of,
+    verify_issuer_signature,
 };
 
 /// The raw 32-byte Blake3 hash a [`TreeReference`] wraps. Kept as a
@@ -144,6 +147,16 @@ pub struct Revision {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub count: Option<u64>,
 
+    /// The format fields this head carries about its tree: the format
+    /// level a reader must read to read it, and any field a later release
+    /// adds ([`Fields`]). A release refuses a head at a level past what it
+    /// reads, or with a critical field it does not know
+    /// ([`Revision::readable`]). Covered by the head signature when it is
+    /// not empty; a head at level 0 carries none and is a head as releases
+    /// before the fields minted, byte for byte.
+    #[serde(default, skip_serializing_if = "Fields::is_empty")]
+    pub format: Fields,
+
     /// The issuer's Ed25519 signature over [`Revision::payload`], with the
     /// key the issuer DID names (`did:key`). This is what binds the tree
     /// root to the issuer: the in-tree [`RevisionRecord`] signs everything
@@ -166,6 +179,7 @@ impl Revision {
             context: None,
             region: false,
             count: None,
+            format: Fields::at_level(MINTS),
             signature: Vec::new(),
         }
     }
@@ -183,8 +197,16 @@ impl Revision {
     /// and commits on top of it belong to this branch's scope, not the
     /// foreign one — otherwise the minted version would disagree with the
     /// version its own data was tagged with.
-    pub fn advance(&self, tree: TreeReference, branch: impl Into<Entity>, issuer: Did) -> Self {
-        Self {
+    ///
+    /// Refused when `self` is a head this release does not read (see
+    /// [`Revision::readable`]): a head is never minted over one.
+    pub fn advance(
+        &self,
+        tree: TreeReference,
+        branch: impl Into<Entity>,
+        issuer: Did,
+    ) -> Result<Self, HistoryError> {
+        Ok(Self {
             branch: branch.into(),
             issuer,
             tree,
@@ -192,8 +214,9 @@ impl Revision {
             context: None,
             region: false,
             count: None,
+            format: Fields::minted([&self.format])?,
             signature: Vec::new(),
-        }
+        })
     }
 
     /// Build a merge revision combining `self` with `upstream`.
@@ -205,14 +228,16 @@ impl Revision {
     /// As with [`Revision::advance`], the branch identifier is the minting
     /// branch's, passed explicitly: either side of the merge may carry a
     /// foreign scope adopted through an earlier pull.
+    ///
+    /// Refused when either side is a head this release does not read.
     pub fn merge(
         &self,
         upstream: &Revision,
         tree: TreeReference,
         branch: impl Into<Entity>,
         issuer: Did,
-    ) -> Self {
-        Self {
+    ) -> Result<Self, HistoryError> {
+        Ok(Self {
             branch: branch.into(),
             issuer,
             tree,
@@ -220,8 +245,9 @@ impl Revision {
             context: None,
             region: false,
             count: None,
+            format: Fields::minted([&self.format, &upstream.format])?,
             signature: Vec::new(),
-        }
+        })
     }
 
     /// Mark this head as carrying its causal context in its tree's context
@@ -274,6 +300,10 @@ impl Revision {
     /// whose count disagrees with the count the head carries: the head's
     /// signature covers its count, and a region that derives another is
     /// not the one its issuer minted.
+    ///
+    /// An entry of another origin above the head is one its issuer made up.
+    /// It is cut down to the head ([`Watermark::believed_of`]), so that what
+    /// one peer wrote does not stop the others.
     pub fn context_from_region(&self, mut region: Context) -> Result<Context, HistoryError> {
         let version = self.version();
         let refuse = |why: String| Err(HistoryError::InvalidReference(why));
@@ -304,7 +334,7 @@ impl Revision {
             ));
         }
         region.set(version.origin, derived);
-        Ok(region)
+        Ok(region.believed_of(self.edition))
     }
 
     /// The [`Origin`] of this revision: the branch-scoped identity of its
@@ -398,6 +428,14 @@ impl Revision {
                 }
             }
         }
+        // Only a head that carries format fields says so, after everything
+        // a head said before the fields existed: a head carrying none
+        // signs the bytes releases before it signed.
+        if !self.format.is_empty() {
+            bytes.push(0x04);
+            bytes.extend_from_slice(&(self.format.as_bytes().len() as u64).to_be_bytes());
+            bytes.extend_from_slice(self.format.as_bytes());
+        }
         bytes
     }
 
@@ -406,6 +444,65 @@ impl Revision {
     /// entity.
     pub fn entity(&self) -> Entity {
         self.version().entity()
+    }
+
+    /// Whether this release can read this head's tree: its format fields
+    /// are canonical, carry no critical field this release does not know,
+    /// and state a level it reads ([`Fields::readable`]). No signature is
+    /// checked, so this is what a head held in local storage is read
+    /// through; a head minted elsewhere is checked by
+    /// [`Revision::verify`], which calls this.
+    pub fn readable(&self) -> Result<(), HistoryError> {
+        self.format.readable()
+    }
+
+    /// Read a head minted elsewhere from its stored `bytes`, and
+    /// [`verify`](Self::verify) it.
+    ///
+    /// Tells a damaged or forged head from one another release wrote
+    /// ([`HistoryError::is_other_release`]) also where the bytes do not
+    /// decode or the signature does not hold: a head that names a format
+    /// this release does not read, a key of another kind, or a field this
+    /// release does not know was written by another release, which may sign
+    /// that field too.
+    pub fn read(bytes: &[u8]) -> Result<Self, HistoryError> {
+        let error = match serde_ipld_dagcbor::from_slice::<Self>(bytes) {
+            Ok(head) => match head.verified() {
+                Ok(head) => return Ok(head),
+                Err(error) => error,
+            },
+            Err(error) => {
+                HistoryError::InvalidReference(format!("the head does not decode: {error}"))
+            }
+        };
+        if error.is_other_release() {
+            return Err(error);
+        }
+        Err(written_by_another_release(bytes).unwrap_or(error))
+    }
+
+    /// This head as its issuer signed it, if it [verifies](Self::verify). One
+    /// that dialog 0.5.0 copied lacks its format fields: they are put back.
+    pub fn verified(self) -> Result<Self, HistoryError> {
+        match self.verify() {
+            Ok(()) => Ok(self),
+            Err(error) => self.with_lost_format().ok_or(error),
+        }
+    }
+
+    /// This head with the format fields its issuer signed, when it carries none
+    /// and its signature holds only with them. The signature covers the fields,
+    /// so what is answered is what the issuer minted, and nothing else is.
+    fn with_lost_format(&self) -> Option<Self> {
+        if !self.format.is_empty() {
+            return None;
+        }
+        Fields::every_stated()
+            .map(|format| Self {
+                format,
+                ..self.clone()
+            })
+            .find(|head| head.verify().is_ok())
     }
 
     /// Verify that the signature is the issuer's Ed25519 signature over
@@ -420,8 +517,17 @@ impl Revision {
     /// saturating successor mint the same version twice (breaking the
     /// one-origin-one-sequence rule) while pinning the watermark at a
     /// value that silently drops every future write from that origin.
+    ///
+    /// A head another release wrote is refused as such
+    /// ([`HistoryError::is_other_release`]) before its signature is checked,
+    /// since that release may sign what this one does not know of.
     pub fn verify(&self) -> Result<(), HistoryError> {
+        match self.readable() {
+            Err(error) if error.is_other_release() => return Err(error),
+            _ => {}
+        }
         verify_issuer_signature(self.issuer.as_str(), &self.payload(), &self.signature)?;
+        self.readable()?;
         let ceiling = |edition: &Edition, what: &str| {
             if edition.value() >= EDITION_CEILING {
                 return Err(HistoryError::InvalidReference(format!(
@@ -508,6 +614,48 @@ impl Revision {
     }
 }
 
+/// The fields a head of this release can carry, as it is stored.
+const FIELDS: [&str; 9] = [
+    "branch",
+    "issuer",
+    "tree",
+    "edition",
+    "context",
+    "region",
+    "count",
+    "format",
+    "signature",
+];
+
+/// Why the head stored as `bytes`, which this release cannot use, is one
+/// another release wrote, or `None` when nothing in it says so. Each part is
+/// read by itself, since another may be what does not read.
+fn written_by_another_release(bytes: &[u8]) -> Option<HistoryError> {
+    #[derive(Deserialize)]
+    struct Format {
+        format: Fields,
+    }
+    #[derive(Deserialize)]
+    struct Signer {
+        issuer: String,
+    }
+    let fields: BTreeMap<String, IgnoredAny> = serde_ipld_dagcbor::from_slice(bytes).ok()?;
+    let format = serde_ipld_dagcbor::from_slice::<Format>(bytes)
+        .ok()
+        .and_then(|head| head.format.readable().err());
+    let signer = serde_ipld_dagcbor::from_slice::<Signer>(bytes)
+        .ok()
+        .and_then(|head| ed25519_key_of(&head.issuer).err());
+    let unknown = fields
+        .keys()
+        .find(|field| !FIELDS.contains(&field.as_str()))
+        .map(|field| HistoryError::OtherRelease(format!("it carries the unknown field {field:?}")));
+    [format, signer, unknown]
+        .into_iter()
+        .flatten()
+        .find(HistoryError::is_other_release)
+}
+
 /// Where one head of a branch stands relative to another, as
 /// [`Revision::precedence`] answers it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -555,6 +703,7 @@ mod tests {
 
     use super::*;
     use crate::history::{Origin, Version};
+    use crate::identity::READS_UP_TO;
 
     fn key(seed: u8) -> ed25519_dalek::SigningKey {
         ed25519_dalek::SigningKey::from_bytes(&[seed; 32])
@@ -600,6 +749,71 @@ mod tests {
         decoded
             .verify()
             .expect("the decoded head still carries a valid signature");
+    }
+
+    /// 0.5.0 leaves the format fields out of a head it copies to a remote. Such
+    /// a head is read as the one its issuer signed, and nothing else is.
+    #[test]
+    fn it_reads_a_head_whose_format_was_left_out() {
+        let read = |head: &Revision| Revision::read(&serde_ipld_dagcbor::to_vec(head).unwrap());
+        let stripped = |head: &Revision| Revision {
+            format: Fields::default(),
+            ..head.clone()
+        };
+        for level in 0..=READS_UP_TO {
+            let head = signed_head(&key(1), |head| head.format = Fields::at_level(level));
+            assert_eq!(read(&stripped(&head)).unwrap(), head, "level {level}");
+        }
+        for format in Fields::every_stated() {
+            let head = signed_head(&key(1), |head| head.format = format.clone());
+            assert_eq!(read(&stripped(&head)).unwrap(), head, "{format:?}");
+        }
+        // One minted over a head of 0.5.0 says that a migration is due.
+        let due = Fields::minted([&Fields::default()]).unwrap();
+        let head = signed_head(&key(1), |head| head.format = due.clone());
+        let kept = read(&stripped(&head)).unwrap().format;
+        assert!(kept.await_migration() && kept == due, "{kept:?}");
+
+        let sent = stripped(&signed_head(&key(1), |_| {}));
+
+        type Edit = fn(&mut Revision);
+        let edits: [(&str, Edit); 7] = [
+            ("tree", |head| head.tree = TreeReference::from([8; 32])),
+            ("edition", |head| head.edition = head.edition.successor()),
+            ("branch", |head| {
+                head.branch = "branch:other".parse().unwrap()
+            }),
+            ("issuer", |head| head.issuer = did_of(&key(2))),
+            ("context", |head| head.context = None),
+            ("region", |head| head.region = true),
+            ("another level", |head| {
+                head.format = Fields::at_level(READS_UP_TO)
+            }),
+        ];
+        for (what, edit) in edits {
+            let mut forged = sent.clone();
+            edit(&mut forged);
+            assert!(
+                matches!(read(&forged), Err(HistoryError::InvalidSignature(_))),
+                "{what}"
+            );
+        }
+        for bit in 0..512 {
+            let mut forged = sent.clone();
+            forged.signature[bit / 8] ^= 1 << (bit % 8);
+            assert!(read(&forged).is_err(), "bit {bit}");
+        }
+        // Signed by another key in the issuer's name.
+        let mut forged = sent.clone();
+        let whole = Revision {
+            format: Fields::at_level(MINTS),
+            ..sent
+        };
+        forged.signature = key(2).sign(&whole.payload()).to_bytes().to_vec();
+        assert!(matches!(
+            read(&forged),
+            Err(HistoryError::InvalidSignature(_))
+        ));
     }
 
     /// A validly SIGNED head whose edition sits at the protocol ceiling is
@@ -661,11 +875,13 @@ mod tests {
     /// A head minted on `previous` by `issuer`, carrying the context a
     /// commit publishes: everything `previous` saw, and itself.
     fn successor(previous: &Revision, issuer: &ed25519_dalek::SigningKey, tree: u8) -> Revision {
-        let mut next = previous.advance(
-            TreeReference::from([tree; 32]),
-            previous.branch.clone(),
-            did_of(issuer),
-        );
+        let mut next = previous
+            .advance(
+                TreeReference::from([tree; 32]),
+                previous.branch.clone(),
+                did_of(issuer),
+            )
+            .expect("a head this release mints over");
         let mut context = previous.context.clone().unwrap_or_default();
         context.record(next.version());
         next.context = Some(context);

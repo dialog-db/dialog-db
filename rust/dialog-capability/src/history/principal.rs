@@ -47,14 +47,22 @@ impl From<ed25519_dalek::Signature> for Signature {
 /// Decode the Ed25519 verifying key named by a `did:key` identifier: the
 /// `z`-multibase base58btc encoding of the two-byte ed25519 multicodec
 /// prefix (`0xed 0x01`) followed by the 32 key bytes.
+///
+/// A DID of another method, or a key of another kind, is one another release
+/// may read, and is refused as [`HistoryError::OtherRelease`].
 pub fn ed25519_key_of(did: &str) -> Result<ed25519_dalek::VerifyingKey, HistoryError> {
     use base58::FromBase58 as _;
     let encoded = did
         .strip_prefix("did:key:z")
-        .ok_or_else(|| HistoryError::InvalidSignature(format!("Issuer {did} is not a did:key")))?;
+        .ok_or_else(|| HistoryError::OtherRelease(format!("its issuer {did} is not a did:key")))?;
     let bytes = encoded
         .from_base58()
         .map_err(|_| HistoryError::InvalidSignature(format!("Issuer {did} is not valid base58")))?;
+    if !bytes.starts_with(&[0xed, 0x01]) {
+        return Err(HistoryError::OtherRelease(format!(
+            "its issuer {did} is not an ed25519 key"
+        )));
+    }
     let key: [u8; 32] = bytes
         .strip_prefix(&[0xed, 0x01])
         .and_then(|key| key.try_into().ok())

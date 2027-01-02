@@ -1,6 +1,6 @@
-# Notation
+# The data form of concepts and rules
 
-Dialog uses two notations for describing domain models:
+People write Dialog in the notation [the guide](../guide/src/definitions.md) teaches, `(rule (deduce (?note :note/open true)) (?note :note/done false))`. This note is about the form under it: a concept or a rule as plain data, which `dialog-query` reads and a tool can build. It has two spellings:
 
 - **Formal notation** is the explicit representation. It can be expressed in either JSON or YAML; both forms correspond one to one. Every field is explicit and every reference is structural. The JSON schema defines the formal notation.
 
@@ -147,7 +147,7 @@ cardinality: many
 
 A read that ranks a cell's claims, the greatest, the least or the first listed, is not a property of an attribute but of the concept field that reads it: the field picks `max` or `min` over a cardinality-many attribute (`"pick": "min"`, from which the field's cardinality follows; see [aggregation](./aggregation.md#selective-aggregators-on-concept-fields)). Over a listed `as`, `max` and `min` rank by the listing, least first.
 
-The releases 0.3 and 0.4 spelled a `pick` (`last:`, `all:`, `top:`, `max:`, `min:`) where an attribute now spells its cardinality, and could list relations under `the`, a ranked chain. A descriptor spelling either is refused by name, so it is never read with another meaning. `Branch::upgrade_rules` rewrites a stored rule whose attributes read under `last` or `all` (cardinality one and many), and reports one reading under `max`, `min` or `top`, or over a chain, which it leaves inert.
+The releases 0.3 and 0.4 spelled a `pick` (`last:`, `all:`, `top:`, `max:`, `min:`) where an attribute now spells its cardinality, and could list relations under `the`, a ranked chain. A descriptor spelling either is refused by name, so it is never read with another meaning. `Branch::migrate` rewrites a stored rule whose attributes read under `last` or `all` (cardinality one and many), and reports one reading under `max`, `min` or `top`, or over a chain, which it leaves inert.
 
 <details>
 <summary>Attribute</summary>
@@ -890,16 +890,25 @@ either present in `reduce` or it isn't. In this example `dept` groups because
 
 | `apply` | folds to |
 | --- | --- |
-| `count` | number of present bindings |
+| `count` | number of distinct combinations of what the head names, whose folded value is present |
 | `count-distinct` | number of distinct present values |
 | `sum` | sum of the group's values; identity `0` |
 | `min` | least present value |
 | `max` | greatest present value |
 | `avg` | mean of the present numeric values |
 
+**A fold is over what the head names.** The rows of a group are the distinct
+combinations of the variables of the head, those inside its folds included, as
+in Datomic. Every other variable is dropped first, and so is a blank: what else
+the body reads says whether a combination is there, and never how often. A page
+of three items counts 3 beside a relation it holds two values of, whether they
+are read by `_`, by a variable of their own or by one that two premises share.
+Two folds in one head are over the combinations of both. A `count` alone in its
+head so gives what `count-distinct` gives, and the entries of a log that hold
+one item twice count it once.
+
 **Absent inputs are skipped**, SQL-NULL style: a fold consumes only present
-bindings, and `count` counts present bindings. Coalesce first if you want
-other behaviour.
+bindings. Coalesce first if you want other behaviour.
 
 Whether a reduced field may be required depends on its fold having an
 identity. `count` and `sum` always produce a value, so their head field can be
@@ -922,7 +931,7 @@ Constraints restrict variable bindings within a rule body.
 
 ##### Equality
 
-An equality constraint asserts that two terms must hold equal values. It can filter (both bound), infer (one bound, one free), or fail (neither bound).
+An equality constraint asserts that two terms must hold equal values. It can filter (both bound), infer (one bound, one free), or fail (neither bound). Two numbers are equal where they are one number (`Value::same_number`), `-0.0` the number zero. Two variables of declared types, both bound, are compared through the meet of their types, as one variable read by both reads them: a `0.1` read as `any` equals a `float` read of `0.1`, as the join of the two reads binds them. The same equality under `unless` is typed as it is where it holds, so it fails of exactly the rows the equality keeps.
 
 ```json
 {
@@ -1077,6 +1086,8 @@ A pure computation, similar to formulas in a spreadsheet. Given bound input fiel
 
 **Sum**: Adds two integer values.
 
+The notation compiles every arithmetic formula, `+ - * /` and the `math/*` names, where it must hold and under `unless` alike, with each variable operand read through a variable of its own (an `==` among the premises that must hold), and, where it must hold, its result bound to a variable of its own that an `==` sets equal to the variable written: Dialog-DB's type inference types a formula's cells by one scheme, and a variable the formula reads directly would take it, which would change what its claim reads it as (an `any` holding `0.5` read as the natural `0` beside a natural operand) where the formula must hold and not where it must not. A formula's value is compared with a number the row already holds as one number, `same_number`, not through the held number's type.
+
 ```json
 { 
   "assert": "math/sum", 
@@ -1117,7 +1128,7 @@ A pure computation, similar to formulas in a spreadsheet. Given bound input fiel
 }
 ```
 
-**Quotient**: Divides the first value by the second. Produces no result when the divisor is zero.
+**Quotient**: Divides the first value by the second. Produces no result when the divisor is zero. Called directly, two naturals or two integers divide as whole numbers; the notation's `/` reads both operands as floats first, so its quotient is a float whatever the operands are (`3 / 2` is `1.5`, 2026-12-15), and whole-number division there is `math/floor` of the quotient. There a whole zero divides nothing, written out (`0`, `0.0`, `-0.0`) or read, whatever it divides, a float zero read from data divides into an infinity, and a quotient under `unless` divides as it does outside it.
 
 ```json
 { 
@@ -1131,7 +1142,7 @@ A pure computation, similar to formulas in a spreadsheet. Given bound input fiel
 }
 ```
 
-**Modulo**: Computes the remainder of division. Produces no result when the divisor is zero.
+**Modulo**: Computes the remainder of division, which has the sign of the number divided: `-7` modulo `3` is `-1`, and `7` modulo `-3` is `1`. Produces no result when the divisor is zero.
 
 ```json
 { 
@@ -1145,7 +1156,7 @@ A pure computation, similar to formulas in a spreadsheet. Given bound input fiel
 }
 ```
 
-**Floor**, **Round**, **Truncate**: Take a number of any type to an integer, the way from a float to an `integer:` field. `math/floor` is the greatest integer not above the number (`2.7` to `2`, `-2.3` to `-3`), `math/round` the nearest integer with halves away from zero (`2.5` to `3`, `-2.5` to `-3`), `math/truncate` the number with its fraction dropped (`2.7` to `2`, `-2.7` to `-2`). An integer is its own floor, rounding and truncation. A float with no finite value yields no result.
+**Floor**, **Round**, **Truncate**: Take a number of any type to an integer, the way from a float to an `integer:` field. `math/floor` is the greatest integer not above the number (`2.7` to `2`, `-2.3` to `-3`), `math/round` the nearest integer with halves away from zero (`2.5` to `3`, `-2.5` to `-3`), `math/truncate` the number with its fraction dropped (`2.7` to `2`, `-2.7` to `-2`). An integer is its own floor, rounding and truncation. A float with no finite value yields no result. A number written as the result is compared with the integer made by value: `3`, `3.0` and `-3` are written there, and `2.5`, which is no integer, is refused.
 
 ```json
 { 

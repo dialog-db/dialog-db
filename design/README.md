@@ -1,5 +1,18 @@
 # Design
 
+This folder holds the design of Dialog. It follows the conventions of the
+[design skills](https://github.com/dialog-db/skills).
+
+- [Specifications](specification/README.md) state what an implementation must
+  do. Specification 000 holds the conventions that every later one follows.
+- The [glossary](glossary.md) lists every term in use, with its meaning.
+
+A specification records what an exploration decided, and names the
+exploration in its header. The topics below predate this layout. They stay as
+they are, and they move in on their own schedule.
+
+## Topics in the older layout
+
 How we get from a complaint, a bug or a feature request to a problem worth
 solving and an approach worth building, with the reasons written down.
 Each topic is one file, `<topic>.md`: the top story, with its title,
@@ -77,6 +90,15 @@ Backtracking moves a topic to an earlier phase and says so in its journal.
   **Building.** The tree talks in nodes through capabilities it performs on
   the environment; caching, decoding and storage form belong to providers.
   The [plan](tree-node-reads/plan.md) is for whoever builds it.
+- [A subscribed view answers its first tree and then its changes, from the engine's own maintenance](views.md):
+  **Designing.** Per-level changes from a nested fold, a
+  renderer-neutral mount layer of key-path edits, and appliers per
+  target, decided 2026-11-30; the [plan](views/plan.md) is unbuilt.
+- [Macros as rules](macros.md): **Designing.** A slim set of primitive forms (`rule`, two
+  kinds of application, the write relations) and every other form a macro
+  that is a rule. The [core forms](macros/primitive.md) are defined and
+  run on Dialog-DB ([`design/macros/poc.md`](https://github.com/dialog-db/dialog-db/blob/research-data/design/macros/poc.md) on `research-data`) as a proof of concept; syntax is not
+  stored yet.
 - [A replica cannot read or write what it held once a pull moves its head](held-across-pull.md):
   **Building.** A head adopted by root leaves every changed leaf by
   reference, so reads and writes of keys the replica held wait on the
@@ -103,3 +125,15 @@ Backtracking moves a topic to an earlier phase and says so in its journal.
 - [A commit that lost its branch's race replays even when nothing it read changed](replay-avoidance.md):
   **Describing.** Split out of file-writers: capturing what a transaction
   considered, so a replay is skipped when nothing it read overlaps.
+- [A read does not say which layers it reads, so nothing can observe that changing](layer-resolution.md):
+  **Directing.** Which layers a read covers, what a layer name stands
+  for and which layer's value wins are chosen outside the query. The
+  [matrix](layer-resolution/direction.md) compares the status quo,
+  internal and external layers, and a composite whose members and order
+  are facts.
+- [A window whose bounds a fact holds reads its whole list](window-bounds.md):
+  **Directing.** A range comes only from a constant in the rule, so a
+  window held as a fact reads every member at a first poll and more at
+  a scroll. A list is a keyed collection, and a scan takes its range
+  from the incoming row (B, not built). How a window and a scroll are
+  said is in `window-bounds/sketch.md`, awaiting confirmation.

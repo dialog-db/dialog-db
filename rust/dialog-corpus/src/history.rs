@@ -29,6 +29,7 @@ pub use dialog_capability::history::{
 };
 mod cause;
 pub use cause::*;
+pub(crate) mod named;
 
 // A LEGACY revision type predating the split into the signed head
 // (`dialog_capability::Revision`) and the in-tree `RevisionRecord`. It
@@ -80,6 +81,9 @@ pub use query::*;
 mod skip;
 pub use skip::*;
 
+mod walked;
+pub use walked::*;
+
 mod log;
 pub use log::*;
 
@@ -102,6 +106,11 @@ impl From<HistoryError> for crate::DialogCorpusError {
             HistoryError::InvalidSignature(message) => Self::InvalidSignature(message),
             HistoryError::IncompleteHistory(message) => Self::IncompleteHistory(message),
             HistoryError::InvalidReference(message) => Self::InvalidKey(message),
+            HistoryError::NewerFormat { level, reads_up_to } => {
+                Self::NewerFormat { level, reads_up_to }
+            }
+            HistoryError::UnknownField { code } => Self::UnknownField { code },
+            HistoryError::OtherRelease(message) => Self::OtherRelease(message),
         }
     }
 }

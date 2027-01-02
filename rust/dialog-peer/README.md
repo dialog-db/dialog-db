@@ -27,9 +27,11 @@ See `notes/peer-and-session.md`.
 ```rust,no_run
 # use dialog_capability::Subject;
 # use dialog_credentials::{Ed25519Signer, SignerCredential};
+# use dialog_effects::storage::Location;
 # use dialog_identity::OpenCredential;
-# use dialog_peer::{Allowance, Peer};
+# use dialog_peer::{Allowance, Peer, SpaceVaultExt as _};
 # use dialog_repository::{Repository, RepositoryExt as _};
+# use dialog_repository::secrets::PERSONA;
 # use dialog_storage::provider::storage::{CredentialStore, Storage, VolatileSpace};
 # use dialog_varsig::Principal as _;
 # async fn example() -> anyhow::Result<()> {
@@ -42,15 +44,24 @@ let storage = Storage::<VolatileSpace>::volatile().owned_by(system.did());
 let credentials = CredentialStore::<VolatileSpace>::new().owned_by(system.did());
 let credential = OpenCredential::open("alice").perform(&credentials).await?;
 
-// The peer, acting with its own key on its own behalf, keeping its
-// records in the main branch of its own repository, and granted the
-// storage.
+// The peer, acting with its own key on its own behalf, with the space of
+// its own repository at `alice`, keeping its records in that repository's
+// main branch, and granted the storage.
 let alice = Peer::new(credential.clone())
+    .at(Location::profile("alice"))
     .space(Repository::from(credential.did()).branch("main"))
     .with(storage)
     .grant(Allowance::storage(&system))
     .build()
     .await?;
+
+// Alice's persona: who Alice is across devices, and who owns the
+// repositories. A custodian guards it, such as a passkey, here one more
+// key, and it delegates to the peer on this device.
+let custodian = OpenCredential::open("custodian").perform(&credentials).await?;
+let persona = alice.state().vault(PERSONA).create().perform(&alice).await?;
+persona.add(custodian.did()).perform(&alice).await?;
+persona.delegate(alice.did()).perform(&alice).await?;
 
 // A session: a derived key, allowed what the peer grants it, keeping its
 // state in the peer's branch.

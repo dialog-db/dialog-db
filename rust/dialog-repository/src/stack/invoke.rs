@@ -20,8 +20,10 @@ use std::sync::Arc;
 
 use dialog_common::{ConditionalSend, ConditionalSync};
 use dialog_corpus::{Changes, Fact, Statement};
+use dialog_effects::memory::Current;
 use parking_lot::Mutex;
 
+use super::chain::Chain;
 use super::effect::{Effect, is_tick};
 use crate::placement::take_dispatched;
 use crate::{Channel, CommitError, PublishError, QueryLayer, Revision, Stack, StackEnv};
@@ -61,10 +63,10 @@ type Body = Arc<dyn Fn(Attempt) -> Attempted>;
 /// stimulus, up to [`MAX_RERUNS`] times, and a [`Stack::transact`] body
 /// is run again first, reading the stack at the new head.
 ///
-/// A command is a row of [`control:`](crate::CONTROL), the built-in
+/// A command is a row of [`channel:`](crate::CHANNEL), the built-in
 /// [`Channel`]: one [`invoke`](Self::invoke)d, sent into the loopback's
 /// outside end as the dispatch starts, one written
-/// `.at(control_layer())`, and one a rule's head lands there in any
+/// `.at(channel_layer())`, and one a rule's head lands there in any
 /// tick. Each is the stimulus of the tick after the one that wrote it
 /// (the first tick, for one sent), marked there by its
 /// `dialog.command/invoked` row (see [`effect`](super::effect)), and
@@ -85,6 +87,20 @@ pub struct Invocation {
     changes: Changes,
     sent: Changes,
     body: Option<Body>,
+    /// The pointer facts of durable layers the dispatch writes into the
+    /// primary as machinery (see [`Stack::repointing`]): what a sync's
+    /// merge names. `None` for any dispatch an embedder makes.
+    pointers: Option<Pointers>,
+}
+
+/// The pointer facts a sync's merge of durable layers names, and the head
+/// of the primary whose claims it merged. They retire those claims, and may
+/// retire every claim of a layer, so on another head they would take the
+/// layer back past what was written into it since.
+#[derive(Clone)]
+struct Pointers {
+    changes: Changes,
+    at: Option<Revision>,
 }
 
 /// One run of a [`Stack::transact`] body: what it reads the stack
@@ -108,7 +124,7 @@ struct Staged {
 
 /// What one [`Invocation`] did: the head it left the primary at, the
 /// ticks its dispatch ran, the commands it landed on the outside end of
-/// [`control:`](crate::CONTROL) and the rows of the `control:` entity
+/// [`channel:`](crate::CHANNEL) and the rows of the `channel:` entity
 /// itself it landed there, the tick's own ([`tick`](Self::tick)). Its
 /// [`effect`](Self::effect) runs the stack's providers over those
 /// commands, as a separate step.
@@ -119,11 +135,13 @@ pub struct InvocationReport {
     ticks: u32,
     commands: Vec<Fact>,
     tick: Vec<Fact>,
+    /// What the chain of effects this dispatch answers for has asked.
+    chain: Chain,
 }
 
 impl Stack {
     /// Invoke `command` through the stack: send it into the loopback,
-    /// [`control:`](crate::CONTROL), and run a dispatch, which takes it
+    /// [`channel:`](crate::CHANNEL), and run a dispatch, which takes it
     /// with whatever else the stack's channels were sent. See
     /// [`Invocation`].
     pub fn invoke<C: Statement>(&self, command: C) -> Invocation {
@@ -204,6 +222,25 @@ impl Stack {
             changes: Changes::new(),
             sent: Changes::new(),
             body: None,
+            pointers: None,
+        }
+    }
+
+    /// A dispatch writing `pointers`, the pointer facts of durable
+    /// layers, into the primary as machinery: what a sync's merge of a
+    /// layer two replicas moved names, past the commit's refusal of a
+    /// `dialog.` relation an application or a rule writes.
+    ///
+    /// `at` is the head whose claims were merged. The dispatch lands on that
+    /// head or fails with [`PublishError::VersionMismatch`] and is not run
+    /// again: the layers have to be merged again at the new head.
+    pub(crate) fn pointing(&self, pointers: Changes, at: Option<Revision>) -> Invocation {
+        Invocation {
+            pointers: Some(Pointers {
+                changes: pointers,
+                at,
+            }),
+            ..self.invocation()
         }
     }
 
@@ -251,7 +288,7 @@ impl Attempt {
     }
 
     /// Invoke `command` beside this attempt's writes: sent into the
-    /// loopback, [`control:`](crate::CONTROL), as [`Stack::invoke`]
+    /// loopback, [`channel:`](crate::CHANNEL), as [`Stack::invoke`]
     /// sends its own. Chainable.
     pub fn invoke<C: Statement>(&self, command: C) -> &Self {
         command.assert(&mut self.staged.lock().sent);
@@ -279,7 +316,7 @@ impl Invocation {
     }
 
     /// Invoke `command` too, in the same tick: sent into the loopback,
-    /// [`control:`](crate::CONTROL), as [`Stack::invoke`] sends its own.
+    /// [`channel:`](crate::CHANNEL), as [`Stack::invoke`] sends its own.
     pub fn invoke<C: Statement>(mut self, command: C) -> Self {
         command.assert(&mut self.sent);
         self
@@ -306,6 +343,7 @@ impl Invocation {
             changes,
             sent,
             body,
+            pointers,
         } = self;
         let channels = stack.channels();
         let taken: Vec<(Channel, Changes)> = channels
@@ -328,6 +366,7 @@ impl Invocation {
             &changes,
             &transients,
             &received,
+            pointers.as_ref(),
             env,
         ))
         .await;
@@ -352,12 +391,13 @@ impl InvocationReport {
             ticks: 0,
             commands: Vec::new(),
             tick: Vec::new(),
+            chain: Chain::default(),
         }
     }
 
     /// A report of a dispatch that published: the primary left at
     /// `revision`, `ticks` run and `landed` on
-    /// [`control:`](crate::CONTROL), the `control:` entity's own rows
+    /// [`channel:`](crate::CHANNEL), the `channel:` entity's own rows
     /// the tick's and every other row a command's.
     pub(crate) fn published(
         stack: Stack,
@@ -372,7 +412,14 @@ impl InvocationReport {
             ticks,
             commands,
             tick,
+            chain: Chain::default(),
         }
+    }
+
+    /// This report as that of a step of `chain`, which its
+    /// [`effect`](Self::effect) goes on with.
+    pub(crate) fn in_chain(self, chain: Chain) -> Self {
+        Self { chain, ..self }
     }
 
     /// The head the dispatch left the primary at: the revision it
@@ -390,19 +437,19 @@ impl InvocationReport {
     }
 
     /// The rows the dispatch landed on the outside end of
-    /// [`control:`](crate::CONTROL), grouped by command entity: the
+    /// [`channel:`](crate::CHANNEL), grouped by command entity: the
     /// commands it sent and the ones its rules dispatched, what the
     /// stack's providers read. A command's lifecycle rows
     /// (`dialog.command/*`, see [`effect`](super::effect)) are no command
-    /// and are left out, and so are the rows of the `control:` entity
+    /// and are left out, and so are the rows of the `channel:` entity
     /// itself, which are the tick's ([`tick`](Self::tick)).
     pub fn commands(&self) -> &[Fact] {
         &self.commands
     }
 
-    /// The rows of the [`control:`](crate::CONTROL) entity itself the
-    /// dispatch landed: the tick's own facts, who asked (`control:
-    /// tonk.session/client client:<id>`, written `.at(control_layer())`)
+    /// The rows of the [`channel:`](crate::CHANNEL) entity itself the
+    /// dispatch landed: the tick's own facts, who asked (`channel:
+    /// tonk.session/client client:<id>`, written `.at(channel_layer())`)
     /// and whatever else an embedder stamps on the loopback. They are no
     /// command: no provider claims them, no effect marks them
     /// `unhandled`, and each command of the tick carries them
@@ -420,6 +467,7 @@ impl InvocationReport {
             self.stack.clone(),
             self.revision.clone(),
             self.commands.iter().chain(&self.tick).cloned().collect(),
+            self.chain.clone(),
         )
     }
 }
@@ -442,14 +490,16 @@ impl Debug for InvocationReport {
 /// which is the durable layers' too. Reports the head it left the
 /// primary at, the ticks the winning attempt ran and the commands it
 /// landed. The publish that wins lands the dispatch's commands in the
-/// stack's `control:`, as every publish of a transaction through the
-/// stack does.
+/// stack's `channel:`, as every publish of a transaction through the
+/// stack does. A dispatch of `pointers` runs on the head they were made
+/// at alone, and is not run again.
 async fn publish<Env: StackEnv>(
     stack: &Stack,
     body: Option<&Body>,
     changes: &Changes,
     transients: &Changes,
     received: &Changes,
+    pointers: Option<&Pointers>,
     env: &Env,
 ) -> Result<InvocationReport, CommitError> {
     let mut reruns = 0;
@@ -462,7 +512,17 @@ async fn publish<Env: StackEnv>(
         // reads that head or a later one, and either way the publish
         // compares against the pinned one, so a write computed from a
         // read never lands on a head the read did not see.
-        let transaction = stack.receiving(received.clone());
+        let named = pointers.map(|pointers| pointers.changes.clone());
+        let transaction = stack.repointing(received.clone(), named.unwrap_or_default());
+        if let Some(pointers) = pointers
+            && transaction.view().to_source().revision() != pointers.at.as_ref()
+        {
+            return Err(PublishError::VersionMismatch {
+                expected: None,
+                current: Current::Unknown,
+            }
+            .into());
+        }
         let mut changes = changes.clone();
         let mut transients = transients.clone();
         if let Some(body) = body {
@@ -478,14 +538,14 @@ async fn publish<Env: StackEnv>(
         }
         transients.merge(take_dispatched(&mut changes));
         let transaction = transaction.assert(changes).dispatch(transients);
-        let outcome = match Box::pin(transaction.commit().perform(env)).await {
+        let outcome = match Box::pin(transaction.commit().stage_to_publish(env)).await {
             Ok(batch) => InvocationReport::publish(stack.clone(), batch, env).await,
             Err(error) => Err(error),
         };
         match outcome {
             Ok(report) => return Ok(report),
             Err(CommitError::Publish(lost @ PublishError::VersionMismatch { .. })) => {
-                if reruns == MAX_RERUNS {
+                if reruns == MAX_RERUNS || pointers.is_some() {
                     return Err(lost.into());
                 }
                 reruns += 1;

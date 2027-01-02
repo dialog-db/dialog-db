@@ -1137,6 +1137,7 @@ impl From<archive::ArchiveError> for Failure {
                 Self::Answered(Response::rejected(503, rejection))
             }
             archive::ArchiveError::Storage(detail) => Self::storage(detail),
+            error @ archive::ArchiveError::Unheld(_) => Self::storage(error.to_string()),
         }
     }
 }

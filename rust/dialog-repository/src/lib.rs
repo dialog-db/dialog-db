@@ -43,16 +43,18 @@ pub use repository::*;
 /// Attribute placement: which layer an attribute's facts live in.
 pub mod placement;
 pub use placement::{
-    CONTROL, LayerDeclaration, LayerType, MEMORY, SESSION, control_layer, layer_branch_attr,
-    layer_type_attr, memory_layer, revision_attr, selection_attr, session_layer,
+    CHANNEL, LayerDeclaration, LayerType, LegacyLayer, LegacyType, MEMORY, SESSION, SetAsideLayer,
+    channel_layer, layer_branch_attr, layer_type_attr, memory_layer, revision_attr, session_layer,
 };
 
 /// A channel: a layer whose rows live one tick, with two ends.
 pub mod channel;
 pub use channel::Channel;
 
-/// A stack: the primary branch and the layers its schema declares.
+/// A stack: the primary branch and the layers beside it, each what its
+/// name says.
 pub mod stack;
+pub use stack::chain::{MAX_COMMANDS, MAX_STEPS};
 pub use stack::effect::{
     Command, Effect, EffectReport, Failure, Provider, answered_attr, failed_attr, invoked_attr,
     progress_attr, provided_attr, unhandled_attr,
@@ -62,7 +64,7 @@ pub use stack::invoke::{Attempt, Invocation, InvocationReport, MAX_RERUNS};
 pub use stack::{
     Arrivals, Backup, Durable, Layer, LayerBackup, OpenStack, OpenStackEnv, QueryHash, Stack,
     StackBatch, StackBatchPublish, StackCommit, StackEnv, StackPublish, StackTransaction,
-    Subscriber, SyncEnv, SyncError, SyncStack,
+    Subscriber, SyncEnv, SyncError, SyncStack, WaitingEffect, WaitingEffects,
 };
 
 /// Streaming-merge and tombstone helpers used by the query-session
@@ -76,6 +78,8 @@ pub mod schema;
 mod revision_ext;
 pub use revision_ext::*;
 
+mod untyped;
+
 /// Pluggable deductive-rule resolution seam for query sessions.
 pub(crate) mod rules;
 
@@ -83,6 +87,7 @@ pub(crate) mod rules;
 pub mod report;
 pub use report::{Answered, Entry, Report, ReportStream};
 pub use rules::error::RuleError;
+pub use rules::syntax::SyntaxRules;
 pub use rules::{RuleCache, Transient};
 
 pub use dialog_corpus::{Exporter, Importer};

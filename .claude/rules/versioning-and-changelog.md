@@ -22,7 +22,7 @@ that breaks either one is a minor bump; anything else is a patch.
   section's `### Compatibility and migration`: what an older replica holds,
   what happens to it on upgrade, whether the older release can read what
   this one writes, and what an embedder has to run (for example
-  `Branch::upgrade_rules`). Say so even when the answer is "nothing is
+  `Branch::migrate`). Say so even when the answer is "nothing is
   rewritten".
 - Mark a breaking change in the pull request title and the squash commit
   with `!` (`feat!:`, `refactor!:`), whichever surface it breaks. A storage

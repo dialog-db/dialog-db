@@ -14,6 +14,7 @@ use crate::type_system::Primitive;
 use crate::type_system::Type as StaticType;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::mem::{replace, take};
 
 /// A unique identifier for a type variable within a unification
 /// context.
@@ -53,7 +54,7 @@ pub fn lift(ty: &StaticType) -> Type {
 pub enum UnifyError {
     /// Two types' primitive constraint sets have empty
     /// intersection: no shape can satisfy both.
-    #[error("constraint conflict between {left:?} and {right:?}")]
+    #[error("constraint conflict between {left} and {right}")]
     ConstraintConflict {
         /// The narrower side.
         left: Primitive,
@@ -88,8 +89,38 @@ pub struct Context {
     /// Lexically-scoped name → `VarId` map; ensures that the same
     /// name within a scope refers to the same variable.
     names: HashMap<String, VarId>,
+    /// What moved since it was last asked ([`Self::each_moved`]), kept from
+    /// [`FEW`] names on. A context of fewer looks at each of them.
+    moved: Option<Moved>,
     /// Counter for fresh `VarId` allocation within this context.
     next_id: u32,
+    /// Whether the unification under way meets number types as sets of
+    /// values ([`Self::unify_values`]) rather than as disjoint types.
+    by_value: bool,
+}
+
+/// How many names are looked at one by one for what moved: more than all but
+/// few rules have.
+pub(crate) const FEW: usize = 32;
+
+fn most() -> usize {
+    #[cfg(test)]
+    if let Some(set) = few::set() {
+        return set;
+    }
+    FEW
+}
+
+/// The variables whose type may have moved.
+#[derive(Debug, Clone)]
+struct Moved {
+    /// The name of each variable that has one.
+    called: HashMap<VarId, String>,
+    vars: Vec<VarId>,
+    /// Whether any may have: before the first ask, and once a variable was
+    /// linked to another, so that what moves one moves the other.
+    all: bool,
+    linked: bool,
 }
 
 impl Context {
@@ -125,7 +156,75 @@ impl Context {
         }
         let id = self.fresh(Primitive::ANY);
         self.names.insert(name.to_string(), id);
+        if let Some(moved) = &mut self.moved {
+            moved.called.insert(id, name.to_string());
+            moved.vars.push(id);
+        } else if self.names.len() > most() {
+            let called = self.names.iter();
+            self.moved = Some(Moved {
+                called: called.map(|(name, var)| (*var, name.clone())).collect(),
+                vars: Vec::new(),
+                all: true,
+                linked: self.links(),
+            });
+        }
         id
+    }
+
+    /// Give `each` the named variables whose type may have moved since this
+    /// was last asked, in the order of their names. Asked after each premise
+    /// of a rule, it is as long as what the premise says and not as the rule,
+    /// where the rule has more than a [`FEW`]. Once a variable is linked to
+    /// another it is every one of them.
+    pub(crate) fn each_moved(&mut self, mut each: impl FnMut(&Self, &str, VarId)) {
+        let vars = match &mut self.moved {
+            Some(moved) => {
+                let vars = take(&mut moved.vars);
+                let all = replace(&mut moved.all, moved.linked);
+                (!all).then_some(vars)
+            }
+            None => None,
+        };
+        let mut names: Vec<(&str, VarId)> = match (&self.moved, vars) {
+            (Some(moved), Some(vars)) => vars
+                .into_iter()
+                .filter_map(|var| Some((moved.called.get(&var)?.as_str(), var)))
+                .collect(),
+            _ => {
+                let names = self.names.iter();
+                names.map(|(name, var)| (name.as_str(), *var)).collect()
+            }
+        };
+        names.sort_by_key(|(name, _)| *name);
+        names.dedup();
+        for (name, var) in names {
+            each(self, name, var);
+        }
+    }
+
+    /// Whether a variable is linked to another.
+    fn links(&self) -> bool {
+        let mut resolved = self.substitution.values();
+        resolved.any(|ty| matches!(ty, Type::Variable(_)))
+    }
+
+    /// Say what `var`, which stands for itself, resolves to.
+    fn substitute(&mut self, var: VarId, ty: Type) -> Option<Type> {
+        if let Some(moved) = &mut self.moved {
+            match &ty {
+                Type::Variable(_) => (moved.linked, moved.all) = (true, true),
+                Type::Static(_) => moved.vars.push(var),
+            }
+        }
+        self.substitution.insert(var, ty)
+    }
+
+    /// Say what `var`, which stands for itself, may be.
+    fn constrain(&mut self, var: VarId, constraint: Primitive) {
+        if let Some(moved) = &mut self.moved {
+            moved.vars.push(var);
+        }
+        self.constraints.insert(var, constraint);
     }
 
     /// Iterate over `(name, VarId)` pairs for every named variable
@@ -193,6 +292,48 @@ impl Context {
     /// a [`Primitive`] constraint that's intersected with the
     /// primitive part of any concrete type they're unified with.
     pub fn unify(&mut self, a: &Type, b: &Type) -> Result<Type, UnifyError> {
+        self.by_value = false;
+        self.unify_inner(a, b)
+    }
+
+    /// [`Self::unify`] where the two sides are reads of one value: number
+    /// types meet as the sets of numbers they hold
+    /// ([`Primitive::meet_values`]), so a natural read and an integer read
+    /// of one variable meet as a natural, where [`Self::unify`] refuses
+    /// them. A formula scheme's bounds unify by [`Self::unify`].
+    pub fn unify_values(&mut self, a: &Type, b: &Type) -> Result<Type, UnifyError> {
+        self.by_value = true;
+        let unified = self.unify_inner(a, b);
+        self.by_value = false;
+        unified
+    }
+
+    fn meet(&self, a: Primitive, b: Primitive) -> Option<Primitive> {
+        if self.by_value {
+            a.meet_values(b)
+        } else {
+            a.intersect(b)
+        }
+    }
+
+    fn meet_static(&self, a: &StaticType, b: &StaticType) -> Option<StaticType> {
+        if self.by_value {
+            a.meet_values(b)
+        } else {
+            a.intersect(b)
+        }
+    }
+
+    /// Makes `var` be of `ty`, a type that is within what it is of so far,
+    /// and says whether that is another type than it was of.
+    pub fn narrow(&mut self, var: VarId, ty: StaticType) -> bool {
+        let root = self.root(var);
+        self.constrain(root, ty.primitive_part());
+        let ty = Type::Static(ty);
+        self.substitute(root, ty.clone()) != Some(ty)
+    }
+
+    fn unify_inner(&mut self, a: &Type, b: &Type) -> Result<Type, UnifyError> {
         match (a, b) {
             (Type::Variable(x), Type::Variable(y)) => {
                 let x = self.root(*x);
@@ -213,35 +354,35 @@ impl Context {
                 let ys = self.substitution.get(&y).cloned();
                 let resolved = match (xs, ys) {
                     (Some(Type::Static(sx)), _) => {
-                        Some(self.unify(&Type::Static(sx), &Type::Variable(y))?)
+                        Some(self.unify_inner(&Type::Static(sx), &Type::Variable(y))?)
                     }
                     (_, Some(Type::Static(sy))) => {
-                        Some(self.unify(&Type::Variable(x), &Type::Static(sy))?)
+                        Some(self.unify_inner(&Type::Variable(x), &Type::Static(sy))?)
                     }
                     _ => None,
                 };
                 if let Some(resolved) = resolved {
-                    let merged = self.constraint(x).intersect(self.constraint(y)).ok_or(
+                    let merged = self.meet(self.constraint(x), self.constraint(y)).ok_or(
                         UnifyError::ConstraintConflict {
                             left: self.constraint(x),
                             right: self.constraint(y),
                         },
                     )?;
-                    self.constraints.insert(x, merged);
-                    self.constraints.insert(y, merged);
-                    self.substitution.insert(x, resolved.clone());
-                    self.substitution.insert(y, Type::Variable(x));
+                    self.constrain(x, merged);
+                    self.constrain(y, merged);
+                    self.substitute(x, resolved.clone());
+                    self.substitute(y, Type::Variable(x));
                     return Ok(resolved);
                 }
                 let cx = self.constraint(x);
                 let cy = self.constraint(y);
-                let merged = cx.intersect(cy).ok_or(UnifyError::ConstraintConflict {
+                let merged = self.meet(cx, cy).ok_or(UnifyError::ConstraintConflict {
                     left: cx,
                     right: cy,
                 })?;
-                self.constraints.insert(x, merged);
-                self.constraints.insert(y, merged);
-                self.substitution.insert(y, Type::Variable(x));
+                self.constrain(x, merged);
+                self.constrain(y, merged);
+                self.substitute(y, Type::Variable(x));
                 Ok(Type::Variable(x))
             }
             (Type::Variable(x), Type::Static(s)) | (Type::Static(s), Type::Variable(x)) => {
@@ -255,36 +396,56 @@ impl Context {
                     _ => None,
                 };
                 let narrowed_static = match prev {
-                    Some(prev) => {
-                        prev.intersect(s)
-                            .ok_or_else(|| UnifyError::ConstraintConflict {
-                                left: prev.primitive_part(),
-                                right: s.primitive_part(),
-                            })?
-                    }
+                    Some(prev) => self.meet_static(&prev, s).ok_or_else(|| {
+                        UnifyError::ConstraintConflict {
+                            left: prev.primitive_part(),
+                            right: s.primitive_part(),
+                        }
+                    })?,
                     None => s.clone(),
                 };
                 let cx = self.constraint(x);
                 let p = narrowed_static.primitive_part();
-                let merged = cx
-                    .intersect(p)
+                let merged = self
+                    .meet(cx, p)
                     .ok_or(UnifyError::ConstraintConflict { left: cx, right: p })?;
-                self.constraints.insert(x, merged);
+                self.constrain(x, merged);
                 // Rebuild around the merged membership without
                 // shedding the static's refinement structure.
                 let resolved = narrowed_static.with_primitive_part(merged);
-                self.substitution.insert(x, Type::Static(resolved.clone()));
+                self.substitute(x, Type::Static(resolved.clone()));
                 Ok(Type::Static(resolved))
             }
-            (Type::Static(a), Type::Static(b)) => {
-                a.intersect(b)
-                    .map(Type::Static)
-                    .ok_or_else(|| UnifyError::ConstraintConflict {
-                        left: a.primitive_part(),
-                        right: b.primitive_part(),
-                    })
-            }
+            (Type::Static(a), Type::Static(b)) => self
+                .meet_static(a, b)
+                .map(Type::Static)
+                .ok_or_else(|| UnifyError::ConstraintConflict {
+                    left: a.primitive_part(),
+                    right: b.primitive_part(),
+                }),
         }
+    }
+}
+
+/// Contexts with another limit than [`FEW`], in this thread.
+#[cfg(test)]
+pub(crate) mod few {
+    use std::cell::Cell;
+
+    thread_local! {
+        static SET: Cell<Option<usize>> = const { Cell::new(None) };
+    }
+
+    pub(super) fn set() -> Option<usize> {
+        SET.with(Cell::get)
+    }
+
+    /// What `work` gives where contexts of up to `names` look at each.
+    pub(crate) fn typing<Done>(names: usize, work: impl FnOnce() -> Done) -> Done {
+        SET.with(|set| set.set(Some(names)));
+        let done = work();
+        SET.with(|set| set.set(None));
+        done
     }
 }
 
@@ -309,6 +470,53 @@ mod tests {
         let mut ctx = Context::new();
         let a = ctx.fresh(Primitive::NUMERIC);
         assert_eq!(ctx.constraint(a), Primitive::NUMERIC);
+    }
+
+    /// Past a few names only the variables a premise says something of are
+    /// given, each once, in the order of their names; once two are linked, all
+    /// are, as what moves one then moves the other. Of a few, all are.
+    #[dialog_common::test]
+    fn it_gives_the_variables_that_moved() {
+        let names = |ctx: &mut Context| -> Vec<String> {
+            let mut names = Vec::new();
+            ctx.each_moved(|_, name, _| names.push(name.to_string()));
+            names
+        };
+        let steps = || {
+            let mut ctx = Context::new();
+            let [b, a, c] = ["b", "a", "c"].map(|name| ctx.var_for_name(name));
+            let mut given = vec![names(&mut ctx), names(&mut ctx)];
+            ctx.unify(&Type::Variable(b), &p(ValueType::String))
+                .unwrap();
+            given.push(names(&mut ctx));
+            ctx.var_for_name("d");
+            given.push(names(&mut ctx));
+            ctx.unify(&Type::Variable(a), &Type::Variable(c)).unwrap();
+            given.push(names(&mut ctx));
+            given.push(names(&mut ctx));
+            given.into_iter().map(|names| names.concat()).collect()
+        };
+        let noted: Vec<String> = few::typing(0, steps);
+        assert_eq!(noted, ["abc", "", "b", "d", "abcd", "abcd"]);
+        let looked: Vec<String> = steps();
+        assert_eq!(looked, ["abc", "abc", "abc", "abcd", "abcd", "abcd"]);
+    }
+
+    /// A context that comes to have more than a few names as it goes gives,
+    /// at the first ask after, all of them, and then what moved.
+    #[dialog_common::test]
+    fn it_notes_what_moves_from_the_name_past_a_few() {
+        let mut ctx = Context::new();
+        let mut given = Vec::new();
+        for at in 0..=FEW + 1 {
+            ctx.var_for_name(&format!("v{at}"));
+            let mut count = 0;
+            ctx.each_moved(|_, _, _| count += 1);
+            given.push(count);
+        }
+        let mut expected: Vec<usize> = (1..=FEW + 1).collect();
+        expected.push(1);
+        assert_eq!(given, expected);
     }
 
     /// Static-static unification returns the meet, not merely a

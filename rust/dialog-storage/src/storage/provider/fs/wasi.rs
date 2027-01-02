@@ -7,7 +7,7 @@
 //! opens: [`Resource::open`] refuses, and so each call below is unreachable in
 //! practice and refuses as well.
 
-use super::{FileReader, FileSystem, FileSystemError, FileSystemHandle};
+use super::{FileReader, FileSystem, FileSystemError, FileSystemHandle, Swap};
 use crate::resource::Resource;
 use dialog_effects::storage::Location;
 
@@ -56,6 +56,13 @@ pub(super) async fn write_atomic(
     _handle: &FileSystemHandle,
     _contents: &[u8],
 ) -> Result<(), FileSystemError> {
+    Err(unsupported())
+}
+
+pub(super) async fn create_atomic(
+    _handle: &FileSystemHandle,
+    _contents: &[u8],
+) -> Result<bool, FileSystemError> {
     Err(unsupported())
 }
 
@@ -119,9 +126,10 @@ impl FileWriter {
     }
 }
 
-pub(crate) async fn lock(_handle: &FileSystemHandle) -> Result<LockGuard, FileSystemError> {
-    Err(unsupported())
+pub(super) async fn swap<T, E, F>(_handle: &FileSystemHandle, _decide: F) -> Result<T, E>
+where
+    E: From<FileSystemError>,
+    F: FnOnce(Option<Vec<u8>>) -> Result<(Swap, T), E>,
+{
+    Err(unsupported().into())
 }
-
-/// The guard of a lock, which this backend never takes.
-pub(crate) struct LockGuard;

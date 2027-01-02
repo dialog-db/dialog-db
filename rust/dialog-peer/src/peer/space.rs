@@ -52,9 +52,10 @@ where
         + ConditionalSync,
 {
     /// A space name resolves to the repository the peer recorded under
-    /// it, loaded from where it was recorded. A name the peer has no
-    /// record of is looked for in its base directory, and recorded when
-    /// found there.
+    /// it, loaded from the peer's base directory when it is there, and
+    /// from where it was recorded otherwise. A name the peer has no record
+    /// of is looked for in its base directory, and recorded when found
+    /// there.
     async fn execute(
         &self,
         input: Capability<space_fx::Load>,
@@ -69,13 +70,7 @@ where
 
         let name = &space_fx::Space::of(&input).name;
         if let Some((repository, location)) = self.recorded_space(name).await? {
-            let credential = self.load_at(location).await?;
-            if credential.did() != repository {
-                return Err(storage_fx::StorageError::Storage(format!(
-                    "space {name} is recorded as {repository}, but its location holds {}",
-                    credential.did()
-                )));
-            }
+            let credential = self.load_recorded(name, repository, location).await?;
             return Ok(handed::<M>(credential));
         }
 
@@ -95,15 +90,9 @@ where
         // is not reached this way: every load goes through where it is
         // recorded, and proves the storage's grant there.
         if let Ok(repository) = name.parse::<Did>()
-            && let Some(location) = self.located(&repository).await?
+            && let Some((name, location)) = self.located(&repository).await?
         {
-            let credential = self.load_at(location).await?;
-            if credential.did() != repository {
-                return Err(storage_fx::StorageError::Storage(format!(
-                    "{repository} is recorded at a location that holds {}",
-                    credential.did()
-                )));
-            }
+            let credential = self.load_recorded(&name, repository, location).await?;
             return Ok(handed::<M>(credential));
         }
 
@@ -113,6 +102,81 @@ where
         // name left unrecorded is found here again the next time.
         let _ = self.record_space(&credential.did(), name, &location).await;
         Ok(handed::<M>(credential))
+    }
+}
+
+impl<S, M: Mode> Peer<S, M>
+where
+    S: PeerSpace,
+    Storage<S>: Provider<storage_fx::Load>,
+    Self: RegistryEnv + Provider<Prove<Ucan>>,
+{
+    /// The credential of the repository recorded as `name` at `location`.
+    ///
+    /// A location names a path, and the directory a peer keeps its spaces
+    /// in can be moved, restored elsewhere or copied (#1810). So the base
+    /// directory this peer was opened with is asked first, and what it
+    /// holds under the name is taken when it is the repository recorded: a
+    /// copy that asked the recorded place first would write into the
+    /// original. A space recorded elsewhere on purpose is not in the base
+    /// directory, and is loaded from where it was recorded.
+    async fn load_recorded(
+        &self,
+        name: &str,
+        repository: Did,
+        location: storage_fx::Location,
+    ) -> Result<Credential, storage_fx::StorageError> {
+        let base = storage_fx::Location::new(self.directory().clone(), name);
+        let mut passed = None;
+        if base.uri() != location.uri() {
+            match self.load_at(base.clone()).await {
+                Ok(credential) if credential.did() == repository => {
+                    // Best-effort: it is found here again without it.
+                    let _ = self.record_space(&repository, name, &base).await;
+                    return Ok(credential);
+                }
+                Ok(other) => passed = Some(format!("{} holds {}", base.uri(), other.did())),
+                Err(storage_fx::StorageError::NotFound(_)) => {
+                    let occupied = S::occupied(&base)
+                        .await
+                        .map_err(|error| storage_fx::StorageError::Storage(error.to_string()))?;
+                    // What is left of a space, or a copy of one without its
+                    // key file: whose it was is not known, so it may be the
+                    // recorded one, and the original is not to be written in
+                    // its stead.
+                    if occupied {
+                        return Err(storage_fx::StorageError::Missing {
+                            name: name.into(),
+                            repository,
+                            reason: format!(
+                                "{} holds no identity. It is recorded at {}, which was not \
+                                 asked: move away what is at the first to open it from there",
+                                base.uri(),
+                                location.uri()
+                            ),
+                        });
+                    }
+                }
+                // Something is there, and it may be a copy of the recorded
+                // one: the original is not to be written in its stead.
+                Err(error) => return Err(error),
+            }
+        }
+        let held = match self.load_at(location.clone()).await {
+            Ok(credential) if credential.did() == repository => return Ok(credential),
+            Ok(other) => other.did().to_string(),
+            Err(storage_fx::StorageError::NotFound(_)) => "nothing".into(),
+            Err(error) => return Err(error),
+        };
+        let mut reason = format!("{} holds {held}", location.uri());
+        if let Some(passed) = passed {
+            reason = format!("{reason}, and {passed}");
+        }
+        Err(storage_fx::StorageError::Missing {
+            name: name.into(),
+            repository,
+            reason,
+        })
     }
 }
 
@@ -145,16 +209,16 @@ where
         }
     }
 
-    /// Where this peer recorded the repository `repository` is stored,
-    /// under any name.
+    /// A name this peer recorded the repository `repository` under, and
+    /// where it is stored.
     async fn located(
         &self,
         repository: &Did,
-    ) -> Result<Option<storage_fx::Location>, storage_fx::StorageError> {
+    ) -> Result<Option<(String, storage_fx::Location)>, storage_fx::StorageError> {
         let found = spaces::locate(self.state(), &self.holder(), repository, self)
             .await
             .map_err(|error| storage_fx::StorageError::Storage(error.to_string()))?;
-        Ok(found.into_iter().next().map(|(_, location)| location))
+        Ok(found.into_iter().next())
     }
 
     /// Record that the repository `repository` is known as `name` and
@@ -183,7 +247,7 @@ where
 
     /// Keep a copy of the key of the repository `repository` for the peer
     /// this handle acts for, so it signs as a space it created or adopted
-    /// without the account's key.
+    /// without the persona's key.
     async fn keep_copy(
         &self,
         repository: &Did,
@@ -196,15 +260,15 @@ where
             .map_err(failed)
     }
 
-    /// Keep the key of the repository `repository`, sealed to `account`,
+    /// Keep the key of the repository `repository`, sealed to `persona`,
     /// in this peer's state: a principal whose key is held sealed.
     async fn seal_space(
         &self,
         repository: &Did,
-        account: &Did,
+        persona: &Did,
         sealed: Vec<u8>,
     ) -> Result<(), storage_fx::StorageError> {
-        spaces::seal(self.state(), repository, account, sealed, self)
+        spaces::seal(self.state(), repository, persona, sealed, self)
             .await
             .map_err(failed)
     }
@@ -242,8 +306,8 @@ where
         + ConditionalSync,
 {
     /// Take custody of a space whose key the application holds: seal the
-    /// key to the account this peer acts for, record the space as a
-    /// principal held sealed, and have it delegate to the account, as
+    /// key to the persona this peer acts for, record the space as a
+    /// principal held sealed, and have it delegate to the persona, as
     /// creating it would have.
     ///
     /// The one way a space's key enters a peer from outside: a space made
@@ -268,10 +332,10 @@ where
         if signer.did() == *self.home() {
             return Err(failed("the home is this peer's own identity, not a space"));
         }
-        let account = self.authority().await.map_err(failed)?;
-        let sealed = self.seal_to_account(&account, &seed).await?;
-        self.delegate_to_account(&account, &signer).await?;
-        self.seal_space(&signer.did(), &account, sealed.to_bytes())
+        let persona = self.authority().await.map_err(failed)?;
+        let sealed = self.seal_to_persona(&persona, &seed).await?;
+        self.delegate_to_persona(&persona, &signer).await?;
+        self.seal_space(&signer.did(), &persona, sealed.to_bytes())
             .await?;
         self.keep_copy(&signer.did(), &seed).await
     }
@@ -285,18 +349,18 @@ impl<S: Clone, M: Mode> Peer<S, M> {
         self.inner.holder.clone()
     }
 
-    /// `seed`, sealed to `account`.
-    async fn seal_to_account(
+    /// `seed`, sealed to `persona`.
+    async fn seal_to_persona(
         &self,
-        account: &Did,
+        persona: &Did,
         seed: &[u8],
     ) -> Result<SealedSecret, storage_fx::StorageError> {
-        let account: Ed25519Verifier = account.to_string().parse().map_err(|_| {
+        let persona: Ed25519Verifier = persona.to_string().parse().map_err(|_| {
             failed(format!(
-                "the account {account} has no key to seal the space's key to"
+                "the persona {persona} has no key to seal the space's key to"
             ))
         })?;
-        account
+        persona
             .secret(SPACE_KEY)
             .conceal(seed)
             .await
@@ -304,10 +368,10 @@ impl<S: Clone, M: Mode> Peer<S, M> {
     }
 
     /// Have the space `space` is the key of delegate its whole authority
-    /// to `account`, and retain the delegation where the peer proves from.
-    async fn delegate_to_account(
+    /// to `persona`, and retain the delegation where the peer proves from.
+    async fn delegate_to_persona(
         &self,
-        account: &Did,
+        persona: &Did,
         space: &Signer,
     ) -> Result<UcanDelegation, storage_fx::StorageError>
     where
@@ -315,7 +379,7 @@ impl<S: Clone, M: Mode> Peer<S, M> {
     {
         let delegation = DelegationBuilder::new()
             .issuer(space.clone())
-            .audience(account)
+            .audience(persona)
             .subject(UcanSubject::Specific(space.did()))
             .command(Vec::new())
             .try_build()
@@ -329,7 +393,7 @@ impl<S: Clone, M: Mode> Peer<S, M> {
             .await
             .map_err(|error| {
                 storage_fx::StorageError::Storage(format!(
-                    "the space's delegation to its account was not kept: {error}"
+                    "the space's delegation to its persona was not kept: {error}"
                 ))
             })?;
         Ok(delegation)
@@ -396,8 +460,8 @@ where
                 .map_err(failed)?,
         };
 
-        // The space's key is sealed to the account it delegates to, and
-        // kept only as that: the account can reach it, to name co-owners
+        // The space's key is sealed to the persona it delegates to, and
+        // kept only as that: the persona can reach it, to name co-owners
         // or rotate, and nothing else can.
         // Only the browser has a second, opaque kind of export; natively
         // every export is the seed.
@@ -405,8 +469,8 @@ where
         let KeyExport::Extractable(seed) = key.export().await.map_err(failed)? else {
             return Err(failed("the space's key is not extractable"));
         };
-        let account = self.authority().await.map_err(failed)?;
-        let sealed = self.seal_to_account(&account, &seed).await?;
+        let persona = self.authority().await.map_err(failed)?;
+        let sealed = self.seal_to_persona(&persona, &seed).await?;
         let signer = Signer::from(
             Ed25519Signer::import(KeyExport::Extractable(seed.clone()))
                 .await
@@ -419,15 +483,15 @@ where
             .create(Credential::from(signer.verifier()));
         self.may_mount(&create).await?;
 
-        // The key is in custody and the space delegates to its account
+        // The key is in custody and the space delegates to its persona
         // before the space exists: a create that stops after the space is
         // made would otherwise leave a name nobody can ever sign as. A
         // create that stops before it leaves records naming a space that
         // was never made, which the next attempt, with a key of its own,
         // does not see. When the storage refuses, the records go.
-        self.seal_space(&signer.did(), &account, sealed.to_bytes())
+        self.seal_space(&signer.did(), &persona, sealed.to_bytes())
             .await?;
-        let delegation = self.delegate_to_account(&account, &signer).await?;
+        let delegation = self.delegate_to_persona(&persona, &signer).await?;
 
         // The space keeps its identity, not its key: whoever holds the
         // storage finds nothing to sign as the space with.
@@ -444,6 +508,9 @@ where
         Ok(Credential::Signer(SignerCredential::from(signer)))
     }
 }
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod moved_tests;
 
 #[cfg(test)]
 mod tests {
@@ -463,7 +530,8 @@ mod tests {
     use dialog_effects::credential::CredentialError;
     use dialog_effects::storage::{self as storage_fx, Directory, Location, LocationExt as _};
     use dialog_identity::OpenCredential;
-    use dialog_repository::{BranchReference, Repository, RepositoryExt as _, secrets, spaces};
+    use dialog_repository::secrets::{self, PERSONA};
+    use dialog_repository::{BranchReference, Repository, RepositoryExt as _, spaces};
     use dialog_storage::provider::storage::{CredentialStore, Storage, VolatileSpace};
     use dialog_ucan::{Parameters, Scope, Ucan, UcanDelegation};
     use dialog_ucan_core::command::Command as UcanCommand;
@@ -629,8 +697,8 @@ mod tests {
         Ok(())
     }
 
-    /// A space delegates to the account it is created for, so the peer
-    /// acting for that account proves its authority over the space with
+    /// A space delegates to the persona it is created for, so the peer
+    /// acting for that persona proves its authority over the space with
     /// no delegation minted by hand.
     #[dialog_common::test]
     async fn it_proves_authority_over_a_space_it_created() -> anyhow::Result<()> {
@@ -693,8 +761,8 @@ mod tests {
         let peer = peer_at(&storage, &credential, "/refused").await?;
         let name = unique_name("notes");
         peer.space(name.clone()).create().perform(&peer).await?;
-        let account = peer.authority().await?;
-        let held = secrets::held_by(peer.state(), &account, &peer).await?.len();
+        let persona = peer.authority().await?;
+        let held = secrets::held_by(peer.state(), &persona, &peer).await?.len();
         let retained = Subject::from(peer.did())
             .attenuate(Access)
             .invoke(Export::<Ucan>::new())
@@ -705,7 +773,7 @@ mod tests {
         let refused = peer.space(name).create().perform(&peer).await;
         assert!(refused.is_err(), "a name in use was created again");
         assert_eq!(
-            secrets::held_by(peer.state(), &account, &peer).await?.len(),
+            secrets::held_by(peer.state(), &persona, &peer).await?.len(),
             held,
             "a key stayed in custody for a space that was never made"
         );
@@ -723,7 +791,7 @@ mod tests {
     }
 
     /// A space's key is kept the way tonk keeps custody: a principal whose
-    /// seed is held sealed, pointing at the message sealed to the account.
+    /// seed is held sealed, pointing at the message sealed to the persona.
     #[dialog_common::test]
     async fn it_keeps_a_space_key_as_a_principal_held_sealed() -> anyhow::Result<()> {
         let storage = test_storage().await;
@@ -745,9 +813,9 @@ mod tests {
         Ok(())
     }
 
-    /// An invite principal held for the account follows a handover with
-    /// the chain it holds its authority by: the account's authority over
-    /// the space it was invited to runs space → invite → account, and after
+    /// An invite principal held for the persona follows a handover with
+    /// the chain it holds its authority by: the persona's authority over
+    /// the space it was invited to runs space → invite → persona, and after
     /// the handover space → invite → owner, never a lone invite → owner
     /// link that proves nothing.
     #[dialog_common::test]
@@ -774,14 +842,14 @@ mod tests {
             .perform(&peer)
             .await?;
         peer.adopt_principal("invite", invite.clone()).await?;
-        let account = peer.authority().await?;
-        let before = proven_through(&peer, &account, &space.did()).await?;
+        let persona = peer.authority().await?;
+        let before = proven_through(&peer, &persona, &space.did()).await?;
         assert_eq!(before, vec![space.did(), invite.did()]);
 
         let custodian = test_custodian(&peer).await?;
         let vault = peer
             .state()
-            .vault("account")
+            .vault(PERSONA)
             .load()
             .via(&custodian)
             .perform(&peer)
@@ -806,8 +874,8 @@ mod tests {
         for delegation in peer.issued_by(&invite.did()).await? {
             assert_ne!(
                 delegation.chain().audience(),
-                &account,
-                "the invite's delegation to the old account is retracted"
+                &persona,
+                "the invite's delegation to the old persona is retracted"
             );
         }
         Ok(())
@@ -843,13 +911,13 @@ mod tests {
             .collect())
     }
 
-    /// An account handed over to a key its owner holds keeps its spaces,
+    /// A persona handed over to a key its owner holds keeps its spaces,
     /// and needs only the owner's DID: the peer acts for the owner, the
-    /// owner's key opens the account and the old custodian no longer
+    /// owner's key opens the persona and the old custodian no longer
     /// does, and the peer proves authority over the space through the
     /// owner.
     #[dialog_common::test]
-    async fn it_hands_an_account_over_to_a_key_its_owner_holds() -> anyhow::Result<()> {
+    async fn it_hands_a_persona_over_to_a_key_its_owner_holds() -> anyhow::Result<()> {
         let storage = test_storage().await;
         let credential = OpenCredential::open(unique_name("alice"))
             .perform(&test_credential_store())
@@ -861,9 +929,9 @@ mod tests {
             .perform(&peer)
             .await?;
         let custodian = test_custodian(&peer).await?;
-        let account = peer
+        let persona = peer
             .state()
-            .vault("account")
+            .vault(PERSONA)
             .load()
             .via(&custodian)
             .perform(&peer)
@@ -886,12 +954,12 @@ mod tests {
             .save(UcanDelegation::new(DelegationChain::new(powerline)))
             .perform(&peer)
             .await?;
-        account.hand_over(owner.did()).perform(&peer).await?;
+        persona.hand_over(owner.did()).perform(&peer).await?;
         assert_eq!(peer.authority().await?, owner.did());
 
         let refused = peer
             .state()
-            .vault("account")
+            .vault(PERSONA)
             .load()
             .via(&custodian)
             .perform(&peer)
@@ -903,7 +971,7 @@ mod tests {
         let owner = SignerCredential::from(Ed25519Signer::import(&seed_of(&owner).await?).await?);
         let opened = peer
             .state()
-            .vault("account")
+            .vault(PERSONA)
             .load()
             .via(&owner)
             .perform(&peer)
@@ -980,8 +1048,8 @@ mod tests {
     }
 
     /// The peer that creates a space keeps its own copy of the space's
-    /// key, the key is held sealed to the account, and the space delegates
-    /// to the account. Another peer of the same account keeps no copy.
+    /// key, the key is held sealed to the persona, and the space delegates
+    /// to the persona. Another peer of the same persona keeps no copy.
     #[dialog_common::test]
     async fn it_keeps_a_copy_of_a_created_spaces_key_for_its_peer() -> anyhow::Result<()> {
         let storage = test_storage().await;
@@ -1000,19 +1068,19 @@ mod tests {
                 .is_empty(),
             "the creator keeps a copy"
         );
-        let account = peer.authority().await?;
+        let persona = peer.authority().await?;
         let held = secrets::held_principal(peer.state(), &created.did(), &peer)
             .await?
             .expect("the space's key is held");
         assert_eq!(held.kind, spaces::SPACE);
-        assert_eq!(held.to, account);
+        assert_eq!(held.to, persona);
         let audiences: Vec<_> = peer
             .issued_by(&created.did())
             .await?
             .into_iter()
             .map(|delegation| delegation.chain().audience().clone())
             .collect();
-        assert!(audiences.contains(&account), "{audiences:?}");
+        assert!(audiences.contains(&persona), "{audiences:?}");
 
         let other = OpenCredential::open(unique_name("bob"))
             .perform(&test_credential_store())
@@ -1026,7 +1094,7 @@ mod tests {
             secrets::keys_of(other.state(), &created.did(), &other.did(), &other)
                 .await?
                 .is_empty(),
-            "another peer of the account keeps no copy"
+            "another peer of the persona keeps no copy"
         );
         Ok(())
     }
@@ -1034,8 +1102,8 @@ mod tests {
     /// A peer says whether it keeps a copy of a space's key: it does for
     /// a space it created, as does a session of it, and not for one it
     /// never made or one another peer created over the same records.
-    /// Rotating the account without the peer forgets the copy, and the
-    /// key held for the rotated account does not count.
+    /// Rotating the persona without the peer forgets the copy, and the
+    /// key held for the rotated persona does not count.
     #[dialog_common::test]
     async fn it_says_whether_it_holds_a_spaces_key() -> anyhow::Result<()> {
         let storage = test_storage().await;
@@ -1075,14 +1143,14 @@ mod tests {
         assert!(!other.holds_key(&created.did()).await?);
 
         let custodian = test_custodian(&peer).await?;
-        let account = peer
+        let persona = peer
             .state()
-            .vault("account")
+            .vault(PERSONA)
             .load()
             .via(&custodian)
             .perform(&peer)
             .await?;
-        account.rotate().without(peer.did()).perform(&peer).await?;
+        persona.rotate().without(peer.did()).perform(&peer).await?;
         assert!(!peer.holds_key(&created.did()).await?);
         let held = secrets::held_principal(peer.state(), &created.did(), &peer)
             .await?
@@ -1092,10 +1160,10 @@ mod tests {
         Ok(())
     }
 
-    /// A space's key is kept only sealed to its account, and the account
+    /// A space's key is kept only sealed to its persona, and the persona
     /// opens it: the key it reveals is the one the space is named by.
     #[dialog_common::test]
-    async fn it_seals_a_created_spaces_key_to_its_account() -> anyhow::Result<()> {
+    async fn it_seals_a_created_spaces_key_to_its_persona() -> anyhow::Result<()> {
         let storage = test_storage().await;
         let credential = OpenCredential::open(unique_name("alice"))
             .perform(&test_credential_store())
@@ -1110,17 +1178,17 @@ mod tests {
         let sealed = spaces::sealed(peer.state(), &created.did(), &peer)
             .await?
             .expect("the space's key is kept sealed");
-        // Sealed to the account the peer acts for, opened through its
-        // custodian: the peer holds no copy of the account's key.
+        // Sealed to the persona the peer acts for, opened through its
+        // custodian: the peer holds no copy of the persona's key.
         let custodian = test_custodian(&peer).await?;
-        let account = peer
+        let persona = peer
             .state()
-            .vault("account")
+            .vault(PERSONA)
             .load()
             .via(&custodian)
             .perform(&peer)
             .await?;
-        let seed = account
+        let seed = persona
             .key()
             .await?
             .secret(Context::new("dialog.space/key"))
@@ -1131,9 +1199,9 @@ mod tests {
         Ok(())
     }
 
-    /// A rotated account keeps its spaces: each space's key is held
-    /// sealed to the new account, which the space delegates to, and the
-    /// peer proves authority over it through the new account alone.
+    /// A rotated persona keeps its spaces: each space's key is held
+    /// sealed to the new persona, which the space delegates to, and the
+    /// peer proves authority over it through the new persona alone.
     #[dialog_common::test]
     async fn it_keeps_its_spaces_across_a_rotation() -> anyhow::Result<()> {
         let storage = test_storage().await;
@@ -1149,21 +1217,21 @@ mod tests {
         let custodian = test_custodian(&peer).await?;
         let old = peer
             .state()
-            .vault("account")
+            .vault(PERSONA)
             .load()
             .via(&custodian)
             .perform(&peer)
             .await?;
 
-        let account = old.rotate().perform(&peer).await?;
-        assert_ne!(account.did(), old.did());
-        assert_eq!(peer.authority().await?, *account.did());
+        let persona = old.rotate().perform(&peer).await?;
+        assert_ne!(persona.did(), old.did());
+        assert_eq!(peer.authority().await?, *persona.did());
 
         let held = secrets::held_principal(peer.state(), &created.did(), &peer)
             .await?
             .expect("the space is still held sealed");
-        assert_eq!(held.to, *account.did());
-        let seed = account
+        assert_eq!(held.to, *persona.did());
+        let seed = persona
             .key()
             .await?
             .secret(Context::new("dialog.space/key"))
@@ -1174,13 +1242,13 @@ mod tests {
 
         assert!(
             peer.issued_by(old.did()).await?.is_empty(),
-            "the old account's delegations are retracted"
+            "the old persona's delegations are retracted"
         );
         for delegation in peer.issued_by(&created.did()).await? {
             assert_ne!(
                 delegation.chain().audience(),
                 old.did(),
-                "the space's delegation to the old account is retracted"
+                "the space's delegation to the old persona is retracted"
             );
         }
         let scope = Scope {
@@ -1198,7 +1266,7 @@ mod tests {
 
     /// A space whose key the application holds, from before keys were
     /// sealed say, is taken into custody: its key is sealed to the
-    /// account, the space delegates to it, and the peer proves authority
+    /// persona, the space delegates to it, and the peer proves authority
     /// over it. Nothing is read out of the storage: a signing key a space
     /// still holds there is never handed to anyone.
     #[dialog_common::test]

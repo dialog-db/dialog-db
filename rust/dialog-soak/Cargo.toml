@@ -5,6 +5,8 @@ edition = "2024"
 version.workspace = true
 authors.workspace = true
 license.workspace = true
+# The files of `tests` are modules of one program, `tests/suite.rs`.
+autotests = false
 
 [features]
 # Enable integration tests (tests with service provisioning)
@@ -35,7 +37,16 @@ dialog-varsig = { workspace = true }
 futures-util = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
-tokio = { workspace = true, features = ["rt", "macros", "time", "test-util"] }
+tokio = { workspace = true, features = ["rt", "macros", "sync", "time", "test-util"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+tempfile = { workspace = true }
+# The document check of `first_load_tests`.
+dialog-notation = { path = "../dialog-notation" }
+
+[[test]]
+name = "suite"
+path = "tests/suite.rs"
 
 [lints.rust]
 unsafe_code = "forbid"

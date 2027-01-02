@@ -1,11 +1,11 @@
-use std::ops::Deref;
+use std::ops::{Deref, RangeInclusive};
 
 use crate::KeyType;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AttributeKeyPart, EntityKeyPart, Fact, ValueDataType, key::fact_key, key::varkey,
-    key::varkey::KeyParts, key::varkey::ValuePayload,
+    AttributeKeyPart, Entity, EntityKeyPart, Fact, Relation, ValueDataType, key::fact_key,
+    key::varkey, key::varkey::KeyParts, key::varkey::ValuePayload,
 };
 use dialog_search_tree::Manifest;
 
@@ -138,6 +138,18 @@ where
 }
 
 impl AttributeKey<Key> {
+    /// The keys of the claims of `the`: of the entity `of`, or of every
+    /// one.
+    pub fn claims(the: &Relation, of: Option<&Entity>) -> RangeInclusive<Key> {
+        let bound = |upper| {
+            let of = of.map(|of| EntityKeyPart::from(of).0.to_vec());
+            let the = AttributeKeyPart::from(the).0.to_vec();
+            let parts = KeyParts::bound(ATTRIBUTE_KEY_TAG, upper, of, Some(the), None);
+            Key::from(varkey::build_key(&parts))
+        };
+        bound(false)..=bound(true)
+    }
+
     /// Builds the key for `fact` under the target tree's format `manifest`.
     ///
     /// The format is a parameter rather than a global because it is a property
@@ -167,5 +179,61 @@ where
 
     fn try_from(value: Vec<u8>) -> Result<Self, Self::Error> {
         Ok(AttributeKey(K::try_from(value)?))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(unexpected_cfgs)]
+    // The dialog_common::test macro requires async test fns; this
+    // pure-codec test awaits nothing.
+    #![allow(clippy::unused_async)]
+
+    use super::*;
+    use crate::Value;
+
+    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+    wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+    /// The keys of one entity's claims take in every value of it, and
+    /// nothing of an entity whose name continues its name, sorts beside
+    /// it, or of another attribute.
+    #[dialog_common::test]
+    async fn it_ranges_over_the_claims_of_one_entity_alone() -> anyhow::Result<()> {
+        let the: Relation = "doc/title".parse()?;
+        let of: Entity = "doc:one".parse()?;
+        let key = |the: &str, of: &str, is: Value| -> anyhow::Result<Key> {
+            let fact = Fact {
+                the: the.parse()?,
+                of: of.parse()?,
+                is,
+            };
+            Ok(AttributeKey::from_fact(&fact, &Manifest::default()).into_key())
+        };
+        let one = AttributeKey::claims(&the, Some(&of));
+        let every = AttributeKey::claims(&the, None);
+
+        for is in [
+            Value::String(String::new()),
+            Value::String("z".repeat(10_000)),
+            Value::Boolean(false),
+            Value::Entity(of.clone()),
+            Value::Bytes(vec![0xFF; 64]),
+        ] {
+            let held = key("doc/title", "doc:one", is.clone())?;
+            assert!(one.contains(&held), "{is:?}");
+            assert!(every.contains(&held), "{is:?}");
+        }
+        for other in ["doc:one1", "doc:one/two", "doc:one-", "doc:on", "doc:onf"] {
+            let beside = key("doc/title", other, Value::Boolean(true))?;
+            assert!(!one.contains(&beside), "{other}");
+            assert!(every.contains(&beside), "{other}");
+        }
+        for other in ["doc/titles", "doc/titl", "doc/titlf"] {
+            let beside = key(other, "doc:one", Value::Boolean(true))?;
+            assert!(!one.contains(&beside), "{other}");
+            assert!(!every.contains(&beside), "{other}");
+        }
+        Ok(())
     }
 }

@@ -32,21 +32,27 @@ use crate::Formula;
 use crate::corpus::Entity;
 use crate::formula::Input;
 
-/// Resolve an optional bound: empty means open, anything else must
-/// parse as a position (a malformed bound projects nothing, mirroring
-/// the forged-record convention).
-fn bound(text: &str) -> Result<Option<fractional::Position>, ()> {
+/// Resolve an optional bound: empty means open, and so does a text that
+/// does not parse as a position. A peer can write any text where a
+/// position is kept; a bound read from it that does not parse is left
+/// out, and the member is placed as if that neighbour were not there,
+/// so one malformed position never stops every later insert.
+fn bound(text: &str) -> Option<fractional::Position> {
     if text.is_empty() {
-        return Ok(None);
+        return None;
     }
-    fractional::Position::try_from(text)
-        .map(Some)
-        .map_err(|_| ())
+    fractional::Position::try_from(text).ok()
 }
 
 /// Derive the fractional position for `member` inserted between the
 /// `after` and `before` positions (empty string = open bound; both
 /// open = the first position). Registered as `dialog/position`.
+///
+/// Between a position and itself it is that position, whoever the member
+/// is, and between a text that is none and itself another text, since
+/// what it derives is always a position. So `({:member ?t :after ?at
+/// :before ?at} dialog/position ?at)` holds exactly where `?at` is a
+/// position, which is how a rule leaves out the others.
 #[derive(Debug, Clone, Formula)]
 pub struct Position {
     /// The member being placed; its entity reference biases the
@@ -65,12 +71,10 @@ pub struct Position {
 }
 
 impl Position {
-    /// One row carrying the derived position; malformed bounds or an
-    /// exhausted range project nothing.
+    /// One row carrying the derived position, a bound that does not
+    /// parse read as open; an exhausted range projects nothing.
     pub fn compute(input: Input<Self>) -> Vec<Self> {
-        let (Ok(after), Ok(before)) = (bound(&input.after), bound(&input.before)) else {
-            return Vec::new();
-        };
+        let (after, before) = (bound(&input.after), bound(&input.before));
         let bias = Bias::derive(input.member.to_string().as_bytes());
         use std::ops::Bound;
         let bound = |position: &Option<fractional::Position>| match position {
@@ -172,11 +176,67 @@ mod tests {
         assert_ne!(here, other);
     }
 
-    /// Malformed bounds project nothing.
+    /// A bound that does not parse is read as open: the member is placed
+    /// as if that neighbour were not there, so a peer's malformed
+    /// position never stops an insert.
     #[dialog_common::test]
-    fn it_rejects_malformed_bounds() {
-        assert_eq!(derive(&member("x"), "not a position!", ""), None);
-        assert_eq!(derive(&member("x"), "", "0leadingdigit"), None);
+    fn it_reads_a_malformed_bound_as_open() {
+        let open = derive(&member("x"), "", "").expect("derives");
+        assert_eq!(
+            derive(&member("x"), "not a position!", ""),
+            Some(open.clone())
+        );
+        assert_eq!(derive(&member("x"), "", "0leadingdigit"), Some(open));
+        let first = derive(&member("a"), "", "").expect("derives");
+        let after = derive(&member("x"), &first, "zzz").expect("derives");
+        assert!(after.as_str() > first.as_str(), "{after} after {first}");
+    }
+
+    /// Between a text and itself stands that text where it is a position,
+    /// for every member, and never where it is none: what a rule tells
+    /// the two apart by.
+    #[dialog_common::test]
+    fn it_places_between_a_position_and_itself_at_it_alone() {
+        let mut positions: Vec<String> = ["A", "A1", "M", "MV", "N", "N0V", "N1", "Z", "Zz", "Zzz"]
+            .map(String::from)
+            .to_vec();
+        let mut last = String::new();
+        let mut first = String::new();
+        for index in 0..100 {
+            let each = member(&index.to_string());
+            last = derive(&each, &last, "").expect("append");
+            first = derive(&each, "", &first).expect("prepend");
+            let between = derive(&each, &first, &last).expect("between");
+            positions.extend([last.clone(), first.clone(), between]);
+        }
+        let texts = [
+            "0",
+            "a",
+            "c",
+            "zzz",
+            "N0",
+            "N10",
+            "A0",
+            "N!",
+            "N 1",
+            "n1",
+            " N1",
+            "é",
+            "日",
+            "N日",
+            "not a position!",
+        ];
+        for index in 0..20 {
+            let each = member(&format!("m{index}"));
+            for at in &positions {
+                assert_eq!(derive(&each, at, at).as_ref(), Some(at), "{each} at {at}");
+            }
+            for text in texts {
+                let placed = derive(&each, text, text).expect("a position");
+                assert_ne!(placed, text, "{each} at {text}");
+                assert!(fractional::Position::try_from(placed.as_str()).is_ok());
+            }
+        }
     }
 
     /// Attribute decomposition filters to valid positions.

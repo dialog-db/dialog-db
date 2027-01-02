@@ -3,11 +3,26 @@
 use super::cell::Cache;
 use crate::ResolveError;
 use dialog_capability::{Capability, Fork, Provider, Site, SiteAddress};
-use dialog_common::ConditionalSync;
+use dialog_common::{Blake3Hash, ConditionalSync};
 use dialog_effects::memory;
+use dialog_effects::memory::prelude::ResolveExt as _;
 use dialog_storage::Encoder;
 use parking_lot::RwLock;
 use serde::de::DeserializeOwned;
+
+/// The cell `effect` resolves, as `space/cell`.
+fn name(effect: &Capability<memory::Resolve>) -> String {
+    format!("{}/{}", effect.space(), effect.cell())
+}
+
+/// `error`, met taking what the cell `name` holds here: damage, where its
+/// content does not decode.
+fn damaged(cell: String, error: ResolveError) -> ResolveError {
+    match error {
+        ResolveError::Decode(reason) => ResolveError::Damaged { cell, reason },
+        error => error,
+    }
+}
 
 /// Command to resolve (fetch) a cell value.
 ///
@@ -31,8 +46,40 @@ where
     where
         Env: Provider<memory::Resolve>,
     {
+        let request = self.cache.request();
+        let said = name(&self.effect);
         let edition = self.effect.perform(env).await?;
-        self.cache.apply(edition).await
+        let applied = self.cache.apply(request, edition).await;
+        applied.map_err(|error| damaged(said, error))
+    }
+
+    /// [`perform`](Self::perform), taking only content `check` accepts: what
+    /// it refuses is the error, and the cell keeps what it held.
+    ///
+    /// `show` is called once the answer is accepted. What it is given moves
+    /// the shared cache, and it must call that: it decides what else changes
+    /// beside it, before any other reader looks.
+    pub(crate) async fn perform_as<Env>(
+        self,
+        env: &Env,
+        check: fn(&T) -> Result<(), ResolveError>,
+        show: impl FnOnce(&mut dyn FnMut()),
+    ) -> Result<(), ResolveError>
+    where
+        Env: Provider<memory::Resolve>,
+    {
+        let request = self.cache.request();
+        let said = name(&self.effect);
+        let edition = self.effect.perform(env).await?;
+        let accepted = self.cache.accept(edition, check).await;
+        let edition = accepted.map_err(|error| damaged(said, error))?;
+        let mut answer = Some((request, edition));
+        show(&mut || {
+            if let Some((request, edition)) = answer.take() {
+                request.read(edition);
+            }
+        });
+        Ok(())
     }
 
     /// Build a remote-site version of this command.
@@ -65,8 +112,51 @@ where
     where
         Env: Provider<Fork<S, memory::Resolve>> + ConditionalSync,
     {
+        let request = self.cache.request();
         let edition = self.fork.perform(env).await?;
-        self.cache.apply(edition).await
+        self.cache.apply(request, edition).await
+    }
+}
+
+/// What a cell holds that its reader did not take.
+pub(crate) struct Untaken<E> {
+    /// The version of it, for a write that replaces it.
+    pub(crate) version: memory::Version,
+    /// The hash of its bytes as they were read, to tell one read from another.
+    pub(crate) bytes: Blake3Hash,
+    /// Why it was not taken.
+    pub(crate) error: E,
+}
+
+impl<T: Clone, Codec: Clone> Resolve<T, Codec> {
+    /// [`perform`](Resolve::perform), with `read` in place of the codec. What
+    /// it refuses is answered with its version, and the cell keeps what it
+    /// held.
+    pub(crate) async fn perform_reading<Env, E>(
+        self,
+        env: &Env,
+        read: fn(&[u8]) -> Result<T, E>,
+    ) -> Result<Option<Untaken<E>>, ResolveError>
+    where
+        Env: Provider<memory::Resolve>,
+    {
+        let request = self.cache.request();
+        let Some(edition) = self.effect.perform(env).await? else {
+            request.read(None);
+            return Ok(None);
+        };
+        let version = edition.version;
+        match read(&edition.content) {
+            Ok(content) => {
+                request.read(Some(memory::Edition { content, version }));
+                Ok(None)
+            }
+            Err(error) => Ok(Some(Untaken {
+                version,
+                bytes: Blake3Hash::hash(&edition.content),
+                error,
+            })),
+        }
     }
 }
 

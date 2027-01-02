@@ -134,8 +134,8 @@ pub struct EntrySummary {
     pub origin: Vec<u8>,
     /// Edition half of the claim's version (0 when unversioned).
     pub edition: u64,
-    /// Bytes the entry's reserved slot holds (see [`Datum`]; formerly the
-    /// per-fact cause): 32 when a release filled it, 0 otherwise.
+    /// Bytes the entry's reserved slot holds (see [`Datum`]): 32 in a record
+    /// that says which claims it takes out, 0 otherwise.
     pub reserved: u64,
     /// Extra claim versions collapsed into this entry (identical-value
     /// claims from other writers standing at the same key).
@@ -513,11 +513,27 @@ fn render_value(value: &Value) -> String {
         Value::Float(number) => format!("{number:?}"),
         Value::Bytes(bytes) => hex(bytes),
         Value::Record(bytes) => format!("record:{}", hex(bytes)),
-        Value::Composite(composite) if composite.is_list() => format!(
+        Value::Composite(composite) if composite.is_tuple() => format!(
             "[{}]",
             composite
                 .items()
                 .map(|item| render_value(&item))
+                .collect::<Vec<_>>()
+                .join(" ")
+        ),
+        Value::Composite(composite) if composite.is_list() => format!(
+            "({})",
+            composite
+                .items()
+                .map(|item| render_value(&item))
+                .collect::<Vec<_>>()
+                .join(" ")
+        ),
+        Value::Composite(composite) if composite.is_set() => format!(
+            "#{{{}}}",
+            composite
+                .items()
+                .map(|member| render_value(&member))
                 .collect::<Vec<_>>()
                 .join(" ")
         ),
@@ -1030,7 +1046,13 @@ mod tests {
             .parse()
             .expect("entity parses");
         let the = "test/name".parse().expect("attribute parses");
-        let key = crate::coverage_key(&version, &of, &the, &CorpusValue::String("a".into()));
+        let key = crate::coverage_key(
+            &version,
+            &of,
+            &the,
+            &CorpusValue::String("a".into()),
+            &Manifest::default(),
+        );
         let bytes = key.as_ref().to_vec();
 
         let parts = key_components(&bytes);

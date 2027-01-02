@@ -36,6 +36,32 @@ pub struct PublicS3Address {
     pub bucket: String,
 }
 
+/// Where a [`slow_objects`](slow::slow_objects) server answers.
+///
+/// It serves plain HTTP/1.1 and makes its objects up: `<url>/<size>/<name>`
+/// is an object of `size` bytes, and one whose name starts with `late`
+/// sends its headers [`LATE`] after it was asked for. `<url>/seen` is what
+/// it was asked for so far, as [`Seen`].
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SlowObjectsAddress {
+    /// The URL of the server, with no path.
+    pub url: String,
+}
+
+/// How long an object named `late` keeps its headers back.
+pub const LATE: std::time::Duration = std::time::Duration::from_millis(400);
+
+/// What a [`slow_objects`](slow::slow_objects) server was asked for.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Seen {
+    /// The objects asked for.
+    pub asked: usize,
+    /// The objects sent to their last byte.
+    pub sent: usize,
+    /// The objects whose client went away before the last byte.
+    pub cut: usize,
+}
+
 /// Test environment for S3 fork execution.
 ///
 /// Handles `Fork<S3, Fx>` for any effect by building a `ForkInvocation`
@@ -100,4 +126,8 @@ where
 #[cfg(not(target_arch = "wasm32"))]
 pub mod server;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod slow;
+#[cfg(not(target_arch = "wasm32"))]
 pub use server::*;
+#[cfg(not(target_arch = "wasm32"))]
+pub use slow::*;

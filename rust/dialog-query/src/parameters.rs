@@ -1,5 +1,6 @@
 use crate::pattern::{Pattern, Shape};
 use crate::term::Term;
+use crate::type_system::Type as Kind;
 use crate::types::Any;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::collections::BTreeMap;
@@ -247,16 +248,17 @@ impl Parameters {
     /// Every leaf these parameters hold, each under an address: a leaf
     /// parameter under its name, and a leaf inside a map
     /// or a list under the parameter's name and its place in the pattern as
-    /// written. Renaming variables moves no address.
+    /// written ([`Pattern::places`]). Renaming variables moves no address,
+    /// and two leaves share one only inside the set of what its parts are,
+    /// where nothing but their names tells their parts apart.
     pub fn addressed(&self) -> Vec<(String, &Term<Any>)> {
         let mut leaves = Vec::with_capacity(self.0.terms.len());
         for (name, term) in self.0.terms.iter() {
             match self.shape(name) {
                 Some(shape) => leaves.extend(
                     shape
-                        .terms()
+                        .places()
                         .into_iter()
-                        .enumerate()
                         .map(|(place, term)| (format!("{name}.{place}"), term)),
                 ),
                 None => leaves.push((name.clone(), term)),
@@ -330,13 +332,20 @@ impl Parameters {
     /// These parameters for one run of a premise by itself, and their
     /// shapes: the whole of a pattern that holds a blank is told apart
     /// from every other run's (see [`Shape::of`]), and each name goes on
-    /// holding its pattern.
+    /// holding its pattern. The whole is of the type a rule gave it
+    /// ([`of_shapes`](Self::of_shapes)), and else of its pattern's shape, so
+    /// the premise elects among the values of that shape.
     pub(crate) fn told_apart(&self) -> (Parameters, Vec<Shape>) {
         let mut shapes = Vec::with_capacity(self.0.shapes().len());
         let mut terms = self.0.terms.clone();
         for (name, pattern) in self.0.shapes() {
             let shape = Shape::of(pattern.clone());
-            terms.insert(name.clone(), shape.whole.clone());
+            let kind = terms.get(name).and_then(Term::kind);
+            let whole = match kind.or_else(|| Kind::shaped(pattern)) {
+                Some(kind) => shape.whole.clone().with_kind(kind),
+                None => shape.whole.clone(),
+            };
+            terms.insert(name.clone(), whole);
             shapes.push(shape);
         }
         let told = Parameters(Arc::new(Held {
@@ -344,6 +353,23 @@ impl Parameters {
             shapes: self.0.shapes.clone(),
         }));
         (told, shapes)
+    }
+
+    /// These parameters with the whole of each pattern they hold of the shape
+    /// of what `typed` gives for the pattern. The patterns stay as they are.
+    pub(crate) fn of_shapes(mut self, typed: impl Fn(&Pattern) -> Pattern) -> Parameters {
+        if !self.has_shapes() {
+            return self;
+        }
+        let held = Arc::make_mut(&mut self.0);
+        for (name, pattern) in held.shapes.iter().flat_map(|shapes| shapes.iter()) {
+            if let Some(kind) = Kind::shaped(&typed(pattern))
+                && let Some(whole) = held.terms.get_mut(name)
+            {
+                *whole = whole.clone().with_kind(kind);
+            }
+        }
+        self
     }
 
     /// These parameters under other names: each bound under what `key`

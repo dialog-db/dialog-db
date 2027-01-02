@@ -2,16 +2,20 @@ use dialog_capability::Provider;
 use dialog_common::Blake3Hash as NodeHash;
 use dialog_common::{ConditionalSend, ConditionalSync, Holds};
 use dialog_corpus::selector::Constrained;
-use dialog_corpus::tree::CorpusExt as _;
+use dialog_corpus::tree::CorpusExt;
 use dialog_corpus::tree::CorpusNode;
+use dialog_corpus::tree::selector_range;
 use dialog_corpus::{DialogCorpusError, Fact, FactStream, FactView, Selector};
 use dialog_effects::archive::Get;
 use dialog_effects::archive::Load as ArchiveLoad;
 use dialog_effects::blob::Load as BlobLoad;
 use dialog_search_tree::nodes;
-use dialog_search_tree::{DialogSearchTreeError, Manifest};
+use dialog_search_tree::{
+    DialogSearchTreeError, Manifest, NodeBody, RangeExtent, Traversable as _, Visit,
+};
 use dialog_storage::Blake3Hash;
-use futures_util::Stream;
+use futures_util::{Stream, StreamExt as _, TryStreamExt as _, pin_mut};
+use std::ops::{Bound, RangeInclusive};
 
 use dialog_effects::archive::prelude::CatalogScope;
 
@@ -302,6 +306,161 @@ impl Select<'_> {
         };
         let tree = Index::at(self.view.subject(), NodeHash::from(tree_hash));
         tree.estimate(store, self.selector).await
+    }
+
+    /// This selector's range as it is compared with those of other reads of
+    /// this line, or `None` for a line with no tree.
+    pub(crate) async fn extent<S>(self, store: S) -> Result<Option<RangeExtent>, DialogCorpusError>
+    where
+        S: Provider<nodes::Read<CorpusNode>>
+            + Provider<nodes::Preload<CorpusNode>>
+            + ConditionalSend
+            + ConditionalSync
+            + Clone,
+    {
+        let Some(tree_hash) = self.tree_hash() else {
+            return Ok(None);
+        };
+        let tree = Index::at(self.view.subject(), NodeHash::from(tree_hash));
+        tree.extent(store, self.selector).await.map(Some)
+    }
+
+    /// Whether this replica holds the edge paths of this selector's range,
+    /// which [`estimate`](Self::estimate) reads. Nothing is fetched.
+    pub(crate) async fn at_hand<S>(self, store: S) -> bool
+    where
+        S: Provider<nodes::Read<CorpusNode>>
+            + Provider<nodes::Preload<CorpusNode>>
+            + ConditionalSend
+            + ConditionalSync
+            + Clone,
+    {
+        let Some(tree_hash) = self.tree_hash() else {
+            return true;
+        };
+        let tree = Index::at(self.view.subject(), NodeHash::from(tree_hash)).locally();
+        // A node the replica lacks is an error to a local read, and one it
+        // cannot read is no more at hand.
+        tree.estimate(store, self.selector).await.is_ok()
+    }
+
+    /// At most how many facts this selector's range spans, told from what
+    /// this replica holds. Nothing is fetched.
+    pub(crate) async fn at_most<S>(self, store: S) -> Option<u64>
+    where
+        S: Provider<nodes::Read<CorpusNode>>
+            + Provider<nodes::Preload<CorpusNode>>
+            + ConditionalSend
+            + ConditionalSync
+            + Clone,
+    {
+        let Some(tree_hash) = self.tree_hash() else {
+            return Some(0);
+        };
+        let tree = Index::at(self.view.subject(), NodeHash::from(tree_hash));
+        tree.at_most(store, self.selector).await.ok().flatten()
+    }
+
+    /// Whether this replica holds every node on the way to the range of each
+    /// of `selectors` in `view`, and in it. One walk looks at them all, and
+    /// nothing is fetched.
+    pub(crate) async fn each_at_hand<S>(
+        view: View<'_>,
+        selectors: &[Selector<Constrained>],
+        store: &S,
+    ) -> bool
+    where
+        S: Provider<nodes::Read<CorpusNode>>
+            + Provider<nodes::Preload<CorpusNode>>
+            + ConditionalSync,
+    {
+        let Some(tree_hash) = view.root() else {
+            return true;
+        };
+        let tree = Index::at(view.subject(), NodeHash::from(tree_hash)).locally();
+        let Ok(manifest) = tree.manifest(store).await else {
+            return false;
+        };
+        let scope: Vec<RangeInclusive<Vec<u8>>> = selectors
+            .iter()
+            .map(|selector| {
+                let selector = selector.clone().for_manifest(&manifest);
+                let (first, last) = selector_range(&selector, &manifest).into_inner();
+                first.as_ref().to_vec()..=last.as_ref().to_vec()
+            })
+            .collect();
+        let visits = tree.traverse_available_within(store, &scope);
+        pin_mut!(visits);
+        while let Some(visit) = visits.next().await {
+            if !matches!(visit, Ok(Visit::Present(_))) {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Reads every node on the way to this select's range and in it, where
+    /// the range spreads over `limit` leaves or fewer. Each level is asked
+    /// for at once. Where an index node shows that it spreads over more, no
+    /// leaf is read.
+    pub(crate) async fn read_few<S>(
+        self,
+        limit: usize,
+        store: &S,
+    ) -> Result<(), DialogSearchTreeError>
+    where
+        S: Provider<nodes::Read<CorpusNode>>
+            + Provider<nodes::Preload<CorpusNode>>
+            + ConditionalSync,
+    {
+        let Some(tree_hash) = self.tree_hash() else {
+            return Ok(());
+        };
+        let tree = Index::at(self.view.subject(), NodeHash::from(tree_hash));
+        let (first, last) =
+            selector_range(&self.selector, &tree.manifest(store).await?).into_inner();
+        let scope = [first.as_ref().to_vec()..=last.as_ref().to_vec()];
+        let visits = tree.traverse_available_within(store, &scope);
+        pin_mut!(visits);
+        // How many subtrees the range is known to spread over. The walk
+        // gives a node before it asks for what is beneath it.
+        let mut spread = 1;
+        while let Some(visit) = visits.try_next().await? {
+            let Visit::Present(node) = visit else {
+                return Ok(());
+            };
+            if let NodeBody::Index(index) = node.body() {
+                let start = index.route(scope[0].start())?;
+                let end = index.children_within(Bound::Included(scope[0].end().as_slice()))?;
+                spread += end.saturating_sub(start + 1);
+                if spread > limit {
+                    return Ok(());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Read the nodes that this select and one of `other` both begin with,
+    /// so that the two can then run at once and find them in the node cache
+    /// (see [`CorpusExt::read_shared_route`]).
+    pub(crate) async fn read_shared_route<S>(
+        self,
+        other: Selector<Constrained>,
+        store: S,
+    ) -> Result<(), DialogCorpusError>
+    where
+        S: Provider<nodes::Read<CorpusNode>>
+            + Provider<nodes::Preload<CorpusNode>>
+            + ConditionalSend
+            + ConditionalSync
+            + Clone,
+    {
+        let Some(tree_hash) = self.tree_hash() else {
+            return Ok(());
+        };
+        let tree = Index::at(self.view.subject(), NodeHash::from(tree_hash));
+        CorpusExt::read_shared_route(tree, store, self.selector, other).await
     }
 
     /// [`execute`](Self::execute) materializing every row from the scan's

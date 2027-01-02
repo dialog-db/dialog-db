@@ -5,6 +5,8 @@
 //! - Type conversions (to_string, parse_number)
 //! - Boolean logic (and, or, not)
 
+/// How the arguments of a formula are written, beside the engine's cells.
+pub mod arguments;
 /// Bindings for reading/writing values during formula evaluation.
 pub mod bindings;
 pub mod cache;
@@ -13,6 +15,8 @@ pub mod cell;
 
 /// Input type alias for formula input cells.
 pub mod input;
+/// The names of formulas: the engine's, the full and the short one.
+pub mod name;
 /// Numeric scheme machinery: `Number`, `Numeric`, `SchemeBound`.
 pub mod number;
 /// Formula query for computed values.
@@ -25,10 +29,14 @@ pub use input::*;
 pub use number::*;
 pub use query::*;
 
+/// Formulas over a collection held as one value (collection/member)
+pub mod collection;
 /// Type conversion formulas (to_string, parse_number)
 pub mod conversions;
 /// Exact decimal formulas and their precision checks.
 pub mod decimal;
+/// Deriving an entity (entity/derive, entity/from)
+pub mod entity;
 /// Boolean logic formulas (and, or, not)
 pub mod logic;
 /// Mathematical operation formulas (sum, difference, product, quotient, modulo)
@@ -46,7 +54,10 @@ pub mod position;
 pub mod revision;
 
 pub use attribute::AttributeParts as AttributePartsFormula;
+pub use collection::Member as CollectionMember;
 pub use conversions::{ParseFloat, ParseSignedInteger, ParseUnsignedInteger, ToString};
+pub use entity::Derive as DeriveEntity;
+pub use entity::FromRecord as EntityFromFormula;
 pub use key::{KeyPart as KeyPartFormula, SeparatorPart as SeparatorPartFormula};
 pub use logic::{And, Not, Or};
 pub use math::{Difference, Floor, Modulo, Product, Quotient, Round, Sum, Truncate};
@@ -55,7 +66,7 @@ pub use revision::{
     Revision as RevisionFormula, RevisionParent as RevisionParentFormula,
     RevisionSlot as RevisionSlotFormula,
 };
-pub use string::{Concatenate, Length, Like, Lowercase, Uppercase};
+pub use string::{CommonSuffixLength, Concatenate, Length, Like, Lowercase, Suffix, Uppercase};
 
 use crate::Parameters;
 use crate::Predicate;

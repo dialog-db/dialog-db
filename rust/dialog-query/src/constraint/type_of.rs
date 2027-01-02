@@ -21,7 +21,7 @@ use std::fmt;
 use std::fmt::Display;
 use std::ops::Not;
 
-use crate::corpus::Type as ValueType;
+use crate::corpus::{Type as ValueType, Value};
 use crate::error::EvaluationError;
 use crate::selection::Selection;
 use crate::type_system::Primitive;
@@ -86,7 +86,8 @@ impl TypeOf {
 
     /// Evaluate: filter rows whose value does not inhabit the kind.
     ///
-    /// - `Present(v)`: yield iff the kind admits `v`.
+    /// - `Present(v)`: yield iff `v` inhabits the kind
+    ///   ([`inhabits`]).
     /// - `Absent`: yield iff the kind explicitly admits `Nothing`
     ///   (a scalar kind matches nothing against a claimed absence).
     /// - Unbound: a planner-contract violation — the schema
@@ -99,7 +100,7 @@ impl TypeOf {
                 let base = candidate?;
                 match base.lookup(&of) {
                     Ok(Binding::Present(value)) => {
-                        if kind.admits(&value) {
+                        if inhabits(&kind, &value) {
                             yield base;
                         }
                     }
@@ -117,6 +118,19 @@ impl TypeOf {
             }
         }
     }
+}
+
+/// Whether `value` inhabits `kind`: the kind admits it, or it is a number the
+/// kind holds, whatever type it is tagged with. Two, `2.0` and `+2` are one
+/// number, and which of them a variable holds is a matter of which of its
+/// reads ran first, so each is a natural, an integer and a float alike. `4.3`
+/// is no natural: a number the kind only reads as another is not in it.
+pub(crate) fn inhabits(kind: &Kind, value: &Value) -> bool {
+    if !value.data_type().is_number() {
+        return kind.admits(value);
+    }
+    kind.view(value.clone())
+        .is_some_and(|read| read.same_number(value))
 }
 
 impl Display for TypeOf {
@@ -198,7 +212,6 @@ mod tests {
     wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
     use super::*;
-    use crate::Value;
     use crate::selection::Match;
     use futures_util::TryStreamExt;
 
@@ -227,6 +240,50 @@ mod tests {
         row.bind_absent(&Term::var("x"))?;
         let results: Vec<Match> = predicate.evaluate(row.seed()).try_collect().await?;
         assert_eq!(results.len(), 0, "Absent matches nothing scalar");
+        Ok(())
+    }
+
+    /// A number inhabits each type that holds it, however it is tagged: seven
+    /// is a natural, an integer and a float whether it is held as `7`, `+7` or
+    /// `7.0` (#1081). A number the type would only round inhabits none, nor
+    /// does one past the type's range, nor a text.
+    #[dialog_common::test]
+    async fn it_counts_a_number_in_each_type_that_holds_it() -> Result<(), EvaluationError> {
+        let integer = Kind::from(ValueType::SignedInt);
+        let bounded = integer
+            .clone()
+            .with_interval(&Value::UnsignedInt(5), true, true)
+            .expect("an integer admits an interval");
+        let natural = Kind::from(ValueType::UnsignedInt);
+        let float = Kind::from(ValueType::Float);
+        let byte = Kind::from(ValueType::U8);
+        for (kind, value, inhabits) in [
+            (&integer, Value::UnsignedInt(7), true),
+            (&integer, Value::SignedInt(-7), true),
+            (&bounded, Value::UnsignedInt(7), true),
+            (&bounded, Value::SignedInt(7), true),
+            (&integer, Value::UnsignedInt(u128::MAX), false),
+            (&integer, Value::Float(7.0), true),
+            (&integer, Value::Float(7.5), false),
+            (&integer, Value::String("7".into()), false),
+            (&natural, Value::SignedInt(-7), false),
+            (&natural, Value::SignedInt(7), true),
+            (&natural, Value::Float(7.0), true),
+            (&natural, Value::Float(4.3), false),
+            (&float, Value::UnsignedInt(7), true),
+            (&float, Value::UnsignedInt((1 << 53) + 1), false),
+            (&byte, Value::Float(7.0), true),
+            (&byte, Value::Float(4.3), false),
+            (&byte, Value::UnsignedInt(300), false),
+        ] {
+            let mut row = Match::new();
+            row.bind(&Term::var("x"), value.clone())?;
+            let results: Vec<Match> = TypeOf::new(Term::var("x"), kind.clone())
+                .evaluate(row.seed())
+                .try_collect()
+                .await?;
+            assert_eq!(results.len(), usize::from(inhabits), "{value:?} in {kind}");
+        }
         Ok(())
     }
 

@@ -8,9 +8,9 @@
 //! itself, borrowing itself for exactly the duration of the perform. With
 //! no route registered for the subject, a miss is a miss. [`Get`] is the
 //! storage's alone and never hydrates. The sharing lives
-//! here: concurrent hydrations of one digest anywhere in the process —
-//! queries, subscriptions, transaction queries, pull — join one shared
-//! fetch-and-write-back through the operator's digest-keyed flight.
+//! here: concurrent hydrations of one digest from one remote anywhere in the
+//! process — queries, subscriptions, transaction queries, pull — join one
+//! shared fetch-and-write-back through the operator's flight.
 //!
 //! The shared future is built inside this impl from the operator's own
 //! Arc-backed internals (a self handle cloned by the env's own
@@ -65,25 +65,25 @@ where
         &self,
         request: HydrationRequest,
     ) -> Result<Option<Arc<Vec<u8>>>, ArchiveError> {
-        let digest = request.digest.clone();
         let site = request.address.clone();
+        let block = (
+            site.clone(),
+            request.subject.clone(),
+            request.digest.clone(),
+        );
         let priority = request.priority;
-        // Hydration is content-addressed, so every joiner's answer is
-        // identical regardless of whose route runs; errors are shared
-        // as their rendering and never cached, so retry semantics are
+        self.speculation().fetch();
+        // What one remote answers is the same for every joiner. Another's
+        // answer is not: that a block is absent here says nothing of there,
+        // and a reader goes from one route to the next by it. Errors are
+        // shared as they are and never cached, so retry semantics are
         // unchanged.
-        let outcome = self
-            .hydration()
-            .join(site, digest, priority, move || {
+        self.hydration()
+            .join(site, block, priority, move || {
                 let env = self.clone();
-                async move {
-                    hydrate(&env, request)
-                        .await
-                        .map_err(|error| error.to_string())
-                }
+                async move { hydrate(&env, request).await }
             })
-            .await;
-        outcome.map_err(ArchiveError::Storage)
+            .await
     }
 }
 

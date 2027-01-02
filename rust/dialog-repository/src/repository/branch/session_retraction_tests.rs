@@ -210,8 +210,73 @@ async fn both_held<S: PeerSpace>(operator: &Peer<S, Session>, peer: &Peer<S>) ->
     .await
 }
 
+/// The tree holds `x` and the overlay `w`, which stands before it: a
+/// retraction from the primary under cardinality one takes the last, `x`,
+/// and one that names `w` takes nothing.
+async fn overlay_before_tree<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    for (named, left) in [("w", vec!["w", "x"]), ("x", vec!["w"])] {
+        let branch = fixture(operator, peer, Held::Tree).await?;
+        branch.overlay().assert(
+            dialog_query::the!("doc/title")
+                .of(doc())
+                .is("w".to_string()),
+        )?;
+        let mut changes = Changes::new();
+        changes.dissociate_through(
+            "doc/title".parse::<Relation>()?,
+            doc(),
+            Value::String(named.into()),
+            Cardinality::One,
+            None,
+        );
+        let left: Vec<String> = left.into_iter().map(text).collect();
+        let transaction = branch.transaction().assert(changes);
+        let [_, _, staged] = by_layer_staged(&transaction, operator).await?;
+        assert_eq!(staged, left, "{named}, in the middle of the transaction");
+        transaction.commit().publish().perform(operator).await?;
+        branch.refresh(operator).await?;
+        let [_, _, read] = by_layer(&branch, operator).await?;
+        assert_eq!(read, left, "{named}, after the commit");
+    }
+    Ok(())
+}
+
+/// The tree holds `x` and the overlay `w`, and one transaction asserts `c`
+/// under cardinality one and then retracts `x`. `c` is the last, so the
+/// retraction takes nothing: what is held is what the assertion alone leaves.
+async fn replaced_beside_the_overlay<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let mut held = Vec::new();
+    for retracts in [false, true] {
+        let branch = fixture(operator, peer, Held::Tree).await?;
+        branch.overlay().assert(
+            dialog_query::the!("doc/title")
+                .of(doc())
+                .is("w".to_string()),
+        )?;
+        let the = "doc/title".parse::<Relation>()?;
+        let value = |value: &str| Value::String(value.into());
+        let mut changes = Changes::new();
+        changes.associate(the.clone(), doc(), value("c"), Cardinality::One);
+        if retracts {
+            changes.dissociate_through(the, doc(), value("x"), Cardinality::One, None);
+        }
+        let transaction = branch.transaction().assert(changes);
+        transaction.commit().publish().perform(operator).await?;
+        branch.refresh(operator).await?;
+        held.push(by_layer(&branch, operator).await?);
+    }
+    assert_eq!(held[0], held[1]);
+    Ok(())
+}
+
 /// A rule copying the `doc/title` it reads in `layer`, or in every layer
-/// for `None`, into `doc/copy` in the primary.
+/// for `None`, into `doc/copy` in the primary, where it is not there.
 fn copy_rule(layer: Option<&Entity>) -> Result<InductiveRule> {
     let mut title = json!({ "the": "doc/title", "as": "text:" });
     if let Some(layer) = layer {
@@ -226,6 +291,13 @@ fn copy_rule(layer: Option<&Entity>) -> Result<InductiveRule> {
             "where": {
                 "this": { "?": { "name": "this" } },
                 "title": { "?": { "name": "copy" } }
+            }
+        }],
+        "unless": [{
+            "assert": { "with": { "copy": { "the": "doc/copy", "as": "text:" } } },
+            "where": {
+                "this": { "?": { "name": "this" } },
+                "copy": { "?": { "name": "copy" } }
             }
         }]
     }))?)
@@ -344,4 +416,14 @@ on_both!(
     rule_on_any,
     it_reads_every_layer_in_a_rule_as_a_retraction_from_the_session_leaves_it,
     it_reads_every_layer_in_a_rule_as_a_retraction_from_the_session_leaves_it_on_the_filesystem
+);
+on_both!(
+    overlay_before_tree,
+    it_takes_the_last_of_the_tree_and_the_overlay_from_the_primary,
+    it_takes_the_last_of_the_tree_and_the_overlay_from_the_primary_on_the_filesystem
+);
+on_both!(
+    replaced_beside_the_overlay,
+    it_takes_nothing_for_a_value_the_transaction_replaced_beside_the_overlay,
+    it_takes_nothing_for_a_value_the_transaction_replaced_beside_the_overlay_on_the_filesystem
 );

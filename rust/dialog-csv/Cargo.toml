@@ -8,7 +8,6 @@ license.workspace = true
 [dependencies]
 dialog-corpus = { workspace = true }
 async-trait = { workspace = true }
-base58 = { workspace = true }
 csv-async = { workspace = true, features = ["tokio"] }
 futures-util = { workspace = true }
 serde = { workspace = true, features = ["derive"] }

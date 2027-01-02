@@ -1,10 +1,10 @@
 use dialog_capability::{Fork, Provider, Subject};
 use dialog_common::Blake3Hash as NodeHash;
 use dialog_common::{Buffer, ConditionalSync, Holds};
-use dialog_corpus::Entity;
 use dialog_corpus::history::Version;
 use dialog_corpus::tree::CorpusNode;
 use dialog_corpus::{Datum, Key as CorpusKey, ShipmentRef, State, shipment_ref, shipment_refs};
+use dialog_corpus::{DialogCorpusError, Entity};
 use dialog_effects::MethodExt as _;
 use dialog_effects::archive::Load as ArchiveLoad;
 use dialog_effects::archive::prelude::ArchiveExt as _;
@@ -16,25 +16,34 @@ use dialog_effects::blob::{BlobError, BlobReader, Import as BlobImport, Read as 
 use dialog_effects::memory::{Current, Publish, Resolve};
 use dialog_search_tree::nodes;
 use dialog_search_tree::{
-    MissingBlocks, MissingPolicy, NodeBody, NoveltyOp, PersistentNode, TreeDifference, into_owned,
+    Change, MissingBlocks, MissingPolicy, NodeBody, NoveltyOp, PersistentNode, TreeDifference,
+    into_owned,
 };
 use dialog_storage::provider::load::{load_spill, read_all};
-use futures_util::{StreamExt as _, TryStreamExt as _, stream};
+use futures_util::future::ready;
+use futures_util::{Stream, StreamExt as _, TryStreamExt as _, stream};
+use parking_lot::Mutex;
 use std::collections::HashSet;
+use std::fmt::Display;
+use std::iter::once;
+use std::ops::RangeInclusive;
 
 use super::context::{full_context, head_observes, rival};
 use super::resolve::resolve;
-use super::upstream::Target;
+use super::twin::{Verdict, signed_in};
+use super::upstream::{Damage, Target};
 use crate::RemoteFallback;
 use crate::ResolveEnv;
-use crate::repository::archive::{erased, fill_import};
-use crate::repository::remote::Step;
+use crate::repository::archive::{Served, erased, fill_import};
+use crate::repository::remote::{Examined, Step};
+use crate::stack::durable::{pointer_claim, pointer_claims, unreadable_content};
 use crate::{
     Branch, ConnectedReplica, Index, PublishError, PublishRemoteBranchError, PushError,
     RemoteEdition, RemoteSite, RepositoryMemoryExt, Revision, TreeReference, Unheld, Upstream,
     UpstreamBranch,
 };
 use futures_util::future::join_all;
+use tracing::warn;
 
 /// Command struct for pushing local changes to an upstream branch.
 ///
@@ -44,9 +53,65 @@ pub struct Push<'a> {
     branch: &'a Branch,
     to: Option<Upstream>,
     confirm_upstream: bool,
-    /// The durable layers whose trees the branch points at: a push to a
-    /// remote uploads every tree its head points them at before the head.
-    pointing: Vec<Entity>,
+    /// Whether to replace a damaged head whose content was never held here.
+    replacing: bool,
+    /// Whether the push carries the trees its head newly points durable
+    /// layers at. Always, outside a test of a peer that does not.
+    carrying: bool,
+    /// What remotes served the operation this push is part of.
+    served: Option<&'a Served>,
+    /// The revision to push, where that is not the branch's head.
+    ahead: Option<Revision>,
+}
+
+/// What became of a push to one upstream that was not refused.
+enum Sent {
+    /// There was nothing to push: the branch's head, or none.
+    Nothing(Option<Revision>),
+    /// The upstream is at `revision`, and what this branch keeps of the
+    /// upstream does not say so yet.
+    Taken {
+        upstream: Box<Upstream>,
+        revision: Box<Revision>,
+    },
+}
+
+/// What became of a push, by upstream.
+pub(crate) struct Pushed {
+    sent: Vec<(Target, Sent)>,
+    total: usize,
+    unreached: Vec<(Target, PushError)>,
+}
+
+impl Pushed {
+    /// Whether any upstream took it.
+    pub(crate) fn landed(&self) -> bool {
+        !self.sent.is_empty()
+    }
+
+    /// Record on `branch` how far each upstream that took the push got, and
+    /// answer as [`Push::perform`] does.
+    pub(crate) async fn record<Env: ResolveEnv>(
+        mut self,
+        branch: &Branch,
+        env: &Env,
+    ) -> Result<Option<Revision>, PushError> {
+        let mut pushed = None;
+        for (target, sent) in self.sent {
+            match sent.record(branch, env).await {
+                Ok(revision) => pushed = pushed.or(revision),
+                Err(error) => self.unreached.push((target, error)),
+            }
+        }
+        match self.unreached.len() {
+            0 => Ok(pushed),
+            failed if failed == self.total => Err(self.unreached.remove(0).1),
+            _ => Err(PushError::Partial {
+                pushed: pushed.map(Box::new),
+                unreached: self.unreached,
+            }),
+        }
+    }
 }
 
 impl<'a> Push<'a> {
@@ -55,16 +120,35 @@ impl<'a> Push<'a> {
             branch,
             to: None,
             confirm_upstream: true,
-            pointing: Vec::new(),
+            replacing: false,
+            carrying: true,
+            served: None,
+            ahead: None,
         }
     }
 
-    /// Upload to a remote, before the head, the trees the head points
-    /// `layers` at: the durable layers of a stack on this branch, which
-    /// have no head of their own, so a replica that pulls the head finds
-    /// every tree it points at upstream.
-    pub(crate) fn pointing(mut self, layers: Vec<Entity>) -> Self {
-        self.pointing = layers;
+    /// Push `revision`, which the branch goes forward to once it is taken, in
+    /// place of its head: see [`send`](Self::send).
+    pub(crate) fn ahead(mut self, revision: Revision) -> Self {
+        self.ahead = Some(revision);
+        self
+    }
+
+    /// Push as the end of an operation that noted in `served` the blocks
+    /// remotes served it. A remote that served the root of a tree holds the
+    /// tree, by the closure property [`perform`](Self::perform) states, so
+    /// it is not asked again whether it does.
+    pub(crate) fn having_served(mut self, served: Option<&'a Served>) -> Self {
+        self.served = served;
+        self
+    }
+
+    /// Push the head without the trees it points durable layers at, as a
+    /// peer of a release that did not carry them, or one that lost them:
+    /// how a test leaves a claim upstream whose tree no remote holds.
+    #[cfg(any(test, feature = "helpers"))]
+    pub fn bare(mut self) -> Self {
+        self.carrying = false;
         self
     }
 
@@ -101,6 +185,21 @@ impl<'a> Push<'a> {
         self
     }
 
+    /// Replace a damaged head of an upstream this branch never synced with.
+    ///
+    /// Such a push is refused with [`PushError::DamagedHead`] otherwise. What
+    /// the damaged head led to stays at the upstream, but once it is replaced
+    /// nothing there leads to it: unless some replica holds it and syncs, it is
+    /// lost. So this is for a person to choose, who knows that nobody holds
+    /// it, and not for a program to set by itself.
+    ///
+    /// A head this release cannot read because a later release wrote it is no
+    /// damaged one, and is not replaced with this either.
+    pub fn replacing_damaged_head(mut self) -> Self {
+        self.replacing = true;
+        self
+    }
+
     /// Push to the given branch alone, instead of every upstream.
     ///
     /// Accepts either a `&Branch` or a `&ConnectedBranch` — the same inputs as
@@ -133,9 +232,16 @@ impl Push<'_> {
     ///
     /// - `Ok(Some(revision))` — pushed; upstream now at `revision`.
     /// - `Ok(None)` — nothing to push (branch has no local revision).
+    /// - `Err(PushError::DamagedHead)`: the upstream's head is damaged, and
+    ///   this branch never synced with a sound one of it.
     /// - `Err(PushError::NonFastForward)` — upstream has moved since
     ///   the last sync, or our head does not hold the upstream's (a reset
     ///   moved it behind); pull to integrate before pushing again.
+    ///
+    /// - `Err(PushError::NeedsMigration)`: the branch holds what an earlier
+    ///   release wrote and has yet to be migrated, as a commit on it is refused
+    ///   for. A head this release pushes holds no rule of an earlier one, which
+    ///   is what a pull of it goes by. Nothing is sent, and no upstream asked.
     ///
     /// For remote upstream, bytes land on the remote in reference order
     /// — blob bytes and spilled values, then by-reference frontier
@@ -159,10 +265,12 @@ impl Push<'_> {
     /// fetched from the remotes that hold it and streamed through to the
     /// target without being persisted here. Content reachable from no
     /// store at all, as a block this replica minted and then lost, fails
-    /// the push with [`PushError::Unheld`] before the head is published.
-    /// A replica that holds what its head references, and one that
-    /// adopted the target's head and wrote on it, find no such boundary,
-    /// and the push asks the target nothing.
+    /// the push before the head is published: with [`PushError::Unheld`]
+    /// in the head's own tree, and with [`PushError::Uncarried`] in a tree
+    /// a pointer claim of the head names, before any block of that tree
+    /// above the content lands. A replica that holds what its head
+    /// references, and one that adopted the target's head and wrote on
+    /// it, find no such boundary, and the push asks the target nothing.
     pub async fn perform<Env>(self, env: &Env) -> Result<Option<Revision>, PushError>
     where
         Env: ResolveEnv
@@ -174,66 +282,92 @@ impl Push<'_> {
             + Provider<Fork<RemoteSite, BlobRead>>,
     {
         let branch = self.branch;
-        let confirm = self.confirm_upstream;
-        let pointing = &self.pointing;
+        self.send(env).await?.record(branch, env).await
+    }
+
+    /// Push, and leave to [`Pushed::record`] what the branch notes of it. An
+    /// error is one that no upstream was asked for.
+    pub(crate) async fn send<Env>(self, env: &Env) -> Result<Pushed, PushError>
+    where
+        Env: ResolveEnv
+            + Provider<BlobRead>
+            + Provider<Fork<RemoteSite, Get>>
+            + Provider<Fork<RemoteSite, Put>>
+            + Provider<Fork<RemoteSite, Publish>>
+            + Provider<Fork<RemoteSite, BlobImport>>
+            + Provider<Fork<RemoteSite, BlobRead>>,
+    {
+        let branch = self.branch;
+        let sending = Sending {
+            confirm_upstream: self.confirm_upstream,
+            replacing: self.replacing,
+            carrying: self.carrying,
+            served: self.served,
+            ahead: self.ahead.as_ref(),
+        };
         resolve(branch, env).await?;
 
         // Push to the given target -- the tracked entry for it, or, for
         // one not tracked yet, a fresh entry whose empty sync base only
         // fast-forwards onto an empty target -- or else to every branch
         // this one pushes to, at once: the pushes are independent.
-        let Some(target) = self.to else {
-            let upstreams: Vec<Upstream> = branch.pushes().iter().cloned().collect();
-            if upstreams.is_empty() {
-                return Err(PushError::BranchHasNoUpstream {
-                    branch: branch.name().to_string(),
-                });
-            }
-            // One upstream that cannot be pushed to does not keep the push
-            // from the others: it lands where it can and reports the rest.
-            let total = upstreams.len();
-            let results = join_all(upstreams.into_iter().map(|upstream| async move {
-                let target = upstream.target();
-                (
-                    target,
-                    Box::pin(push_upstream(branch, upstream, confirm, pointing, env)).await,
-                )
-            }))
-            .await;
-            let mut pushed = None;
-            let mut unreached = Vec::new();
-            for (target, result) in results {
-                match result {
-                    Ok(revision) => pushed = pushed.or(revision),
-                    Err(error) => unreached.push((target, error)),
+        let upstreams = match self.to {
+            None => {
+                let upstreams: Vec<Upstream> = branch.pushes().iter().cloned().collect();
+                if upstreams.is_empty() {
+                    return Err(PushError::BranchHasNoUpstream {
+                        branch: branch.name().to_string(),
+                    });
                 }
+                upstreams
             }
-            return match unreached.len() {
-                0 => Ok(pushed),
-                failed if failed == total => Err(unreached.remove(0).1),
-                _ => Err(PushError::Partial {
-                    pushed: pushed.map(Box::new),
-                    unreached,
-                }),
-            };
+            Some(target) => {
+                if let Upstream::Local { branch: name, .. } = &target
+                    && name == branch.name()
+                {
+                    return Err(PushError::UpstreamIsItself {
+                        branch: branch.name().to_string(),
+                    });
+                }
+                let tracked = branch.upstreams().find(&target).cloned();
+                vec![tracked.unwrap_or_else(|| {
+                    let tree = branch.tracked().tree(&target.target());
+                    target.with_tree(tree)
+                })]
+            }
         };
-        if let Upstream::Local { branch: name, .. } = &target
-            && name == branch.name()
-        {
-            return Err(PushError::UpstreamIsItself {
-                branch: branch.name().to_string(),
-            });
+        // One upstream that cannot be pushed to does not keep the push
+        // from the others: it lands where it can and reports the rest.
+        let total = upstreams.len();
+        let results = join_all(upstreams.into_iter().map(|upstream| async move {
+            let target = upstream.target();
+            let sent = Box::pin(send_upstream(branch, upstream, sending, env)).await;
+            (target, sent)
+        }))
+        .await;
+        let (mut sent, mut unreached) = (Vec::new(), Vec::new());
+        for (target, result) in results {
+            match result {
+                Ok(taken) => sent.push((target, taken)),
+                Err(error) => unreached.push((target, error)),
+            }
         }
-        let upstream = branch
-            .upstreams()
-            .find(&target)
-            .cloned()
-            .unwrap_or_else(|| {
-                let tree = branch.tracked().tree(&target.target());
-                target.with_tree(tree)
-            });
-        Box::pin(push_upstream(branch, upstream, confirm, pointing, env)).await
+        Ok(Pushed {
+            sent,
+            total,
+            unreached,
+        })
     }
+}
+
+/// How one upstream is pushed to: what [`Push`] says.
+#[derive(Clone, Copy)]
+struct Sending<'a> {
+    confirm_upstream: bool,
+    replacing: bool,
+    carrying: bool,
+    served: Option<&'a Served>,
+    ahead: Option<&'a Revision>,
 }
 
 /// Refuse to push `head` over `theirs` when `theirs` is a rival of it: a
@@ -269,7 +403,8 @@ fn refuse_rival(
 /// Our head holds `theirs` when its context observes `theirs`, or when
 /// `theirs` is exactly the sync base recorded with `upstream` and our head
 /// observes the head that held the base when the sync recorded it (see
-/// `Bases::held`). The second is a head kept against a rival merge: it holds
+/// `Bases::held`). Where its context alone says so, the signed record of
+/// `theirs` has to be in our tree. The second is a head kept against a rival merge: it holds
 /// the rival's data without its revision, and pushing it over the rival,
 /// which nothing has built on, drops only the rival's own record. A head a
 /// reset moved does not observe the recorded holder, so it stays refused.
@@ -285,7 +420,12 @@ fn refuse_rival(
 /// with [`PushError::Unreachable`] saying it could not confirm our head
 /// holds the upstream's, and writes nothing. Once the remote answers, the
 /// same push reads the entry and lands; the read is kept locally, so a
-/// later check of the same entry answers offline. A head minted before heads carried a region is
+/// later check of the same entry answers offline. When the read is
+/// answered and the block is not there (not in this replica's store, not
+/// on the remote that serves the head), the answer is
+/// [`Unconfirmed::Absent`], so that the push can name content no store
+/// holds ([`settle_head`]) before it calls the remote unreachable. A head
+/// minted before heads carried a region is
 /// answered by its full context. The edition answer assumes our origin's revisions form
 /// one chain, which a reset to a head without our last mint followed by a
 /// commit breaks (#682): such a head can pass for holding an upstream head
@@ -297,7 +437,7 @@ async fn holds<Env: ResolveEnv>(
     upstream: &Upstream,
     base: Option<&TreeReference>,
     env: &Env,
-) -> Result<bool, PushError> {
+) -> Result<bool, Unconfirmed> {
     if head.tree == theirs.tree {
         return Ok(true);
     }
@@ -317,7 +457,27 @@ async fn holds<Env: ResolveEnv>(
         Target::Local(name) => format!("branch {name}"),
         Target::Remote(entity) => format!("upstream {entity}"),
     };
-    let observes = async |version: &Version| -> Result<bool, PushError> {
+    let unconfirmed = |error: DialogCorpusError| {
+        let absent = unreadable_content(&error);
+        let error = match &serving {
+            Some(remote) => PushError::Unreachable {
+                upstream: remote.clone(),
+                reason: format!(
+                    "could not confirm that branch {}'s head holds the head of {target}: \
+                     reading what the head holds by reference from {remote} failed: \
+                     {error}",
+                    branch.name(),
+                ),
+            },
+            None => error.into(),
+        };
+        if absent {
+            Unconfirmed::Absent(error)
+        } else {
+            Unconfirmed::Failed(error)
+        }
+    };
+    let observes = async |version: &Version| -> Result<bool, Unconfirmed> {
         let answer = async {
             if let Some(seen) = head_observes(
                 head,
@@ -332,24 +492,26 @@ async fn holds<Env: ResolveEnv>(
                 return Ok(seen);
             }
             let history = branch.history(env);
-            let context =
-                full_context(head, &branch.contexts(), &subject, &store, &history).await?;
-            Ok::<_, dialog_corpus::DialogCorpusError>(context.observes(version))
+            let known = full_context(head, &branch.contexts(), &subject, &store, &history).await?;
+            Ok::<_, DialogCorpusError>(known.context.observes(version))
         };
-        answer.await.map_err(|error| match &serving {
-            Some(remote) => PushError::Unreachable {
-                upstream: remote.clone(),
-                reason: format!(
-                    "could not confirm that branch {}'s head holds the head of {target}: \
-                     reading what the head holds by reference from {remote} failed: {error}",
-                    branch.name(),
-                ),
-            },
-            None => error.into(),
-        })
+        answer.await.map_err(unconfirmed)
     };
     if observes(&theirs.version()).await? {
-        return Ok(true);
+        // That is our head's word, and it can have taken the claim over from a
+        // peer that never held those commits. A push over them would take them
+        // from the remote (#1890). It is our own line, what the last sync with
+        // the upstream held, or what a pull checked, or its record is in our
+        // tree.
+        let version = theirs.version();
+        if version.origin == head.origin()
+            || base.is_some_and(|base| *base == theirs.tree)
+            || branch.based().checked().observes(&version)
+        {
+            return Ok(true);
+        }
+        let tree = Index::at(subject.clone(), NodeHash::from(*head.tree.hash()));
+        return signed_in(&tree, &version, store).await.map_err(unconfirmed);
     }
     let settled = base.filter(|base| **base == theirs.tree).and_then(|base| {
         branch
@@ -362,14 +524,35 @@ async fn holds<Env: ResolveEnv>(
     }
 }
 
-/// Push `branch` to one upstream, fast-forward only.
-async fn push_upstream<Env>(
+/// Why [`holds`] could not say whether our head holds the upstream's.
+enum Unconfirmed {
+    /// A read of what our head holds was answered, and the content is not
+    /// there: a block this replica does not hold and the store that serves
+    /// the head does not either. It is content this replica minted and
+    /// lost, or content another store holds; [`settle_head`] tells which.
+    /// The error is the one the push fails with when no store is found
+    /// short of the content.
+    Absent(PushError),
+    /// The read could not be made, or failed otherwise.
+    Failed(PushError),
+}
+
+impl From<Unconfirmed> for PushError {
+    fn from(unconfirmed: Unconfirmed) -> Self {
+        match unconfirmed {
+            Unconfirmed::Absent(error) | Unconfirmed::Failed(error) => error,
+        }
+    }
+}
+
+/// Push `branch` to one upstream, fast-forward only. What the branch keeps of
+/// the upstream is left as it was: see [`Sent::record`].
+async fn send_upstream<Env>(
     branch: &Branch,
     upstream_state: Upstream,
-    confirm_upstream: bool,
-    pointing: &[Entity],
+    sending: Sending<'_>,
     env: &Env,
-) -> Result<Option<Revision>, PushError>
+) -> Result<Sent, PushError>
 where
     Env: ResolveEnv
         + Provider<BlobRead>
@@ -380,9 +563,16 @@ where
         + Provider<Fork<RemoteSite, BlobRead>>,
 {
     {
-        let revision = match branch.revision() {
+        let Sending {
+            confirm_upstream,
+            replacing,
+            carrying,
+            served,
+            ahead,
+        } = sending;
+        let revision = match ahead.cloned().or_else(|| branch.revision()) {
             Some(revision) => revision,
-            None => return Ok(None),
+            None => return Ok(Sent::Nothing(None)),
         };
         let base = upstream_state.tree().cloned();
 
@@ -392,8 +582,25 @@ where
         // PUT) and re-fetches + diffs the upstream for an empty novelty set,
         // even when no commit has landed since the last push. Short-circuit so
         // an idle branch does no push I/O.
-        if Some(&revision.tree) == base.as_ref() {
-            return Ok(Some(revision));
+        //
+        // Unless a pull found a damaged head there: what this branch was in
+        // sync with is gone from the upstream, and no other replica can read
+        // it until some push replaces that head.
+        let target = upstream_state.target();
+        let aside = (branch.based().aside().iter())
+            .find(|aside| aside.upstream == target)
+            .cloned();
+        let idle = Some(&revision.tree) == base.as_ref();
+        if idle && aside.is_none() {
+            return Ok(Sent::Nothing(Some(revision)));
+        }
+
+        // Asked of this replica's own record, before any upstream is. What is
+        // pushed ahead of the branch is the migration.
+        if ahead.is_none() && branch.rules_await_migration(&revision, env).await? {
+            return Err(PushError::NeedsMigration {
+                branch: branch.name().to_string(),
+            });
         }
 
         match &upstream_state {
@@ -462,22 +669,80 @@ where
                 // in our last snapshot. The caller may already hold a
                 // fresh answer and say so; see [`Push::assuming_upstream`]
                 // for what that gives up.
-                if confirm_upstream {
-                    upstream.fetch().perform(env).await?;
-                }
-
+                //
                 // The trust boundary, same as pull's: this head was minted
                 // elsewhere, and every gate below (the fast-forward check,
                 // the novelty diff, the upload) acts on it. A forged or
-                // tampered head is rejected before a single byte moves.
-                if let Some(fetched) = upstream.revision() {
-                    fetched
-                        .verify()
-                        .map_err(dialog_corpus::DialogCorpusError::from)?;
-                    refuse_rival(branch, &revision, Some(&fetched))?;
+                // tampered head goes no further than here.
+                //
+                // A damaged one no release can use, so none can build on it,
+                // and it would keep every push out for good: this push
+                // replaces it, once two reads of the remote found the same
+                // bytes. What is recorded of the remote is no read of it.
+                let examined = match upstream.recorded() {
+                    known if !confirm_upstream && !matches!(known, Examined::Damaged { .. }) => {
+                        known
+                    }
+                    _ => upstream.fetch().examine_twice(env).await?,
+                };
+                // A damaged head of an upstream this branch never synced with is
+                // not replaced: what it led to is not here, and may be nowhere
+                // else, so only a person who knows that replaces it.
+                let replaceable = |reason: &dyn Display| {
+                    if base.is_some() || replacing {
+                        return Ok(());
+                    }
+                    Err(PushError::DamagedHead {
+                        branch: branch.name().to_string(),
+                        upstream: upstream_state.target(),
+                        reason: reason.to_string(),
+                    })
+                };
+                let (theirs, damaged) = match examined {
+                    Examined::Empty => (None, None),
+                    // A pull found that what this very head says it has seen
+                    // cannot be told, so none can build on it either. Its
+                    // bytes are those its writer signed, and the pull read
+                    // its tree by hash: there is nothing to read again. A
+                    // head set aside for its own bytes is another matter:
+                    // here they are sound.
+                    Examined::Sound { version, .. }
+                        if aside.as_ref().is_some_and(|aside| {
+                            aside.damage == Damage::Context
+                                && Some(&aside.version) == version.as_ref()
+                        }) =>
+                    {
+                        if let Some(aside) = &aside {
+                            replaceable(&aside.reason)?;
+                        }
+                        warn!(
+                            upstream = ?upstream_state.target(),
+                            ?version,
+                            "a push replaces a head with a malformed context"
+                        );
+                        (None, version)
+                    }
+                    Examined::Sound { revision, .. } => (Some(revision), None),
+                    Examined::Refused(error) => return Err(DialogCorpusError::from(error).into()),
+                    Examined::Damaged { version, error, .. } => {
+                        replaceable(&error)?;
+                        warn!(
+                            upstream = ?upstream_state.target(),
+                            ?version,
+                            %error,
+                            "a push replaces a damaged head"
+                        );
+                        (None, Some(version))
+                    }
+                };
+                // A sound head is there after all, or none, and this branch
+                // has nothing to send.
+                if idle && damaged.is_none() {
+                    return Ok(Sent::Nothing(Some(revision)));
                 }
+                refuse_rival(branch, &revision, theirs.as_ref())?;
 
-                let current = upstream.revision().map(|r| r.tree);
+                let current = theirs.as_ref().map(|head| head.tree.clone());
                 // The remote holds this very head already: a push of it
                 // landed though its answer was lost on the way back, or
                 // another replica pushed the same tree. Nothing is left to
@@ -487,21 +752,45 @@ where
                 let landed = current.as_ref() == Some(&revision.tree);
                 // The tree check first: a push it refuses reads nothing.
                 let forward = current == base
-                    && match upstream.revision() {
+                    && match &theirs {
                         Some(theirs) if !landed => {
-                            holds(
+                            match holds(
                                 branch,
                                 &revision,
-                                &theirs,
+                                theirs,
                                 &upstream_state,
                                 base.as_ref(),
                                 env,
                             )
-                            .await?
+                            .await
+                            {
+                                Ok(holds) => holds,
+                                // The check met a block of our head that
+                                // neither this replica nor the store that
+                                // serves the head holds. Content this
+                                // replica minted and lost is refused as
+                                // the upload would refuse it, naming it,
+                                // whichever step meets it first; only
+                                // when some store holds every block the
+                                // upload would need is the read's failure
+                                // the push's answer.
+                                Err(Unconfirmed::Absent(error)) => {
+                                    Box::pin(settle_head(
+                                        branch,
+                                        remote,
+                                        base.as_ref(),
+                                        &revision.tree,
+                                        env,
+                                    ))
+                                    .await?;
+                                    return Err(error);
+                                }
+                                Err(Unconfirmed::Failed(error)) => return Err(error),
+                            }
                         }
                         _ => true,
                     };
-                if !landed && (current != base || !forward) {
+                if !landed && damaged.is_none() && (current != base || !forward) {
                     return Err(PushError::NonFastForward {
                         branch: branch.name().to_string(),
                         expected: base,
@@ -509,35 +798,47 @@ where
                     });
                 }
 
+                // Made again by a push that did not ask where the upstream
+                // stands, when it learns that a damaged head is there.
+                let retry = || {
+                    let confirming = Sending {
+                        confirm_upstream: true,
+                        ..sending
+                    };
+                    Box::pin(send_upstream(
+                        branch,
+                        upstream_state.clone(),
+                        confirming,
+                        env,
+                    ))
+                };
+
                 if !landed {
-                    let target_may_have = upstream.revision().is_some();
-                    // The trees the head points the durable layers at
-                    // land first: the head names them, so a replica that
-                    // pulls it finds each upstream.
-                    for (tree, held) in
-                        pointed_uploads(branch, &revision, base.as_ref(), pointing, env).await?
-                    {
-                        Box::pin(upload_tree(
-                            branch,
-                            remote,
-                            held.as_ref(),
-                            &tree,
-                            target_may_have,
-                            env,
-                        ))
-                        .await?;
-                    }
+                    let known = Known {
+                        any: theirs.is_some() || damaged.is_some(),
+                        served,
+                    };
+                    // The head's tree lands with every tree it newly
+                    // points a durable layer at, before the head: the
+                    // head names them, so a replica that pulls it finds
+                    // each upstream.
                     Box::pin(upload_tree(
                         branch,
                         remote,
                         base.as_ref(),
                         &revision.tree,
-                        target_may_have,
+                        known,
+                        carrying,
                         env,
                     ))
                     .await?;
 
-                    match upstream.publish(revision.clone()).perform(env).await {
+                    match upstream
+                        .publish(revision.clone())
+                        .over(damaged)
+                        .perform(env)
+                        .await
+                    {
                         Ok(_) => {}
                         // The remote refused the condition without saying
                         // what it holds: S3 answers a failed conditional
@@ -570,7 +871,17 @@ where
                             current: Current::Unknown,
                             ..
                         })) => {
-                            let held = upstream.fetch().perform(env).await?;
+                            let held = match upstream.fetch().examine(env).await? {
+                                Examined::Empty => None,
+                                Examined::Sound { revision, .. } => Some(revision),
+                                Examined::Refused(error) => {
+                                    return Err(DialogCorpusError::from(error).into());
+                                }
+                                Examined::Damaged { .. } if !confirm_upstream => {
+                                    return retry().await;
+                                }
+                                Examined::Damaged { .. } => None,
+                            };
                             if held.as_ref() != Some(&revision) {
                                 return Err(PushError::NonFastForward {
                                     branch: branch.name().to_string(),
@@ -589,7 +900,22 @@ where
                         })) => {
                             let actual = match current {
                                 Current::Holds(edition) => {
-                                    let head = upstream.upstream().decode(&edition.content).await?;
+                                    let head = match Revision::read(&edition.content) {
+                                        Ok(head) => head,
+                                        Err(error) if error.is_other_release() => {
+                                            return Err(DialogCorpusError::from(error).into());
+                                        }
+                                        // The head this push assumed gave way
+                                        // to a damaged one.
+                                        Err(_) if !confirm_upstream => return retry().await,
+                                        Err(_) => {
+                                            return Err(PushError::NonFastForward {
+                                                branch: branch.name().to_string(),
+                                                expected: base,
+                                                actual: None,
+                                            });
+                                        }
+                                    };
                                     let tree = head.tree.clone();
                                     upstream
                                         .observe(RemoteEdition {
@@ -614,6 +940,26 @@ where
             }
         }
 
+        Ok(Sent::Taken {
+            upstream: Box::new(upstream_state),
+            revision: Box::new(revision),
+        })
+    }
+}
+
+impl Sent {
+    /// Record on `branch` that the upstream is at the revision it took, and
+    /// answer that revision.
+    async fn record<Env: ResolveEnv>(
+        self,
+        branch: &Branch,
+        env: &Env,
+    ) -> Result<Option<Revision>, PushError> {
+        let (upstream_state, revision) = match self {
+            Sent::Nothing(revision) => return Ok(revision),
+            Sent::Taken { upstream, revision } => (*upstream, *revision),
+        };
+        let base = upstream_state.tree().cloned();
         // Advance this upstream's recorded sync point to the just-pushed
         // tree. A target pushed explicitly for the first time gets tracked
         // here (appended, not made the default).
@@ -664,8 +1010,9 @@ where
             .record_base::<_, PushError>(
                 target,
                 revision.tree.clone(),
+                (revision.version(), Verdict::default()),
                 revision.version(),
-                revision.version(),
+                None,
                 env,
             )
             .await?;
@@ -674,55 +1021,79 @@ where
     }
 }
 
-/// The trees `revision`, the head a push sends, points the durable
-/// layers `layers` at, each with the tree `base`, the head the target was
-/// last synced at, points the layer at, which the target holds: what the
-/// push uploads before the head, each against the tree the target holds
-/// of its layer. A tree `base` points at already is left out.
-async fn pointed_uploads<Env>(
-    branch: &Branch,
-    revision: &Revision,
-    base: Option<&TreeReference>,
-    layers: &[Entity],
-    env: &Env,
-) -> Result<Vec<(TreeReference, Option<TreeReference>)>, PushError>
+/// [`shipment_refs`] of `difference`, with every entry of the one walk
+/// that falls in `noting` kept in `noted`, each with whether the walk
+/// removes it: how a push finds the pointer claims its head adds without
+/// a read of its own.
+fn shipments_noting<'a, Env>(
+    difference: &'a TreeDifference<'a, CorpusKey, State<Datum>, Env>,
+    noting: &'a RangeInclusive<CorpusKey>,
+    noted: &'a Mutex<Vec<(CorpusKey, State<Datum>, bool)>>,
+) -> impl Stream<Item = Result<ShipmentRef, dialog_corpus::DialogCorpusError>> + 'a
 where
-    Env: ResolveEnv,
+    Env: Provider<nodes::Read<CorpusNode>> + Provider<nodes::Preload<CorpusNode>> + ConditionalSync,
 {
-    use crate::stack::durable::{elected, pointed};
-    let archive = branch.archive();
-    let store = erased(env);
-    let mut trees: Vec<(TreeReference, Option<TreeReference>)> = Vec::new();
-    for layer in layers {
-        let held = match base {
-            Some(base) => elected(&pointed(&archive, base, layer, store).await?)
-                .map(|claim| claim.tree.clone()),
-            None => None,
-        };
-        for claim in pointed(&archive, &revision.tree, layer, store).await? {
-            if Some(&claim.tree) != held.as_ref()
-                && trees.iter().all(|(tree, _)| *tree != claim.tree)
-            {
-                trees.push((claim.tree, held.clone()));
+    let mut seen = HashSet::new();
+    let mut blobs = HashSet::new();
+    difference.changes().filter_map(move |change| {
+        let shipment = (|| {
+            let (entry, removed) = match change? {
+                Change::Add(entry) => (entry, false),
+                Change::Remove(entry) => (entry, true),
+            };
+            if noting.contains(&entry.key) {
+                noted
+                    .lock()
+                    .push((entry.key.clone(), entry.value.clone(), removed));
             }
-        }
-    }
-    Ok(trees)
+            let Some(reference) = shipment_ref(&entry.key, &entry.value, removed)? else {
+                return Ok(None);
+            };
+            // A block shared by many facts surfaces once, and so does a
+            // blob that both a blob-index entry and an asset's fact name.
+            let first = match &reference {
+                ShipmentRef::SpilledValue(spilled) => seen.insert(*spilled),
+                ShipmentRef::BlobAdded { hash, .. } => blobs.insert(*hash),
+                ShipmentRef::BlobRemoved(_) => true,
+            };
+            Ok(first.then_some(reference))
+        })();
+        ready(shipment.transpose())
+    })
 }
 
 /// Upload to `remote` the blocks of `tree` that `base`, a tree the
-/// remote holds, does not: blob bytes and spilled values first, then the
-/// subtrees this replica holds by reference, then its own novelty,
-/// children before parents, so every prefix of the upload leaves the
-/// remote closure-complete. `target_may_have` says whether the remote
-/// holds anything of the repository at all; with nothing, every probe
-/// would miss, and none is made.
+/// remote holds whole, does not: blob bytes and spilled values first,
+/// then the subtrees this replica holds by reference, then its own
+/// novelty, children before parents, so every prefix of the upload
+/// leaves the remote closure-complete. `known` is what is known
+/// of what the remote holds, which it is not asked again.
+///
+/// `pointing` says the tree is a branch's own, whose pointer claims name
+/// the trees of durable layers. Each tree a claim `tree` adds over `base`
+/// names is uploaded too, before any node of `tree`, against a tree a
+/// claim it replaces named that the remote holds, or whole when the
+/// remote holds none of those: a head is never published upstream
+/// without the blocks the trees it points at need, whether the push is
+/// a stack's or a plain one of its primary. The claims are found in the walk of the difference the
+/// upload makes anyway, so a push that adds none reads nothing and asks
+/// the remote nothing for them. A remote that served the root of a
+/// replaced claim's tree, as `known` says, holds the tree and is not
+/// asked. A claim `base` holds already names a
+/// tree the push that published `base` carried, or that a peer
+/// published without its tree, and is left as it is.
+///
+/// A carried tree with content no store this push can ask holds fails
+/// the upload with [`PushError::Uncarried`], before any node above that
+/// content lands: the remote is left holding no block of the tree
+/// without every block under it, and the head is not published.
 async fn upload_tree<Env>(
     branch: &Branch,
     remote: &ConnectedReplica,
     base: Option<&TreeReference>,
     tree: &TreeReference,
-    target_may_have: bool,
+    known: Known<'_>,
+    pointing: bool,
     env: &Env,
 ) -> Result<(), PushError>
 where
@@ -838,7 +1209,9 @@ where
     // With no other remote to forward from, the frontier is settled
     // by probes alone, all at once and before anything is written: a
     // root the target lacks is held nowhere, and the push is refused
-    // having uploaded nothing.
+    // having uploaded nothing of this tree. A carried layer tree is
+    // uploaded by this same function, so its frontier is settled here
+    // too, and the refusal reaches the caller as `Uncarried`.
     if sole_remote {
         settle_frontier(&frontier, branch, remote, env).await?;
     }
@@ -859,13 +1232,106 @@ where
     // the sign-in path this loop awaited each shipment in turn
     // and measured as the single largest cost of the push (one
     // round trip per spilled value, one after another).
-    let shipments = shipment_refs(&difference)
-        .map(|shipment| ship(shipment, branch, remote, &sources, env))
-        .buffer_unordered(SHIPMENT_CONCURRENCY)
-        .try_collect::<()>();
-    // Boxed like the node upload below: the stream carries the
-    // differential and produces a large future.
-    Box::pin(shipments).await?;
+    let noting = pointer_claims();
+    let noted = Mutex::new(Vec::new());
+    if pointing {
+        let shipments = shipments_noting(&difference, &noting, &noted)
+            .map(|shipment| ship(shipment, branch, remote, &sources, env))
+            .buffer_unordered(SHIPMENT_CONCURRENCY)
+            .try_collect::<()>();
+        // Boxed like the node upload below: the stream carries the
+        // differential and produces a large future.
+        Box::pin(shipments).await?;
+    } else {
+        let shipments = shipment_refs(&difference)
+            .map(|shipment| ship(shipment, branch, remote, &sources, env))
+            .buffer_unordered(SHIPMENT_CONCURRENCY)
+            .try_collect::<()>();
+        Box::pin(shipments).await?;
+    }
+
+    // The trees the pointer claims this tree adds name land before any
+    // of its nodes, each against the tree a claim of the same layer that
+    // the base held named and the remote holds whole.
+    let noted = noted.into_inner();
+    if !noted.is_empty() {
+        let archive = branch.archive();
+        let mut added: Vec<(Entity, TreeReference)> = Vec::new();
+        let mut held: Vec<(Entity, TreeReference)> = Vec::new();
+        for (key, value, removed) in &noted {
+            let Some(claim) = pointer_claim(&archive, key, value, tree_store).await? else {
+                continue;
+            };
+            let side = if *removed { &mut held } else { &mut added };
+            if !side.contains(&claim) {
+                side.push(claim);
+            }
+        }
+        // Whether the remote holds each tree a replaced claim names, as
+        // asked: one probe of its root, asked once a push.
+        let mut upstream: Vec<(TreeReference, bool)> = Vec::new();
+        for (layer, pointed) in &added {
+            // A claim on both sides of the walk moved in the tree and
+            // names what the base held.
+            if held.contains(&(layer.clone(), pointed.clone())) {
+                continue;
+            }
+            // The base of the delta is a tree the remote holds whole:
+            // the blocks the carried tree shares with it are not sent.
+            // That the base held a claim naming a tree does not say the
+            // remote holds it: a replica of an earlier release published
+            // a claim with a plain push and no tree, and one relayed a
+            // claim to a second remote without the tree no store held.
+            // A remote holds a block only with every block under it, so
+            // one probe of the root settles it, and so does the root
+            // having come from the remote since the sync this push ends
+            // began.
+            let mut against = None;
+            for (_, candidate) in held.iter().filter(|(of, _)| of == layer) {
+                let asked = upstream
+                    .iter()
+                    .find(|(tree, _)| tree == candidate)
+                    .map(|(_, holds)| *holds);
+                let holds = match asked {
+                    Some(holds) => holds,
+                    None => {
+                        let root = NodeHash::from(*candidate.hash());
+                        let holds = known.any
+                            && (known.served(remote, &root)
+                                || remote_has_block(&root, remote, env).await?);
+                        upstream.push((candidate.clone(), holds));
+                        holds
+                    }
+                };
+                if holds {
+                    against = Some(candidate);
+                    break;
+                }
+            }
+            let carried = Box::pin(upload_tree(
+                branch, remote, against, pointed, known, false, env,
+            ))
+            .await;
+            match carried {
+                Ok(()) => {}
+                // A claim of a tree with content no store this push can
+                // ask holds: it cannot carry what it cannot reach, and a
+                // head naming the tree must not be published where the
+                // tree is not whole. The upload failed before any node
+                // above the content landed, so the remote holds no block
+                // of the tree without every block under it, and nothing
+                // later takes the tree for one the remote holds.
+                Err(error) if held_nowhere(&error) => {
+                    return Err(PushError::Uncarried {
+                        layer: layer.clone(),
+                        tree: pointed.clone(),
+                        reason: error.to_string(),
+                    });
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    }
 
     // Adjudicate the by-reference frontier: subtree roots the
     // novelty walk could not enter. These land BEFORE the held
@@ -884,7 +1350,7 @@ where
                 branch,
                 remote,
                 &sources,
-                target_may_have,
+                known.any,
                 &mut visited,
                 env,
             )
@@ -979,6 +1445,63 @@ where
         .buffer_unordered(SHIPMENT_CONCURRENCY)
         .try_collect::<()>()
         .await
+}
+
+/// Make sure some store this push can reach holds every subtree root
+/// that an upload of `tree` over `base` would need and this replica does
+/// not hold: the frontier [`upload_tree`] settles, probed on `target` and
+/// then on every other tracked remote, writing nothing. A root no store
+/// holds refuses the push with [`PushError::Unheld`] naming it. For a
+/// step before the upload that met a block of the head missing
+/// ([`holds`]), so that content this replica minted and lost is refused
+/// as the upload refuses it, whichever step meets it first.
+async fn settle_head<Env>(
+    branch: &Branch,
+    target: &ConnectedReplica,
+    base: Option<&TreeReference>,
+    tree: &TreeReference,
+    env: &Env,
+) -> Result<(), PushError>
+where
+    Env: ResolveEnv + Provider<Fork<RemoteSite, Get>>,
+{
+    let missing = MissingPolicy {
+        source: MissingBlocks::Boundary,
+        target: MissingBlocks::Boundary,
+    };
+    let subject = branch.subject();
+    let base_tree = match base {
+        Some(base) => Index::at(subject.clone(), NodeHash::from(*base.hash())),
+        None => Index::empty_in(subject.clone()),
+    };
+    let current_tree = Index::at(subject.clone(), NodeHash::from(*tree.hash()));
+    let tree_store = erased(env);
+    let difference =
+        TreeDifference::compute_with(&base_tree, &current_tree, &tree_store, &tree_store, missing)
+            .await?;
+    let frontier: Vec<NodeHash> = difference
+        .unresolved_target()
+        .iter()
+        .filter(|link| !difference.source_names(&link.node))
+        .map(|link| link.node.clone())
+        .collect();
+    if frontier.is_empty() {
+        return Ok(());
+    }
+    let tracked = tracked_remotes(branch, env).await?;
+    let sources = source_remotes(&tracked, target);
+    'roots: for root in frontier {
+        for store in once(target).chain(sources.iter()) {
+            if remote_has_block(&root, store, env).await? {
+                continue 'roots;
+            }
+        }
+        return Err(PushError::Unheld {
+            branch: branch.name().to_string(),
+            missing: Unheld::Node(root),
+        });
+    }
+    Ok(())
 }
 
 /// The direct children of a tree node, by hash. A segment has none.
@@ -1358,7 +1881,7 @@ where
         + ConditionalSync
         + 'static,
 {
-    if target_has_spill(&digest, target, env).await? {
+    if set_aside(&digest, branch, env).await || target_has_spill(&digest, target, env).await? {
         return Ok(());
     }
     let Some(bytes) = spill_from_anywhere(&digest, local, branch, sources, env).await? else {
@@ -1368,6 +1891,46 @@ where
         });
     };
     upload_spill(&digest, &bytes, target, env).await
+}
+
+/// Whether `branch` set the value or blob `digest` aside: a pull asked every
+/// remote for it and none holds it, and it is not here since, as where a commit
+/// of this replica wrote the same. A push that refused it would leave one
+/// fact of a peer between this replica and every commit it makes beside that
+/// fact. The remote it came from names it already, and whoever pulls it from
+/// the target sets it aside as this replica did.
+async fn set_aside<Env>(digest: &NodeHash, branch: &Branch, env: &Env) -> bool
+where
+    Env: Provider<BlobRead> + ConditionalSync,
+{
+    let aside = branch.writer().held_nowhere().lacks(digest) && !branch.holds(digest, env).await;
+    if aside {
+        tracing::warn!(%digest, "pushing a fact whose value is held nowhere");
+    }
+    aside
+}
+
+/// What a push knows of what its remote holds without asking it.
+#[derive(Clone, Copy)]
+struct Known<'a> {
+    /// Whether it holds anything of the repository at all; with nothing,
+    /// every probe would miss, and none is made.
+    any: bool,
+    /// What remotes served the operation the push is part of.
+    served: Option<&'a Served>,
+}
+
+impl Known<'_> {
+    /// Whether `remote` served `block`, at any of the addresses the peer
+    /// holding it is reached at.
+    fn served(&self, remote: &ConnectedReplica, block: &NodeHash) -> bool {
+        self.served.is_some_and(|served| {
+            remote
+                .addresses()
+                .iter()
+                .any(|address| served.by(address, &remote.did(), block))
+        })
+    }
 }
 
 /// One request answering "does `remote` hold this block": a forked
@@ -1476,6 +2039,9 @@ where
         + ConditionalSync
         + 'static,
 {
+    if set_aside(&digest, branch, env).await {
+        return Ok(());
+    }
     let probe = Subject::from(target.did())
         .reader()
         .archive()
@@ -1576,9 +2142,25 @@ where
         }
     }
     Err(BlobError::NotFound(format!(
-        "blob {digest:?} is referenced by the head but reachable from no store: \
-         not local, not on the push target, not on any tracked remote"
+        "blob {digest:?} is referenced by the head but {NOWHERE}: not local, not on the \
+         push target, not on any tracked remote"
     )))
+}
+
+/// How a push says a blob it was to transfer is held by no store it can
+/// ask, when a retried transfer finds its source gone.
+const NOWHERE: &str = "reachable from no store";
+
+/// Whether `error` is a push's word that a node, a blob or a spilled
+/// value it was to transfer is held by no store it can ask
+/// ([`PushError::Unheld`], or a blob's [`NOWHERE`] on a retried
+/// transfer), rather than a store that failed to answer.
+fn held_nowhere(error: &PushError) -> bool {
+    match error {
+        PushError::Unheld { .. } => true,
+        PushError::Blob(BlobError::NotFound(reason)) => reason.contains(NOWHERE),
+        _ => false,
+    }
 }
 
 /// Transfer a by-reference subtree to the target, minimally: probe each

@@ -17,6 +17,7 @@ use futures_util::{Stream, StreamExt};
 use reqwest::StatusCode;
 use std::pin::Pin;
 
+use crate::S3Error;
 use crate::s3::{Permit, S3, S3Invocation};
 
 /// A stream of decoded byte chunks. The `ConditionalSend` supertrait keeps the
@@ -76,11 +77,16 @@ impl Provider<S3Invocation<Read>> for S3 {
             permit.headers.push(("range".to_string(), value));
         }
 
-        let response = permit
+        // The web's fetch has no body that streams, so there the reader is
+        // the whole body, read with the request (see `crate::fetch`): one
+        // left for later would hold its connection until somebody read it.
+        #[cfg(target_arch = "wasm32")]
+        let (status, body) = crate::fetch::fetch(permit).await?;
+        #[cfg(not(target_arch = "wasm32"))]
+        let (status, body) = permit
             .send()
             .await
-            .map_err(|e| BlobError::Storage(e.to_string()))?;
-        let status = response.status();
+            .map(|response| (response.status(), response))?;
         if status == StatusCode::NOT_FOUND {
             return Err(BlobError::NotFound(
                 input.capability.digest().as_bytes().to_base58(),
@@ -95,7 +101,7 @@ impl Provider<S3Invocation<Read>> for S3 {
             return Err(BlobError::Storage(format!("blob read failed: {status}")));
         }
 
-        Ok(Box::new(S3BlobSource::from_response(response)))
+        Ok(Box::new(S3BlobSource::from(body)))
     }
 }
 
@@ -118,23 +124,25 @@ struct S3BlobSource {
     stream: ByteStream,
 }
 
-impl S3BlobSource {
-    fn from_response(response: reqwest::Response) -> Self {
-        #[cfg(not(target_arch = "wasm32"))]
-        let stream: ByteStream = Box::pin(response.bytes_stream().map(|chunk| {
-            chunk
-                .map(|b| b.to_vec())
-                .map_err(|e| BlobError::Storage(e.to_string()))
-        }));
-        #[cfg(target_arch = "wasm32")]
-        let stream: ByteStream = Box::pin(futures_util::stream::once(async move {
-            response
-                .bytes()
-                .await
-                .map(|b| b.to_vec())
-                .map_err(|e| BlobError::Storage(e.to_string()))
-        }));
-        Self { stream }
+#[cfg(not(target_arch = "wasm32"))]
+impl From<reqwest::Response> for S3BlobSource {
+    fn from(response: reqwest::Response) -> Self {
+        Self {
+            stream: Box::pin(response.bytes_stream().map(|chunk| {
+                chunk
+                    .map(|b| b.to_vec())
+                    .map_err(|e| S3Error::from(e).into())
+            })),
+        }
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+impl From<bytes::Bytes> for S3BlobSource {
+    fn from(body: bytes::Bytes) -> Self {
+        Self {
+            stream: Box::pin(futures_util::stream::once(async move { Ok(body.to_vec()) })),
+        }
     }
 }
 
@@ -180,10 +188,7 @@ impl BlobSink for S3BlobSink {
             });
         }
 
-        let response = permit
-            .upload(buffer)
-            .await
-            .map_err(|e| BlobError::Storage(e.to_string()))?;
+        let response = permit.upload(buffer).await?;
         if response.status().is_success() {
             Ok(hash)
         } else if matches!(

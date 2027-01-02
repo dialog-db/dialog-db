@@ -1,0 +1,2706 @@
+//! The syntax tree: what the notation says, apart from how it was
+//! written.
+//!
+//! There are three things, and this is the middle one:
+//!
+//! ```no_run
+//! # fn main() -> Result<(), dialog_notation::Error> {
+//! use dialog_notation::{Syntax, read};
+//!
+//! // The notation as parsed: a head and two parts, a variable and a struct.
+//! let form = &read("(todo ?t {:state :open})")?[0];
+//!
+//! // The syntax tree: an application of an operator to parameters.
+//! let syntax = Syntax::try_from(form)?;
+//!
+//! // The value the form is: the list of `todo`, `?t` and a map.
+//! let kept = syntax.value()?;
+//! assert_eq!(Syntax::try_from(&kept)?, syntax);
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! A [`Form`] keeps what was written: the order of a struct's fields, a
+//! number's digits, which bracket. A [`Syntax`] keeps what was said. The
+//! reader can change and the tree does not.
+//!
+//! A tree read from what an author wrote makes a value and reads back
+//! from it, and prints as text that reads back as it. A tree the
+//! analyzer gives does not: it names what the notation names itself,
+//! `dialog.n.select`, `dialog.n.query.row` and a derived attribute as
+//! `dialog.n.c/list/count-open`, which no document may write, so reading
+//! it back from text or a value refuses it as `Error::Reserved`. Such a
+//! tree is kept as it is, or its document is analyzed again.
+//!
+//! Nothing here knows what a name refers to. An operator is a node like
+//! any other, most often a [`Syntax::Reference`]; `todo` is a name until
+//! it is resolved.
+//!
+//! The parts of an application stay in the order written, as
+//! [`Parameters::items`], so `A` and `A B` have one shape. Where a call is
+//! applied to one struct alone, its fields are held by name for the forms of
+//! the notation to read ([`Parameters::terms`]), and what its `:of` holds is
+//! the first item. So `(todo {:of ?t :state :open})` and
+//! `(todo {:state :open :of ?t})` are one tree.
+
+use std::borrow::Cow;
+use std::collections::BTreeMap;
+use std::fmt::{self, Display, Formatter};
+use std::str::FromStr;
+
+use base58::ToBase58;
+use dialog_corpus::{Composite, Entity, MAX_DECIMAL_PLACES, Value};
+use merkle_reference::Reference;
+
+use crate::Error;
+use crate::data;
+use crate::form::{Form, Kind, Mark, Part, said_relation};
+use crate::written::{Note, Path, Segment, Slot, Written};
+
+mod value;
+
+pub(crate) use value::key;
+
+/// Everything the notation names for itself is under this namespace,
+/// which a document cannot name: the relations it derives, reports and
+/// lays out views in. The engine keeps `dialog.` for its own and refuses
+/// a document's writes under it; this part is the notation's. Names are
+/// compared with it by whole segment, never by a plain string prefix:
+/// the engine has `dialog.node.*`, which shares the letters and no
+/// segment.
+pub const NAMESPACE: &str = dialog_query::notation::NAMESPACE;
+
+/// The prefix of every derived attribute's domain: `(list/count-open ?l
+/// ?n)` derives and reads `dialog.n.c.<hash>/is`, the hash [`derived`]
+/// makes of `list` and `count-open`. It is under `dialog.`, where the
+/// engine refuses every write but a rule's, and `c` is no other family
+/// of the notation's names. A concept's domain is concluded only.
+pub const DERIVED: &str = dialog_query::notation::DERIVED;
+
+/// The bytes of a reference a derived attribute's domain takes: 128 bits.
+const DERIVED_BYTES: usize = 16;
+
+/// How many bytes a derived attribute's domain has: the prefix, a dot,
+/// and 128 bits in base 32, 26 characters.
+pub const DERIVED_LENGTH: usize = DERIVED.len() + 1 + (DERIVED_BYTES * 8).div_ceil(5);
+/// The domain of the attribute `name` derived under the concept
+/// `concept`, as each is written: the prefix and 128 bits of the
+/// reference of the list of the two, in lowercase base 32. A list of two
+/// texts is one value for one pair, so no other concept and attribute
+/// make it, whatever either holds, dots included; and it is one length,
+/// 37 bytes, so a field name has 26 of the 64 the engine allows a relation.
+/// A function of the two alone: the same in every process, and nothing
+/// is kept.
+pub fn derived(concept: &str, name: &str) -> Result<String, Error> {
+    hashed(concept, name)
+}
+
+/// The prefix of a derived attribute as the analyzer names it in the
+/// trees it gives, `dialog.n.c/list/count-open`: by what was written,
+/// under a name no document can write.
+pub const DERIVED_READ: &str = dialog_query::notation::DERIVED_READ;
+
+/// A derived attribute as the analyzer names it: `dialog.n.c/` and the
+/// concept and the field as written, `dialog.n.c/list/count-open`.
+#[cfg(test)]
+pub fn derived_read(concept: &str, field: &str) -> String {
+    format!("{DERIVED_READ}{concept}/{field}")
+}
+
+/// The concept and the field a derived attribute's name as the analyzer
+/// writes it holds, split at its last `/`: `dialog.n.c/nb/blocks/count`
+/// is `nb/blocks` and `count`. None where the name is no such one: the
+/// concept a name a document may declare ([`declares`]), the field a
+/// field name of one, neither empty.
+pub fn derived_parts(name: &str) -> Option<(&str, &str)> {
+    let (concept, field) = name.strip_prefix(DERIVED_READ)?.rsplit_once('/')?;
+    let label =
+        |part: &str| !part.is_empty() && !part.contains('/') && named(part) == Named::Declarable;
+    (!concept.is_empty()
+        && !concept.starts_with('/')
+        && !concept.ends_with('/')
+        && !concept.contains("//")
+        && declares(concept)
+        && label(field))
+    .then_some((concept, field))
+}
+
+/// Each derived attribute `tree` names as the analyzer writes them, by
+/// the domain Dialog-DB knows it by: what a refusal or an answer about
+/// what was compiled of `tree` is spelled by. A table of the tree's own,
+/// so nothing is kept between trees.
+pub fn derived_names(tree: &Syntax) -> BTreeMap<String, String> {
+    let mut names = BTreeMap::new();
+    let mut note = |name: &str| {
+        let relation = match derived_parts(name) {
+            Some(_) => name,
+            None => match name.rsplit_once('/') {
+                Some((relation, _)) if derived_parts(relation).is_some() => relation,
+                _ => return,
+            },
+        };
+        if let Some((concept, field)) = derived_parts(relation)
+            && let Ok(domain) = derived(concept, field)
+        {
+            names.insert(domain, format!("{concept}/{field}"));
+        }
+    };
+    let mut open = vec![tree];
+    while let Some(part) = open.pop() {
+        match part {
+            Syntax::Reference(name) => note(name),
+            Syntax::Application(operator, operand) => {
+                operand.terms.keys().for_each(|label| note(label));
+                open.extend(operand.terms.values());
+                open.extend(operand.items.iter());
+                open.push(operator);
+            }
+            Syntax::Map(entries) => entries.iter().for_each(|(key, value)| {
+                open.push(key);
+                open.push(value);
+            }),
+            Syntax::Tuple(items) => open.extend(items.iter()),
+            _ => {}
+        }
+    }
+    names
+}
+
+/// `text` as an author is told it, by [`told_with`] with no derived
+/// attribute's domain known: what the analyzer names is spelled, and
+/// variables are untagged.
+pub fn told(text: &str) -> String {
+    told_with(text, &BTreeMap::new())
+}
+
+/// `text` as an author is told it, in one pass: each derived attribute's
+/// domain `names` holds written as the name it was made of,
+/// `list/count-open` for its `/is` and `list/count status:` for a field name;
+/// a derived attribute as the analyzer names it, `dialog.n.c/list/label`,
+/// as `list/label`; each variable the notation tagged as the author wrote
+/// it, `?t[0]` and `?[q1]t` as `?t`, and one it made for none of theirs,
+/// `?[2]`, as `_`. Every error an embedder is given passes through this.
+pub fn told_with(text: &str, names: &BTreeMap<String, String>) -> String {
+    let mut said = String::with_capacity(text.len());
+    let mut rest = text;
+    loop {
+        let derived = rest.find(DERIVED);
+        let variable = rest.find('?');
+        match (derived, variable) {
+            (Some(at), variable) if variable.is_none_or(|variable| at < variable) => {
+                said.push_str(&rest[..at]);
+                let tail = &rest[at..];
+                if let Some(written) = tail.strip_prefix(DERIVED_READ) {
+                    let end = written
+                        .find(|c: char| !(c.is_alphanumeric() || "-_/*+!<>=".contains(c)))
+                        .unwrap_or(written.len());
+                    said.push_str(&written[..end]);
+                    rest = &written[end..];
+                    continue;
+                }
+                let end = tail
+                    .find(|c: char| !(c.is_ascii_alphanumeric() || c == '.'))
+                    .unwrap_or(tail.len());
+                let domain = &tail[..end];
+                match names.get(domain) {
+                    Some(written) => {
+                        let after = &tail[end..];
+                        match after.strip_prefix('/') {
+                            Some(after) => {
+                                let label_end = after
+                                    .find(|c: char| !(c.is_alphanumeric() || c == '-'))
+                                    .unwrap_or(after.len());
+                                match &after[..label_end] {
+                                    "is" => said.push_str(written),
+                                    label => {
+                                        said.push_str(written);
+                                        said.push(' ');
+                                        said.push_str(label);
+                                        said.push(':');
+                                    }
+                                }
+                                rest = &after[label_end..];
+                            }
+                            None => {
+                                said.push_str(written);
+                                rest = after;
+                            }
+                        }
+                    }
+                    None => {
+                        said.push_str(domain);
+                        rest = &tail[end..];
+                    }
+                }
+            }
+            (_, Some(at)) => {
+                said.push_str(&rest[..at]);
+                let tail = &rest[at + 1..];
+                let name_end = tail
+                    .find(|c: char| !(c.is_alphanumeric() || "-_./*+!<>=".contains(c)))
+                    .unwrap_or(tail.len());
+                let (name, after) = tail.split_at(name_end);
+                let tag = after
+                    .strip_prefix('[')
+                    .and_then(|inside| inside.find(']').map(|close| close + 2));
+                match tag {
+                    // Tagged in front, `?[q1]x`: the author's name follows
+                    // the tag, or there is none, `?[2]`.
+                    Some(length) if name.is_empty() => {
+                        let after = &after[length..];
+                        let end = after
+                            .find(|c: char| !(c.is_alphanumeric() || "-_./*+!<>=".contains(c)))
+                            .unwrap_or(after.len());
+                        match &after[..end] {
+                            "" => said.push('_'),
+                            name => {
+                                said.push('?');
+                                said.push_str(name);
+                            }
+                        }
+                        rest = &after[end..];
+                    }
+                    Some(length) => {
+                        said.push('?');
+                        said.push_str(name);
+                        rest = &after[length..];
+                    }
+                    None => {
+                        said.push('?');
+                        said.push_str(name);
+                        rest = after;
+                    }
+                }
+            }
+            _ => {
+                said.push_str(rest);
+                return said;
+            }
+        }
+    }
+}
+
+/// The hash [`derived`] names the domain by.
+fn hashed(concept: &str, name: &str) -> Result<String, Error> {
+    let framed = data::tuple([data::text(concept), data::text(name)])?;
+    let reference = framed.reference();
+    let bytes = reference.as_bytes();
+    let mut hash = String::with_capacity(DERIVED_LENGTH);
+    hash.push_str(DERIVED);
+    hash.push('.');
+    // Base 32, lowercase, unpadded: five bits a character.
+    const ALPHABET: &[u8; 32] = b"abcdefghijklmnopqrstuvwxyz234567";
+    let mut held: u32 = 0;
+    let mut bits = 0;
+    for byte in bytes.iter().take(DERIVED_BYTES) {
+        held = (held << 8) | u32::from(*byte);
+        bits += 8;
+        while bits >= 5 {
+            bits -= 5;
+            hash.push(char::from(ALPHABET[((held >> bits) & 31) as usize]));
+        }
+    }
+    if bits > 0 {
+        hash.push(char::from(ALPHABET[((held << (5 - bits)) & 31) as usize]));
+    }
+    Ok(hash)
+}
+
+/// Whether a variable is one the notation made: a template's own, at a
+/// site, `x[3]`, a column, a fold's, a view's. Its name holds a `[`,
+/// which the reader never reads in a variable, so no document can name
+/// it.
+///
+/// Each name the notation makes is one name for one input:
+///
+/// | name | made of | why two inputs never make one name |
+/// |---|---|---|
+/// | `x[3]`, a variable at a site | a variable and the site's number | the suffix is `[`, digits, `]`; the last `[` of the name is the suffix's, as digits hold none, so the name splits into one variable and one number |
+/// | `[q1]x`, a variable of a view's layer | the layer's number and a variable | the prefix ends at the first `]`, as digits hold none |
+/// | `[collect-0]`, `[collect-0-key]`, `[collect-0-value]` | a number | no field name or name of a document is in them |
+/// | `[once-0]`, a value a write with premises computes | a number | no field name or name of a document is in it |
+/// | `[retract-0]`, a `_` of a retract by pattern | a number | no field name or name of a document is in it |
+/// | `[source]label`, `[source-key]` | a field name, or nothing | a field's has `]` after `[source` and the key's has `-`, and `[source]` before a field name is a fixed prefix |
+/// | `[view-of]`, `[query-row]`, `[groups]`, `[inputs]` | nothing | constants, each spelled apart from the others and from the prefixes above |
+/// | `dialog.n.report.q12` | a site's number | digits only |
+/// | `c0`, `c1`, `row`, fields of a report | a column's number | the fields of the notation's own relations, never a document's |
+/// | `dialog.n.c.<hash>` | a concept's name and an attribute's, as written | 128 bits of the reference of the list of the two: one value for one pair, so a collision is a hash's, not a spelling's |
+/// | `<label>/key`, an entry's key in a rule's head | a field's name | a head with a field named so beside the entry is refused |
+pub fn unwritten(name: &str) -> bool {
+    name.contains('[')
+}
+
+/// What a name names, told from its spelling alone: the one place the
+/// notation tells a stored name from a declared one and either from its
+/// own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Named {
+    /// Under the notation's namespace, `dialog.n` and `dialog.n.*`, or
+    /// an attribute of such a domain: what only the notation writes.
+    Reserved,
+    /// Only operator characters: `+`, `<=`.
+    Operator,
+    /// A URI: `list:home`.
+    Entity,
+    /// A domain, where facts are stored: a name with a `.` and no `/`,
+    /// `xyz.todo`.
+    Domain,
+    /// An attribute of a domain: a name with a `/` and a `.`,
+    /// `xyz.todo/text`.
+    Attribute,
+    /// A name a document may declare, a concept's, a query's, a command's
+    /// or a derived attribute's: no `.`, `todo`, `notebook/blocks`.
+    Declarable,
+    /// A derived attribute as the analyzer names it in the trees it
+    /// gives, `dialog.n.c/list/count-open`, its parts well formed
+    /// ([`derived_parts`]). A document never writes one.
+    Derived,
+    /// No name: empty, with space in it or a variable's `?`, beginning
+    /// or ending with a `/` or with two together, `a/`, `a//b`, an
+    /// attribute whose name holds a `/`, `a.b/c/d`, or one Dialog-DB
+    /// cannot keep ([`unkept`]): holding a NUL, a domain with an empty
+    /// part between its dots, `.a`, or too long.
+    Malformed,
+}
+
+/// What `name` names. See [`Named`].
+pub fn named(name: &str) -> Named {
+    if derived_parts(name).is_some() {
+        return Named::Derived;
+    }
+    let relation = name.split_once('/').map_or(name, |(relation, _)| relation);
+    if relation
+        .strip_prefix(NAMESPACE)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+    {
+        return Named::Reserved;
+    }
+    match Kind::of(name) {
+        Kind::Operator => Named::Operator,
+        Kind::Entity => Named::Entity,
+        _ if name.is_empty()
+            || unkept(name).is_some()
+            || name.starts_with('?')
+            || name.chars().any(char::is_whitespace)
+            || name.starts_with('/')
+            || name.ends_with('/')
+            || name.contains("//") =>
+        {
+            Named::Malformed
+        }
+        _ if name.contains('.')
+            && name
+                .split_once('/')
+                .is_some_and(|(_, field)| field.contains('/')) =>
+        {
+            Named::Malformed
+        }
+        _ if !name.contains('.') => Named::Declarable,
+        _ if name.contains('/') => Named::Attribute,
+        _ => Named::Domain,
+    }
+}
+
+/// The most bytes Dialog-DB keeps a relation in. A tree's names are kept
+/// as relations, and one with no domain is kept under the empty domain,
+/// `/todo`, so a name with no `.` has a byte less.
+pub const RELATION_LENGTH: usize = 64;
+
+/// The most bytes `name`, with no `.`, may be: it is kept as a relation,
+/// as written where it has a `/`, `notebook/blocks`, and under the empty
+/// domain where it has none, `/todo`.
+fn limit(name: &str) -> usize {
+    match name.contains('/') {
+        true => RELATION_LENGTH,
+        false => RELATION_LENGTH - 1,
+    }
+}
+
+/// That `name`, which has no `.`, is longer than [`limit`].
+pub(crate) fn long(name: &str) -> String {
+    format!(
+        "`{name}` is {} bytes, and a name is at most {} bytes, or {RELATION_LENGTH} with a `/` \
+         in it",
+        name.len(),
+        RELATION_LENGTH - 1
+    )
+}
+
+/// Why Dialog-DB cannot keep `name`, in the author's terms: it holds a
+/// NUL, its domain has an empty part between its dots, `.a`, `a.`,
+/// `x..y`, or it is longer than a name, a domain or an attribute may
+/// be. `None` for a name it keeps. A name of words joined by `/` with no
+/// `.` may be longer here: a derived attribute's, `nb/blocks/count`, is
+/// kept under a hash, and [`declares`] holds a concept's, a command's
+/// and a query's to the limit.
+pub fn unkept(name: &str) -> Option<String> {
+    let domain = name.split_once('/').map_or(name, |(domain, _)| domain);
+    let bytes = name.len();
+    if name.contains('\0') {
+        Some(format!("`{name}` holds a NUL"))
+    } else if domain.contains('.') && domain.split('.').any(str::is_empty) {
+        Some(format!(
+            "`{name}` has a domain with an empty part between its dots"
+        ))
+    } else if !name.contains('.') && !name.contains('/') && bytes > limit(name) {
+        Some(long(name))
+    } else if name.contains('.') && bytes > RELATION_LENGTH {
+        let what = match name.contains('/') {
+            true => "an attribute",
+            false => "a domain",
+        };
+        Some(format!(
+            "`{name}` is {bytes} bytes, and {what} is at most {RELATION_LENGTH}"
+        ))
+    } else {
+        None
+    }
+}
+
+/// The stored attribute a name of words joined by `/` would be written
+/// as, its domain dotted: `foo/x` as `xyz.foo/x`, `nb/blocks/count` as
+/// `xyz.nb.blocks/count`. What a refusal offers in its place.
+pub fn stored(name: &str) -> String {
+    match name.rsplit_once('/') {
+        Some((words, field)) => format!("xyz.{}/{field}", words.replace('/', ".")),
+        None => format!("xyz.{name}"),
+    }
+}
+
+/// Whether `name` may be declared: the name of a concept, a query or a
+/// command, `todo` or `notebook/blocks`. One with a `.` anywhere is a
+/// domain, `xyz.todo`, or an attribute in one, `xyz.todo/text`, read
+/// directly; that is how the two are told apart. A name that is no name,
+/// [`Named::Malformed`], is neither. Every place that decides whether a
+/// name is declared or stored asks this.
+pub fn declarable(name: &str) -> bool {
+    named(name) == Named::Declarable
+}
+
+/// The word a rule that concludes while its conditions hold is read by, its
+/// head first ([`crate::rule`]). It holds a space, so nothing written is it.
+pub(crate) const WHILE: &str = "deduce while";
+
+/// The notation's own words: its forms, the formula of a position,
+/// the formulas whose code is the notation's, and the folds. A macro
+/// registered under one would shadow what the notation means by it, so
+/// none may be.
+pub const FORMS: [&str; 23] = [
+    "concept",
+    "command",
+    "deduce",
+    "deduce*",
+    "induce",
+    "select",
+    "assert",
+    "assert*",
+    "retract",
+    "retract*",
+    "uninstall",
+    "unless",
+    "expand",
+    "syntax",
+    "refusal",
+    "quote",
+    "quasiquote",
+    "distinct",
+    "variant",
+    "position",
+    "syntax-read",
+    "syntax-expand",
+    "syntax-analyze",
+];
+
+/// Whether a document may not name `name`, a relation or an attribute
+/// of one: it is under the notation's own namespace.
+fn reserved_name(name: &str) -> bool {
+    matches!(named(name), Named::Reserved | Named::Derived)
+}
+
+/// The first part of `tree` as written that names what the notation
+/// names itself, with the name, outermost first. What is quoted is not
+/// a form and names nothing.
+pub(crate) fn reserved(tree: &Syntax) -> Option<(&Syntax, String)> {
+    let mut open = vec![tree];
+    while let Some(part) = open.pop() {
+        match part {
+            Syntax::Reference(name) if reserved_name(name) => return Some((part, name.clone())),
+            // A variable the notation makes holds a `[`, which the reader
+            // never reads: only a caller that builds trees can name one.
+            Syntax::Variable(name) if unwritten(name) => {
+                return Some((part, format!("?{name}")));
+            }
+            Syntax::Application(..) if part.applies() == Some(crate::primitive::QUOTE) => {}
+            Syntax::Application(operator, operand) => {
+                // A field name is a name like any other: one under the
+                // namespace would conclude or read what the notation keeps.
+                if let Some(label) = operand.terms.keys().find(|label| reserved_name(label)) {
+                    return Some((part, format!(":{label}")));
+                }
+                open.extend(operand.terms.values().rev());
+                open.extend(operand.items.iter().rev());
+                open.push(operator);
+            }
+            Syntax::Map(entries) => {
+                for (key, value) in entries.iter().rev() {
+                    open.push(value);
+                    open.push(key);
+                }
+            }
+            Syntax::Tuple(items) => open.extend(items.iter().rev()),
+            Syntax::Said(form, said) => {
+                open.extend(said.iter().rev().flat_map(|said| said.values.iter().rev()));
+                open.push(form);
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Why `name` is spelled as a declared name may not be: each part
+/// between `/` is strict kebab-case, `[a-z][a-z0-9]*(-[a-z0-9]+)*`,
+/// lowercase words of letters and digits joined by one `-`, starting
+/// with a letter (the maintainer, 2026-11-25). That is narrower than
+/// Dialog-DB's rule for an attribute's name (`The::validate` in
+/// dialog-query), which takes `--`. `None` for a name spelled so.
+pub fn unspelled(name: &str) -> Option<String> {
+    name.split('/').find_map(|part| {
+        let first = part.chars().next()?;
+        let why = if !first.is_ascii_lowercase() {
+            format!("`{part}` starts with `{first}`")
+        } else if let Some(other) = part
+            .chars()
+            .find(|c| !(c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '-'))
+        {
+            format!("`{part}` holds `{other}`")
+        } else if part.ends_with('-') {
+            format!("`{part}` ends with `-`")
+        } else if part.contains("--") {
+            format!("`{part}` holds `--`")
+        } else {
+            return None;
+        };
+        Some(format!(
+            "{why}: each part of a name is lowercase words of letters and digits joined by one \
+             `-`, starting with a lowercase letter, `count-open`, `notebook/blocks`"
+        ))
+    })
+}
+
+/// Whether a document may declare a concept, a command or a query under
+/// `name`: one that [`declarable`], none of the notation's own words,
+/// [`FORMS`], and no longer than it is kept in, [`limit`]. Every place a
+/// document declares a name asks this.
+pub fn declares(name: &str) -> bool {
+    declarable(name)
+        && !FORMS.contains(&name)
+        && name.len() <= limit(name)
+        && unspelled(name).is_none()
+}
+
+/// The variable the notation names `name` with `tag`: `x[3]`.
+pub fn tagged(name: &str, tag: &str) -> String {
+    format!("{name}[{tag}]")
+}
+
+/// A number two trees that are the same have the same: what a tree
+/// given twice is found by among many, without comparing it with each.
+pub(crate) fn numbered(form: &Syntax) -> u64 {
+    fn walk(node: &Syntax, state: &mut std::collections::hash_map::DefaultHasher) {
+        use std::hash::Hash;
+        std::mem::discriminant(node).hash(state);
+        match node {
+            Syntax::Application(operator, operand) => {
+                walk(operator, state);
+                operand.items.len().hash(state);
+                operand.items.iter().for_each(|item| walk(item, state));
+                for (label, term) in &operand.terms {
+                    label.hash(state);
+                    walk(term, state);
+                }
+            }
+            Syntax::Variable(name) | Syntax::Reference(name) => name.hash(state),
+            Syntax::Blank => {}
+            Syntax::Constant(value) => value.hash(state),
+            Syntax::Map(entries) => {
+                entries.len().hash(state);
+                for (key, value) in entries {
+                    walk(key, state);
+                    walk(value, state);
+                }
+            }
+            Syntax::Tuple(items) => {
+                items.len().hash(state);
+                items.iter().for_each(|item| walk(item, state));
+            }
+            Syntax::Said(form, said) => {
+                walk(form, state);
+                said.len().hash(state);
+                for said in said {
+                    said.key.hash(state);
+                    said.values.len().hash(state);
+                    said.values.iter().for_each(|value| walk(value, state));
+                }
+            }
+        }
+    }
+    use std::hash::Hasher;
+    let mut state = std::collections::hash_map::DefaultHasher::new();
+    walk(form, &mut state);
+    state.finish()
+}
+
+/// A node of the syntax tree.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Syntax {
+    /// An operator applied to parameters: `(todo {:of ?t :state :open})`.
+    Application(Box<Syntax>, Parameters),
+    /// `?name`.
+    Variable(String),
+    /// `_`.
+    Blank,
+    /// A value: `"text"`, `42`, `true`, `:open`, `todo:1`.
+    Constant(Value),
+    /// A name, yet to be resolved: `todo`, `xyz.todo`, `xyz.todo/text`,
+    /// `+`.
+    Reference(String),
+    /// A struct, `{key value}`, its keys nodes like its values, in the
+    /// order written, which its name does not depend on. With no
+    /// variable in it, it is a value.
+    Map(Vec<(Syntax, Syntax)>),
+    /// A tuple, `[a b]`.
+    Tuple(Vec<Syntax>),
+    /// An application with what is said of it, `(rule (deduce …) @name
+    /// :todo/card)`: the application with none of it among its parts, and
+    /// each relation in the order written. The way to a part of the
+    /// application is the same with it and without it.
+    Said(Box<Syntax>, Vec<Said>),
+}
+
+/// A relation said of a form: `@name :todo/card`, `@doc/tag* :a, :b`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Said {
+    /// The key as written, without its `@`: `name`, `doc/tag*`.
+    pub key: String,
+    /// Its values, in the order written: one where the key has no star.
+    pub values: Vec<Syntax>,
+}
+
+impl Said {
+    /// The relation the key names ([`said_relation`]).
+    pub fn relation(&self) -> String {
+        said_relation(&self.key)
+    }
+}
+
+/// What an operator is applied to.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Parameters {
+    /// The parts, in the order written.
+    pub items: Vec<Syntax>,
+    /// The fields of the struct the operator is applied to alone,
+    /// `(todo {:of ?t :state :done})`, held by name for the forms of the
+    /// notation to read, with what its `:of` holds in `items`. The order
+    /// they were written in is not kept. To a pattern, to a printer and in
+    /// the value a form is kept as it is the one struct it was written as.
+    pub terms: BTreeMap<String, Syntax>,
+}
+
+impl Parameters {
+    /// Whether something follows the head and its attributes: a premise, or
+    /// in a template what may stand for some.
+    pub(crate) fn premised(&self) -> bool {
+        !self.premises().is_empty()
+    }
+
+    /// What follows the head and its attributes, each a keyword and its
+    /// value.
+    pub(crate) fn premises(&self) -> &[Syntax] {
+        let mut rest = self.items.get(1..).unwrap_or_default();
+        while let [key, _, after @ ..] = rest
+            && key.as_label().is_some()
+        {
+            rest = after;
+        }
+        rest
+    }
+
+    /// The parts as a form has them, a struct the one part it is.
+    pub(crate) fn parts(&self) -> Cow<'_, [Syntax]> {
+        if self.terms.is_empty() {
+            return Cow::Borrowed(&self.items);
+        }
+        let mut entries: Vec<(Syntax, Syntax)> = self
+            .terms
+            .iter()
+            .map(|(name, held)| (crate::phase::member_key(name), held.clone()))
+            .collect();
+        Cow::Owned(match self.items.as_slice() {
+            [] => vec![Syntax::Map(entries)],
+            [of] => {
+                entries.insert(0, (Syntax::Reference("of".to_string()), of.clone()));
+                vec![Syntax::Map(entries)]
+            }
+            items => {
+                let mut items = items.to_vec();
+                items.push(Syntax::Map(entries));
+                items
+            }
+        })
+    }
+}
+
+fn refused(what: &str, error: impl Display) -> Error {
+    Error::Refused(format!("{what}: {error}"))
+}
+
+/// A number as written, as the value it is, with every digit written: a
+/// natural where it can be, then an integer, then a float, and the decimal
+/// of its digits where the float nearest it is another number.
+///
+/// A float is the number it prints as, so one written with a point or an
+/// exponent is a float where the digits are those of the float: `4.0`, `0.1`
+/// and `1e30` are. `18446744073709551616.0` is not, the float there being
+/// 18446744073709552000, so it is the whole number it says, and neither is
+/// `0.12345678901234567890`, which is a decimal.
+pub(crate) fn number(text: &str) -> Result<Value, Error> {
+    if let Ok(natural) = text.parse::<u128>() {
+        return Ok(Value::UnsignedInt(natural));
+    }
+    if let Ok(integer) = text.parse::<i128>() {
+        // Not below zero is `-0`, which is the natural.
+        return Ok(match u128::try_from(integer) {
+            Ok(natural) => Value::UnsignedInt(natural),
+            Err(_) => Value::SignedInt(integer),
+        });
+    }
+    let float = text.parse::<f64>().ok().filter(|float| float.is_finite());
+    // Nothing but zeros before the exponent is zero, whatever the exponent.
+    let mantissa = text.split(['e', 'E']).next().unwrap_or(text);
+    if let Some(zero) = float.filter(|_| !mantissa.contains(|c| matches!(c, '1'..='9'))) {
+        return Ok(Value::Float(zero));
+    }
+    // The exponent is compared with what a number may have before anything is
+    // made of that size: `1e999999999` is a short text.
+    let written = text
+        .parse()
+        .map(Value::Decimal)
+        .ok()
+        .filter(|written| !past_places(written))
+        .ok_or_else(|| {
+            Error::Refused(format!(
+                "{text} is not a number Dialog holds: it has too many digits before the point or \
+                 more than {MAX_DECIMAL_PLACES} after it"
+            ))
+        })?;
+    Ok(
+        match float
+            .map(Value::Float)
+            .filter(|float| float.same_number(&written))
+        {
+            Some(float) => float,
+            None => as_read(&written),
+        },
+    )
+}
+
+/// Whether `value` is a decimal of more places than any number a commit
+/// writes, which only a peer's data holds.
+pub(crate) fn past_places(value: &Value) -> bool {
+    matches!(value, Value::Decimal(decimal) if decimal.exceeds_decimal_places())
+}
+
+/// `value` as the reader reads the number it is: a decimal that is a whole
+/// number of 128 bits or a float is that, and any other value is itself.
+pub(crate) fn as_read(value: &Value) -> Value {
+    let Value::Decimal(decimal) = value else {
+        return value.clone();
+    };
+    if let Some(float) = written_decimal(value) {
+        return Value::Float(float);
+    }
+    match (decimal.to_u128(), decimal.to_i128()) {
+        (Some(natural), _) => Value::UnsignedInt(natural),
+        (None, Some(integer)) => Value::SignedInt(integer),
+        (None, None) => value.clone(),
+    }
+}
+
+/// The digits of the decimal `value`, as [`number`] reads them back: the
+/// digits alone, `0.1234567890123456789`, or with an exponent where zeros
+/// would be most of what is written, `1e-400`. `None` for any other value.
+pub(crate) fn digits(value: &Value) -> Option<String> {
+    /// The most zeros written to keep a number free of an exponent.
+    const ZEROS: i64 = 20;
+    let Value::Decimal(decimal) = value else {
+        return None;
+    };
+    // The number is said as `0.DDDDeN`, with a zero before the digits or
+    // after them where their count is odd.
+    let said = decimal.to_string();
+    let (sign, said) = match said.strip_prefix('-') {
+        Some(said) => ("-", said),
+        None => ("", said.as_str()),
+    };
+    let Some((mantissa, exponent)) = said.split_once('e') else {
+        return Some(format!("{sign}{said}"));
+    };
+    let mantissa = mantissa.trim_start_matches("0.").trim_end_matches('0');
+    let digits = mantissa.trim_start_matches('0');
+    let skipped = i64::try_from(mantissa.len() - digits.len()).ok()?;
+    let length = i64::try_from(digits.len()).ok()?;
+    let point = exponent.parse::<i64>().ok()? - skipped;
+    let zeros = |count: i64| "0".repeat(usize::try_from(count).unwrap_or_default());
+    Some(if point > length + ZEROS || point < -ZEROS {
+        let (first, rest) = digits.split_at(1);
+        let rest = match rest {
+            "" => String::new(),
+            rest => format!(".{rest}"),
+        };
+        format!("{sign}{first}{rest}e{}", point - 1)
+    } else if point >= length {
+        format!("{sign}{digits}{}", zeros(point - length))
+    } else if point > 0 {
+        let (whole, fraction) = digits.split_at(usize::try_from(point).ok()?);
+        format!("{sign}{whole}.{fraction}")
+    } else {
+        format!("{sign}0.{}{digits}", zeros(-point))
+    })
+}
+
+/// The entity a word with a `:` is. One that is no entity is refused in
+/// the author's terms: a word with a `:` is read as an entity and as
+/// nothing else, so a label or a name holds none.
+pub(crate) fn entity(uri: &str) -> Result<Value, Error> {
+    Entity::from_str(uri).map(Value::Entity).map_err(|_| {
+        Error::Refused(format!(
+            "`{uri}` holds a `:`, so it is read as an entity, and it is none: an entity is a \
+             word, a `:` and what it names, `todo:1`, `list:home`; a label, a field name or a name \
+             holds no `:`"
+        ))
+    })
+}
+
+/// The nodes a run of forms is, each in its place: the first is the
+/// item `from`.
+fn run<'a>(
+    forms: impl IntoIterator<Item = (&'a Form, Option<&'a Mark>)>,
+    path: &mut Path,
+    written: &mut Written,
+    from: usize,
+) -> Result<Vec<Syntax>, Error> {
+    let mut nodes: Vec<Syntax> = Vec::new();
+    for (form, mark) in forms {
+        path.push(Segment::Item(from + nodes.len()));
+        let node = tree(form, mark, false, path, written);
+        path.pop();
+        nodes.push(node?);
+    }
+    Ok(nodes)
+}
+
+/// The node a form is. Where the form has a mark, what the node leaves
+/// out of it is noted in `written` under `path`. `key` says the form is
+/// the key of a struct's entry, which is spelled as a field name, `:name`,
+/// where it can be.
+pub(crate) fn tree(
+    form: &Form,
+    mark: Option<&Mark>,
+    key: bool,
+    path: &mut Path,
+    written: &mut Written,
+) -> Result<Syntax, Error> {
+    let mut note = mark.map(|mark| Note {
+        span: mark.span,
+        comments: mark.comments.clone(),
+        closing: mark.closing.clone(),
+        after: mark.after.clone(),
+        record: mark.record.clone(),
+        ..Note::default()
+    });
+    let inside = |at: usize| mark.and_then(|mark| mark.parts.get(at));
+    let node = match made(form, mark, &inside, path, written, note.as_mut()) {
+        Ok(node) => node,
+        Err(error) => {
+            // What is refused is the innermost form that is: the first
+            // to say so.
+            if let Some(mark) = mark {
+                written.refused.get_or_insert(mark.span);
+            }
+            return Err(error);
+        }
+    };
+    if let Some(mark) = mark {
+        written.commas.extend(&mark.commas);
+    }
+    if let (Some(mark), Some(mut note)) = (mark, note) {
+        // An atom's token is kept where a printer would spell it
+        // otherwise.
+        if !mark.raw.is_empty() && mark.raw != node.spelled(key) {
+            note.spelling = Some(mark.raw.clone());
+        } else if mark.implied {
+            // What the reader put there is written as nothing.
+            note.spelling = Some(String::new());
+        }
+        written.notes.insert(path.clone(), note);
+    }
+    Ok(node)
+}
+
+/// The node `form` is, its parts noted in `written`, and the order they
+/// were written in noted in `note`.
+fn made<'a>(
+    form: &'a Form,
+    mark: Option<&'a Mark>,
+    inside: &dyn Fn(usize) -> Option<&'a Mark>,
+    path: &mut Path,
+    written: &mut Written,
+    mut note: Option<&mut Note>,
+) -> Result<Syntax, Error> {
+    Ok(match form {
+        Form::Text(text) => Syntax::Constant(Value::String(text.clone())),
+        Form::Number(text) => Syntax::Constant(number(text)?),
+        Form::Label(name) => Syntax::Constant(entity(&format!("{name}:")).map_err(|error| {
+            if name.contains('/')
+                && let Err(invalid) = dialog_query::Relation::validate(name)
+            {
+                return Error::InvalidRelation(invalid.to_string());
+            }
+            error
+        })?),
+        Form::Symbol(name) if name == "true" || name == "false" => {
+            Syntax::Constant(Value::Boolean(name == "true"))
+        }
+        Form::Symbol(name) if form.kind() == Some(Kind::Entity) => Syntax::Constant(entity(name)?),
+        Form::Symbol(name) => Syntax::Reference(name.clone()),
+        Form::Variable(name) => Syntax::Variable(name.clone()),
+        Form::Blank => Syntax::Blank,
+        Form::Vector(items) => Syntax::Tuple(run(
+            items
+                .iter()
+                .enumerate()
+                .map(|(at, item)| (item, inside(at))),
+            path,
+            written,
+            0,
+        )?),
+        Form::Map(entries) => {
+            let mut nodes = Vec::new();
+            for (at, (name, value)) in entries.iter().enumerate() {
+                path.push(Segment::Key(at));
+                let name = tree(name, inside(2 * at), true, path, written);
+                path.pop();
+                path.push(Segment::Value(at));
+                let value = tree(value, inside(2 * at + 1), false, path, written);
+                path.pop();
+                nodes.push((name?, value?));
+            }
+            Syntax::Map(nodes)
+        }
+        Form::Application(head, parts) => {
+            let mut relations = Vec::new();
+            let mut operand = Parameters::default();
+            // Whether `:of` has been written: a second is a field twice.
+            let mut of_said = false;
+            let mut bare: Vec<(&Form, Option<&Mark>)> = Vec::new();
+            let mut order = Vec::new();
+            let primary = form.of().is_some();
+            for (at, part) in parts.iter().enumerate() {
+                let part_mark = inside(at + 1);
+                let label_mark = mark
+                    .and_then(|mark| mark.labels.get(at))
+                    .and_then(Option::as_ref);
+                match part {
+                    Part::Bare(part) => {
+                        order.push(Slot::Item {
+                            at: bare.len(),
+                            of: None,
+                        });
+                        bare.push((part, part_mark));
+                    }
+                    Part::Said(key, values) => {
+                        let said = relations.len();
+                        let start = label_mark.map(|(at, _)| *at).unwrap_or_default();
+                        let mut nodes = Vec::new();
+                        for (value_at, value) in values.iter().enumerate() {
+                            path.push(Segment::Said(said, value_at));
+                            let inside = part_mark.and_then(|mark| mark.parts.get(value_at));
+                            let node = tree(value, inside, false, path, written);
+                            // A comment above `@key` is about its first value.
+                            if value_at == 0
+                                && let (Some((_, comments)), Some(noted)) =
+                                    (label_mark, written.notes.get_mut(path.as_slice()))
+                            {
+                                noted.comments.splice(0..0, comments.iter().cloned());
+                            }
+                            path.pop();
+                            nodes.push(node?);
+                        }
+                        if let Some(note) = note.as_mut() {
+                            note.said.push(start);
+                        }
+                        relations.push(Said {
+                            key: key.clone(),
+                            values: nodes,
+                        });
+                    }
+                    Part::Field(label, part) => {
+                        let item = primary && label == "of";
+                        path.push(if item {
+                            Segment::Item(0)
+                        } else {
+                            Segment::Term(label.clone())
+                        });
+                        let term = tree(part, part_mark, false, path, written);
+                        // A comment above a field name is about what it holds.
+                        if let (Some((at, comments)), Some(noted)) =
+                            (label_mark, written.notes.get_mut(path.as_slice()))
+                        {
+                            noted.comments.splice(0..0, comments.iter().cloned());
+                            order.push(if item {
+                                Slot::Item {
+                                    at: 0,
+                                    of: Some(*at),
+                                }
+                            } else {
+                                Slot::Term {
+                                    name: label.clone(),
+                                    at: *at,
+                                }
+                            });
+                        }
+                        path.pop();
+                        let term = term?;
+                        if item {
+                            if of_said {
+                                return Err(Error::Refused(format!("{form} says `:of` twice")));
+                            }
+                            of_said = true;
+                            operand.items.push(term);
+                        } else if operand.terms.insert(label.clone(), term).is_some() {
+                            return Err(Error::Refused(format!("{form} says `:{label}` twice")));
+                        }
+                    }
+                }
+            }
+            if !bare.is_empty() {
+                operand.items = run(bare, path, written, 0)?;
+            }
+            path.push(Segment::Operator);
+            let operator = tree(head, inside(0), false, path, written);
+            path.pop();
+            if let Some(note) = note.as_mut() {
+                note.order = order;
+            }
+            let operator = operator?;
+            shorten(&operator, &mut operand);
+            let application = Syntax::Application(Box::new(operator), operand);
+            match relations.is_empty() {
+                true => application,
+                false => Syntax::Said(Box::new(application), relations),
+            }
+        }
+    })
+}
+
+/// Writes the name of a relation of syntax short where it is the relation of a
+/// fact of `subject`: `:dialog/syntax-form` is `:syntax-form`. A keyword anywhere
+/// else is data.
+fn shorten(subject: &Syntax, operand: &mut Parameters) {
+    if matches!(subject, Syntax::Reference(_)) {
+        return;
+    }
+    for relation in operand.items.iter_mut().step_by(2) {
+        let name = relation
+            .as_label()
+            .and_then(|name| name.strip_prefix(dialog_query::formula::name::NAMESPACE))
+            .filter(|name| name.starts_with("syntax-"))
+            .map(str::to_string);
+        if let Some(name) = name {
+            *relation = crate::phase::keyword(&name);
+        }
+    }
+}
+
+impl TryFrom<&Form> for Syntax {
+    type Error = Error;
+
+    /// The tree `form` says. One a caller built that names a variable the
+    /// notation makes, or a name under its namespace, is refused as
+    /// `Reserved`, as no text read can say it.
+    fn try_from(form: &Form) -> Result<Self, Error> {
+        let tree = tree(form, None, false, &mut Path::new(), &mut Written::default())?;
+        match reserved(&tree) {
+            Some((_, name)) => Err(Error::Reserved(name)),
+            None => Ok(tree),
+        }
+    }
+}
+
+impl Syntax {
+    /// The name this applies, where it is the application of a name.
+    pub fn applies(&self) -> Option<&str> {
+        match self {
+            Syntax::Application(operator, _) => match &**operator {
+                Syntax::Reference(name) => Some(name),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// The form without what is said of it, `@key value`.
+    #[cfg(feature = "repository")]
+    pub(crate) fn bare(&self) -> &Syntax {
+        match self {
+            Syntax::Said(form, _) => form.bare(),
+            form => form,
+        }
+    }
+
+    /// What this application's operator is applied to.
+    pub fn operand(&self) -> Option<&Parameters> {
+        match self {
+            Syntax::Application(_, operand) => Some(operand),
+            _ => None,
+        }
+    }
+
+    /// What this applies its operator to, to change.
+    pub fn operand_mut(&mut self) -> Option<&mut Parameters> {
+        match self {
+            Syntax::Application(_, operand) => Some(operand),
+            _ => None,
+        }
+    }
+
+    /// The label this is, without its `:`. A label is the entity
+    /// `name:`.
+    pub fn as_label(&self) -> Option<&str> {
+        match self {
+            Syntax::Constant(Value::Entity(entity)) => entity
+                .as_str()
+                .strip_suffix(':')
+                .filter(|name| !name.is_empty() && !name.contains(':')),
+            _ => None,
+        }
+    }
+
+    /// Whether this applies a relation: its operator is a domain.
+    pub fn is_read(&self) -> bool {
+        self.applies().is_some_and(|name| match named(name) {
+            Named::Domain | Named::Derived => true,
+            // The notation's own relations, `dialog.n.query.row`, are
+            // read in the trees it gives.
+            Named::Reserved => !name.contains('/'),
+            _ => false,
+        })
+    }
+
+    /// Whether this applies a formula: its operator is a label or a
+    /// comparison operator (`==`, `<`, `<=`, `>`, `>=`).
+    pub fn is_formula(&self) -> bool {
+        match self {
+            Syntax::Application(operator, _) => {
+                operator.as_label().is_some()
+                    || matches!(
+                        &**operator,
+                        Syntax::Reference(name) if matches!(name.as_str(), "==" | "<" | "<=" | ">" | ">=")
+                    )
+            }
+            _ => false,
+        }
+    }
+
+    /// The names of the variables in the tree, in the order they occur:
+    /// the parts in their places first, then the fields by name.
+    pub fn variables(&self, into: &mut Vec<String>) {
+        match self {
+            Syntax::Variable(name) => into.push(name.clone()),
+            // What a quote holds is a value: a `?x` in it is a symbol.
+            Syntax::Application(..) if self.applies() == Some(crate::primitive::QUOTE) => {}
+            Syntax::Application(operator, operand) => {
+                operator.variables(into);
+                operand.items.iter().for_each(|item| item.variables(into));
+                operand.terms.values().for_each(|term| term.variables(into));
+            }
+            Syntax::Map(entries) => entries.iter().for_each(|(key, value)| {
+                key.variables(into);
+                value.variables(into);
+            }),
+            Syntax::Tuple(items) => items.iter().for_each(|item| item.variables(into)),
+            Syntax::Said(form, said) => {
+                form.variables(into);
+                said.iter()
+                    .flat_map(|said| &said.values)
+                    .for_each(|value| value.variables(into));
+            }
+            Syntax::Blank | Syntax::Constant(_) | Syntax::Reference(_) => {}
+        }
+    }
+
+    /// Adds the name of each variable the tree says, those in a quote among
+    /// them, which the pattern of a rule about syntax binds under a key
+    /// ([`crate::phase::under_key`]).
+    pub(crate) fn mentioned(&self, into: &mut Vec<String>) {
+        match self {
+            Syntax::Variable(name) => into.push(name.clone()),
+            Syntax::Application(operator, operand) => {
+                operator.mentioned(into);
+                operand.items.iter().for_each(|item| item.mentioned(into));
+                operand.terms.values().for_each(|term| term.mentioned(into));
+            }
+            Syntax::Map(entries) => entries.iter().for_each(|(key, value)| {
+                key.mentioned(into);
+                value.mentioned(into);
+            }),
+            Syntax::Tuple(items) => items.iter().for_each(|item| item.mentioned(into)),
+            Syntax::Said(form, said) => {
+                form.mentioned(into);
+                said.iter()
+                    .flat_map(|said| &said.values)
+                    .for_each(|value| value.mentioned(into));
+            }
+            Syntax::Blank | Syntax::Constant(_) | Syntax::Reference(_) => {}
+        }
+    }
+
+    /// How deep the tree nests and how many parts it has, itself among
+    /// them: what an expansion is bounded by. A leaf is 0 deep. It walks
+    /// the tree without recursing, so a tree of any depth is measured.
+    pub(crate) fn extent(&self) -> (usize, usize) {
+        let mut deepest = 0;
+        let mut parts = 0;
+        let mut open = vec![(self, 0)];
+        while let Some((tree, depth)) = open.pop() {
+            parts += 1;
+            deepest = deepest.max(depth);
+            match tree {
+                Syntax::Application(operator, operand) => {
+                    open.push((operator, depth + 1));
+                    open.extend(operand.items.iter().map(|item| (item, depth + 1)));
+                    open.extend(operand.terms.values().map(|term| (term, depth + 1)));
+                }
+                Syntax::Map(entries) => {
+                    for (key, value) in entries {
+                        open.push((key, depth + 1));
+                        open.push((value, depth + 1));
+                    }
+                }
+                Syntax::Tuple(items) => open.extend(items.iter().map(|item| (item, depth + 1))),
+                Syntax::Said(form, said) => {
+                    parts -= 1;
+                    open.push((form, depth));
+                    open.extend(
+                        said.iter()
+                            .flat_map(|said| &said.values)
+                            .map(|value| (value, depth + 1)),
+                    );
+                }
+                Syntax::Variable(_)
+                | Syntax::Blank
+                | Syntax::Constant(_)
+                | Syntax::Reference(_) => {}
+            }
+        }
+        (deepest, parts)
+    }
+
+    /// What names the tree: the reference of the value it is kept as.
+    /// Two forms that say one thing have one reference, whatever order
+    /// their field names were written in, and no layout has a part in it.
+    pub fn reference(&self) -> Result<Reference, Error> {
+        Ok(self.value()?.reference())
+    }
+
+    /// The entity that names the tree: `form:` and its reference.
+    ///
+    /// This builds the tree's value to name it. A caller that holds
+    /// the value already names it with [`Syntax::entity_of`], which
+    /// builds nothing.
+    pub fn entity(&self) -> Result<Entity, Error> {
+        Self::entity_of(&self.value()?)
+    }
+
+    /// The entity that names the tree `value` keeps, as
+    /// [`Syntax::entity`] gives it: `form:` and the value's reference.
+    /// The value is one [`Syntax::value`] gave; it is not read here, so
+    /// a value that keeps no tree is named all the same.
+    ///
+    /// ```no_run
+    /// # fn main() -> Result<(), dialog_notation::Error> {
+    /// use dialog_notation::{Syntax, read};
+    ///
+    /// let syntax = Syntax::try_from(&read("(todo ?t {:state :open})")?[0])?;
+    /// // The value is built once, and named from what was built.
+    /// let kept = syntax.value()?;
+    /// assert_eq!(Syntax::entity_of(&kept)?, syntax.entity()?);
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn entity_of(value: &Value) -> Result<Entity, Error> {
+        Entity::from_str(&format!(
+            "form:{}",
+            value.reference().as_bytes().to_base58()
+        ))
+        .map_err(|error| refused("not an entity", error))
+    }
+
+    /// The tree as bytes: the canonical bytes of the composite it is kept as.
+    /// A form of one word is no composite, and is refused.
+    pub fn encode(&self) -> Result<Vec<u8>, Error> {
+        match self.value()? {
+            Value::Composite(composite) => Ok(composite.to_bytes().into_owned()),
+            _ => Err(Error::Refused(format!(
+                "{self} is a value of one part, which has no bytes of its own"
+            ))),
+        }
+    }
+
+    /// The tree `bytes` hold.
+    pub fn decode(bytes: &[u8]) -> Result<Syntax, Error> {
+        let composite =
+            Composite::from_bytes(bytes).map_err(|error| Error::Read(error.to_string()))?;
+        Syntax::try_from(&Value::from(composite))
+    }
+
+    /// The way from this node to the first node inside it that is
+    /// `part`, or to itself.
+    pub fn locate(&self, part: &Syntax) -> Option<Path> {
+        fn find(node: &Syntax, part: &Syntax, path: &mut Path) -> bool {
+            if node == part {
+                return true;
+            }
+            let inside = |segment: Segment, node: &Syntax, path: &mut Path| {
+                path.push(segment);
+                let found = find(node, part, path);
+                if !found {
+                    path.pop();
+                }
+                found
+            };
+            match node {
+                Syntax::Application(operator, operand) => {
+                    inside(Segment::Operator, operator, path)
+                        || operand
+                            .items
+                            .iter()
+                            .enumerate()
+                            .any(|(at, item)| inside(Segment::Item(at), item, path))
+                        || operand
+                            .terms
+                            .iter()
+                            .any(|(label, term)| inside(Segment::Term(label.clone()), term, path))
+                }
+                Syntax::Tuple(items) => items
+                    .iter()
+                    .enumerate()
+                    .any(|(at, item)| inside(Segment::Item(at), item, path)),
+                Syntax::Map(entries) => entries.iter().enumerate().any(|(at, (name, value))| {
+                    inside(Segment::Key(at), name, path) || inside(Segment::Value(at), value, path)
+                }),
+                Syntax::Said(form, said) => {
+                    find(form, part, path)
+                        || said.iter().enumerate().any(|(at, said)| {
+                            said.values
+                                .iter()
+                                .enumerate()
+                                .any(|(of, value)| inside(Segment::Said(at, of), value, path))
+                        })
+                }
+                _ => false,
+            }
+        }
+        let mut path = Path::new();
+        find(self, part, &mut path).then_some(path)
+    }
+
+    /// How a printer spells this node when nothing says how it was
+    /// written. The key of a struct's entry is spelled as a field name, `:name`,
+    /// where it can be.
+    pub fn spelled(&self, key: bool) -> String {
+        match (key, self.form()) {
+            (true, form) if form.field_name().is_some() => {
+                format!(":{}", form.field_name().unwrap_or_default())
+            }
+            (_, form) => form.to_string(),
+        }
+    }
+
+    /// The tree with the struct a call in it is applied to alone as the one
+    /// part it is, in place of its fields ([`Parameters::terms`]): the tree
+    /// a pattern is matched with, and a template fills.
+    pub(crate) fn structured(&self) -> Syntax {
+        match self {
+            Syntax::Application(operator, operand) => Syntax::Application(
+                Box::new(operator.structured()),
+                Parameters {
+                    items: operand.parts().iter().map(Syntax::structured).collect(),
+                    terms: BTreeMap::new(),
+                },
+            ),
+            Syntax::Map(entries) => Syntax::Map(
+                entries
+                    .iter()
+                    .map(|(key, value)| (key.structured(), value.structured()))
+                    .collect(),
+            ),
+            Syntax::Tuple(items) => Syntax::Tuple(items.iter().map(Syntax::structured).collect()),
+            Syntax::Said(form, said) => Syntax::Said(
+                Box::new(form.structured()),
+                said.iter()
+                    .map(|said| Said {
+                        key: said.key.clone(),
+                        values: said.values.iter().map(Syntax::structured).collect(),
+                    })
+                    .collect(),
+            ),
+            atom => atom.clone(),
+        }
+    }
+
+    /// The tree as the reader holds it, the struct a call is applied to
+    /// alone by its fields: [`structured`](Self::structured) undone.
+    #[cfg(any(test, feature = "repository"))]
+    pub(crate) fn folded(self) -> Syntax {
+        match self {
+            Syntax::Application(operator, operand) => crate::pattern::called(Syntax::Application(
+                Box::new(operator.folded()),
+                Parameters {
+                    items: operand.items.into_iter().map(Syntax::folded).collect(),
+                    terms: operand
+                        .terms
+                        .into_iter()
+                        .map(|(name, held)| (name, held.folded()))
+                        .collect(),
+                },
+            )),
+            Syntax::Map(entries) => Syntax::Map(
+                entries
+                    .into_iter()
+                    .map(|(key, value)| (key.folded(), value.folded()))
+                    .collect(),
+            ),
+            Syntax::Tuple(items) => Syntax::Tuple(items.into_iter().map(Syntax::folded).collect()),
+            Syntax::Said(form, said) => Syntax::Said(
+                Box::new(form.folded()),
+                said.into_iter()
+                    .map(|said| Said {
+                        key: said.key,
+                        values: said.values.into_iter().map(Syntax::folded).collect(),
+                    })
+                    .collect(),
+            ),
+            atom => atom,
+        }
+    }
+
+    /// The notation that says this. The fields of a struct a call is applied
+    /// to alone come by name, its `:of` first.
+    pub fn form(&self) -> Form {
+        match self {
+            // A spread of rows as the check reads it is written as the
+            // list it was, `(list ROW :by ?at)` where it stands alone, and
+            // a gathering as it was written, `(distinct ?x)`.
+            Syntax::Application(_, operand)
+                if crate::view::shape::spread::Gather::of(self).is_some() =>
+            {
+                let word = crate::view::shape::spread::Gather::of(self)
+                    .map_or("", crate::view::shape::spread::Gather::word);
+                Form::Application(
+                    Box::new(Form::symbol(word)),
+                    operand
+                        .items
+                        .iter()
+                        .map(|item| Part::Bare(item.form()))
+                        .collect(),
+                )
+            }
+            Syntax::Application(..)
+                if crate::view::shape::spread::is_rows(self)
+                    || crate::view::shape::spread::is_ordered(self) =>
+            {
+                spread_alone(self)
+            }
+            Syntax::Application(operator, operand) => {
+                if let Some(rule) = crate::rule::written(self) {
+                    return rule;
+                }
+                let field =
+                    |(name, held): (&String, &Syntax)| Part::Field(name.clone(), held.form());
+                let mut parts: Vec<Part> = match operand.items.as_slice() {
+                    // What the `:of` of the struct holds.
+                    [of] if !operand.terms.is_empty() => vec![Part::Field("of".into(), of.form())],
+                    items => items.iter().map(|item| Part::Bare(item.form())).collect(),
+                };
+                parts.extend(operand.terms.iter().map(field));
+                Form::Application(Box::new(operator.form()), parts)
+            }
+            Syntax::Said(form, said) => {
+                let mut form = form.form();
+                if let Form::Application(_, parts) = &mut form {
+                    parts.extend(said.iter().map(|said| {
+                        let values = said.values.iter().map(Syntax::form).collect();
+                        Part::Said(said.key.clone(), values)
+                    }));
+                }
+                form
+            }
+            Syntax::Variable(name) => Form::Variable(name.clone()),
+            Syntax::Blank => Form::Blank,
+            Syntax::Constant(value) => match value {
+                Value::String(text) => Form::Text(text.clone()),
+                Value::Boolean(truth) => Form::Symbol(truth.to_string()),
+                Value::UnsignedInt(natural) => Form::Number(natural.to_string()),
+                Value::SignedInt(integer) => Form::Number(integer.to_string()),
+                Value::Float(float) => Form::Number(format!("{float:?}")),
+                // A decimal is written as the float that is the same
+                // number, and as its digits where no float is. One of more
+                // places than a number may have, a peer's, is shown as bytes
+                // are.
+                Value::Decimal(_) => match written_decimal(value) {
+                    Some(float) => Form::Number(format!("{float:?}")),
+                    None => match digits(value).filter(|_| !past_places(value)) {
+                        Some(digits) => Form::Number(digits),
+                        None => Form::Symbol(UNWRITTEN.into()),
+                    },
+                },
+                Value::Entity(entity) => match entity.as_str().strip_suffix(':') {
+                    Some(name) if !name.is_empty() && !name.contains(':') => {
+                        Form::Label(name.to_string())
+                    }
+                    _ => Form::Symbol(entity.as_str().to_string()),
+                },
+                // A symbol is written with its quote, as it is answered.
+                Value::Symbol(_) => crate::compile::written(value).form(),
+                // A map or a tuple is written as the tree it is answered
+                // as, which reads back as that tree. A list has no written
+                // form, and is shown as bytes are.
+                Value::Composite(_) => match crate::compile::written(value) {
+                    Syntax::Constant(_) => Form::Symbol(UNWRITTEN.into()),
+                    tree => tree.form(),
+                },
+                // Bytes have no written form: they are shown as `…`, which
+                // reads as a name and so as no value, and `printed`
+                // refuses them.
+                Value::Bytes(_) | Value::Record(_) => Form::Symbol(UNWRITTEN.into()),
+            },
+            Syntax::Reference(name) => Form::Symbol(name.clone()),
+            Syntax::Map(entries) => Form::Map(
+                entries
+                    .iter()
+                    .map(|(key, value)| (key.form(), value.form()))
+                    .collect(),
+            ),
+            Syntax::Tuple(items)
+                if matches!(items.as_slice(), [only]
+                    if crate::view::shape::spread::rows_of(only)
+                        .is_some_and(|(_, key)| key.is_some())) =>
+            {
+                spread_alone(&items[0])
+            }
+            Syntax::Tuple(items) => Form::Vector(
+                items
+                    .iter()
+                    .map(|item| {
+                        match (crate::view::shape::spread::is_rows(item)
+                            && crate::view::shape::spread::Gather::of(item).is_none())
+                            || crate::view::shape::spread::is_ordered(item)
+                        {
+                            true => spread_form(item),
+                            false => item.form(),
+                        }
+                    })
+                    .collect(),
+            ),
+        }
+    }
+}
+
+/// The form a spread of rows the check read is written as: `...
+/// (list ROW :by ?at)`, or `... (distinct ROW)`.
+fn spread_form(tree: &Syntax) -> Form {
+    Form::rest(rows_form(tree).map_or(Form::Blank, |(rows, _)| rows))
+}
+
+/// The form of a value that is a spread of rows alone: the list itself,
+/// `(list ROW :by ?at)`, or a tuple of a set with no order, `[... (distinct
+/// ROW)]`.
+fn spread_alone(tree: &Syntax) -> Form {
+    match rows_form(tree) {
+        Some((list, true)) => list,
+        _ => Form::Vector(vec![spread_form(tree)]),
+    }
+}
+
+/// What a spread of rows stands for, `(list ROW :by ?at)` or `(distinct
+/// ROW)`, and whether it has an order.
+fn rows_form(tree: &Syntax) -> Option<(Form, bool)> {
+    let (row, key) = crate::view::shape::spread::rows_of(tree)?;
+    let said = |word: &str, more: Vec<Part>| {
+        let parts = std::iter::once(Part::Bare(row.form())).chain(more);
+        Form::Application(Box::new(Form::symbol(word)), parts.collect())
+    };
+    Some(match key {
+        Some(key) => {
+            let key = Form::Variable(key.to_string());
+            let by = crate::phase::keyword("by").form();
+            (said("list", vec![Part::Bare(by), Part::Bare(key)]), true)
+        }
+        None => (said("distinct", Vec::new()), false),
+    })
+}
+
+/// What a value with no written form, bytes or a list, is shown as where a
+/// tree that holds it is shown: a name, so that it reads back as no value.
+const UNWRITTEN: &str = "…";
+
+/// The float that is the same number as the decimal `value`, the one a
+/// number literal written for it reads back as, if there is one.
+pub(crate) fn written_decimal(value: &Value) -> Option<f64> {
+    let Value::Decimal(decimal) = value else {
+        return None;
+    };
+    let float = decimal.to_f64();
+    Value::Float(float).same_number(value).then_some(float)
+}
+
+/// Whether `value` has no written form: bytes, a decimal past the places a
+/// number may have, a list
+/// no quoted form is, or a map, a tuple or a set that holds one of them.
+fn unwritable(value: &Value) -> bool {
+    match value {
+        Value::Bytes(_) | Value::Record(_) => true,
+        // A comma ends a word, so an entity with one in it reads back as
+        // another, `geo:1,2` as `geo:1` and `2`.
+        Value::Entity(entity) => entity.as_str().contains(','),
+        Value::Decimal(_) => past_places(value),
+        Value::Composite(composite) if composite.is_list() => {
+            matches!(crate::compile::written(value), Syntax::Constant(_))
+        }
+        Value::Composite(composite) if composite.is_map() => composite
+            .entries()
+            .any(|(key, value)| unwritable(&key) || unwritable(&value)),
+        Value::Composite(composite) => composite.items().any(|item| unwritable(&item)),
+        _ => false,
+    }
+}
+
+impl Syntax {
+    /// The text that says this and reads back as it, or `Unsupported`
+    /// where it holds a value the notation has no written form for, bytes,
+    /// a decimal past the places a number may have or a list no form is. A map or a tuple reads back
+    /// as the tree it is answered as.
+    pub fn printed(&self) -> Result<String, Error> {
+        fn check(tree: &Syntax) -> Result<(), Error> {
+            match tree {
+                Syntax::Constant(value) if unwritable(value) => Err(Error::Unsupported(
+                    "bytes, a decimal of more places than a number may have, an entity with a comma \
+                     in it and a list that is no form have no written form, so a tree that \
+                     holds them is not printed"
+                        .into(),
+                )),
+                Syntax::Application(operator, operand) => {
+                    check(operator)?;
+                    operand.items.iter().try_for_each(check)?;
+                    operand.terms.values().try_for_each(check)
+                }
+                Syntax::Map(entries) => entries
+                    .iter()
+                    .try_for_each(|(key, value)| check(key).and_then(|()| check(value))),
+                Syntax::Tuple(items) => items.iter().try_for_each(check),
+                Syntax::Said(form, said) => {
+                    check(form)?;
+                    said.iter()
+                        .flat_map(|said| &said.values)
+                        .try_for_each(check)
+                }
+                _ => Ok(()),
+            }
+        }
+        check(self)?;
+        Ok(self.to_string())
+    }
+
+    /// [`Syntax::printed`] on lines of 80 columns, for a person to read or
+    /// edit: a form that fits stays on one line, and one that doesn't has each
+    /// of its parts on a line of its own. In a rule every premise and
+    /// conclusion is always below `(rule`. It reads back as the same tree.
+    ///
+    /// ```
+    /// # fn main() -> Result<(), dialog_notation::Error> {
+    /// let text = "(rule (deduce (?o :my/info {:name ?n})) (?o :person/name ?n))";
+    /// let rule = &dialog_notation::parse(text)?[0];
+    /// assert_eq!(
+    ///     rule.laid_out()?,
+    ///     "(rule\n  (deduce (?o :my/info {:name ?n}))\n  (?o :person/name ?n))"
+    /// );
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn laid_out(&self) -> Result<String, Error> {
+        self.laid_out_within(crate::layout::WIDTH)
+    }
+
+    /// [`Syntax::laid_out`] on lines of `width` columns. A name or a text
+    /// longer than a line is written whole.
+    ///
+    /// ```
+    /// # fn main() -> Result<(), dialog_notation::Error> {
+    /// let text = "(ada: :person/card {:name \"Ada\" :born 1815})";
+    /// let fact = &dialog_notation::parse(text)?[0];
+    /// assert_eq!(
+    ///     fact.laid_out_within(24)?,
+    ///     "(:ada\n :person/card\n {:name \"Ada\"\n  :born 1815})"
+    /// );
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn laid_out_within(&self, width: usize) -> Result<String, Error> {
+        self.printed()?;
+        Ok(crate::layout::laid_out(&self.form(), width))
+    }
+}
+
+/// The tree as a person reads it, for messages and for what a view
+/// shows. It cannot fail, so a value with no written form, bytes, is
+/// shown as `…`. For text that is read back, use [`Syntax::printed`],
+/// which refuses such a value.
+impl Display for Syntax {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.form())
+    }
+}
+
+impl Form {
+    /// What names what the form says: the reference of its
+    /// [`Syntax`].
+    pub fn reference(&self) -> Result<Reference, Error> {
+        Syntax::try_from(self)?.reference()
+    }
+
+    /// The entity that names what the form says.
+    pub fn entity(&self) -> Result<Entity, Error> {
+        Syntax::try_from(self)?.entity()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::form::read;
+
+    /// What a name names, told in one place from its spelling alone.
+    #[test]
+    fn it_tells_what_a_name_names() {
+        for (name, kind) in [
+            ("todo", Named::Declarable),
+            ("notebook/blocks", Named::Declarable),
+            ("nb/blocks/count", Named::Declarable),
+            ("xyz.todo", Named::Domain),
+            ("xyz.todo/text", Named::Attribute),
+            ("a/b.c", Named::Attribute),
+            ("dialog.node.x", Named::Domain),
+            ("dialog.n", Named::Reserved),
+            ("dialog.n.query.row", Named::Reserved),
+            ("dialog.n/x", Named::Reserved),
+            ("dialog.n.c.abc", Named::Reserved),
+            ("dialog.n.c/list/label", Named::Derived),
+            ("dialog.n.c/nb/blocks/count", Named::Derived),
+            ("dialog.n.c/x", Named::Reserved),
+            ("dialog.n.c//f", Named::Reserved),
+            ("dialog.n.c/a/", Named::Reserved),
+            ("dialog.n.c/a.b/f", Named::Reserved),
+            ("list:home", Named::Entity),
+            ("<=", Named::Operator),
+            ("/", Named::Operator),
+            ("", Named::Malformed),
+            ("a/", Named::Malformed),
+            ("/a", Named::Malformed),
+            ("a//b", Named::Malformed),
+            ("a b", Named::Malformed),
+            ("?x", Named::Malformed),
+            ("a.b/c/d", Named::Malformed),
+            ("a.b/", Named::Malformed),
+        ] {
+            assert_eq!(named(name), kind, "{name}");
+        }
+        assert_eq!(
+            derived_parts("dialog.n.c/nb/blocks/count"),
+            Some(("nb/blocks", "count"))
+        );
+    }
+
+    /// A variable the notation tagged in front, `?[q1]x`, is the
+    /// author's `?x`, as one tagged behind, `?x[1]`, is; one tagged with
+    /// no name of the author's after it, `?[2]`, is `_`. A name of any
+    /// letters is kept whole.
+    #[test]
+    fn it_untags_a_variable_tagged_in_front_or_behind() {
+        assert_eq!(told("?[q1]x and ?[source]label"), "?x and ?label");
+        assert_eq!(told("?x[1], ?[2] and ?[q3]"), "?x, _ and _");
+        assert_eq!(told("?[q1]été and ?名前[2]"), "?été and ?名前");
+    }
+
+    /// A text is told in one pass: each derived attribute named as it is
+    /// written, under its field name or as its value, and each tagged variable
+    /// untagged, wherever they stand and however many there are.
+    #[test]
+    fn it_tells_a_text_in_the_authors_terms_in_one_pass() {
+        let open = derived("list", "count-open").unwrap();
+        let count = derived("list", "count").unwrap();
+        // A tree as the analyzer gives it, which no reader reads.
+        let read = |relation: &str| {
+            Syntax::Application(
+                Box::new(Syntax::Reference(relation.into())),
+                Parameters::default(),
+            )
+        };
+        let names = derived_names(&Syntax::Tuple(vec![
+            read("dialog.n.c/list/count-open"),
+            read("dialog.n.c/list/count"),
+        ]));
+        assert_eq!(
+            told_with(
+                &format!("{open}/is and {count}/status beside ?t[0], ?[2] and {open}"),
+                &names
+            ),
+            "list/count-open and list/count status: beside ?t, _ and list/count-open"
+        );
+        // A hash no table holds is shown as it is; a derived attribute as
+        // the analyzer names it is spelled with none.
+        assert_eq!(told(&format!("{open}/is")), format!("{open}/is"));
+        assert_eq!(told("(dialog.n.c/list/label ?l)"), "(list/label ?l)");
+    }
+
+    fn one(text: &str) -> Syntax {
+        Syntax::try_from(&read(text).unwrap()[0]).unwrap()
+    }
+
+    fn refusal(text: &str) -> Error {
+        Syntax::try_from(&read(text).unwrap()[0]).unwrap_err()
+    }
+
+    /// A call as the value it is kept as: its operator, and the list of its
+    /// parts, a struct one of them.
+    #[test]
+    fn it_makes_the_tree_of_an_application() -> Result<(), Error> {
+        let fields = data::record([
+            ("of", data::symbol("?t")?),
+            ("state", one(":open").value()?),
+        ])?;
+        let expected =
+            Value::Composite(Composite::list([data::symbol("todo")?, fields]).expect("a list"));
+        assert_eq!(one("(todo {:of ?t :state :open})").value()?, expected);
+        assert_eq!(
+            Syntax::try_from(&expected)?,
+            one("(todo {:of ?t :state :open})")
+        );
+        Ok(())
+    }
+
+    /// Every form the prelude and the to-do documents are written in has a
+    /// tree, the tree is data, and the data reads back as the tree.
+    #[test]
+    fn it_keeps_every_form_of_the_prelude_and_the_to_do_documents() -> Result<(), Error> {
+        let mut count = 0;
+        for text in [
+            include_str!("../tests/fixtures/todo.clj"),
+            include_str!("../tests/fixtures/done.clj"),
+            include_str!("../tests/fixtures/layered-todo.clj"),
+        ] {
+            for form in read(text)? {
+                let syntax = Syntax::try_from(&form)?;
+                let bytes = syntax.encode()?;
+                let back = Syntax::decode(&bytes)?;
+                assert_eq!(back.encode()?, bytes, "{form}");
+                assert_eq!(back.reference()?, syntax.reference()?, "{form}");
+                // What it prints as says the same thing.
+                let printed = read(&back.to_string())?.remove(0);
+                assert_eq!(printed.reference()?, syntax.reference()?, "{form}");
+                count += 1;
+            }
+        }
+        assert!(count > 20);
+        Ok(())
+    }
+
+    /// The tree is of what a form says, not of how it was written.
+    #[test]
+    fn it_names_a_form_by_what_it_says() -> Result<(), Error> {
+        let reference = |text: &str| one(text).reference();
+        let form = reference("(xyz.todo {:of ?t :list ?l :text ?x})")?;
+        assert_eq!(form, reference("(xyz.todo {:of ?t :text ?x :list ?l})")?);
+        assert_eq!(form, reference("(xyz.todo {:text ?x :of ?t :list ?l})")?);
+        assert_ne!(form, reference("(xyz.todo {:of ?t :list ?l :text ?y})")?);
+        assert_eq!(reference("{:a 1 :b 2}")?, reference("{:b 2 :a 1}")?);
+        assert_eq!(reference("(f 1.50)")?, reference("(f 1.5)")?);
+        // A parenthesis applies and a bracket does not.
+        assert_ne!(reference("(f a b)")?, reference("[f a b]")?);
+        assert!(one("(f)").entity()?.as_str().starts_with("form:"));
+        Ok(())
+    }
+
+    /// The struct a call is applied to alone is one tree in whatever order
+    /// it is written.
+    #[test]
+    fn it_reads_a_fieldsin_any_order() -> Result<(), Error> {
+        let first = one("(todo {:of ?t :state :open})");
+        let last = one("(todo {:state :open :of ?t})");
+        assert_eq!(first, last);
+        assert_eq!(first.reference()?, last.reference()?);
+        assert_eq!(last.to_string(), "(todo {:of ?t :state :open})");
+
+        for text in ["(a ?x)", "(a ?x) (b ?x)"] {
+            let Syntax::Application(_, operand) = one(text) else {
+                panic!("an application");
+            };
+            assert!(operand.terms.is_empty());
+            assert!(!operand.items.is_empty());
+        }
+        Ok(())
+    }
+
+    /// A struct is a value like 5 beside another part: it is an item,
+    /// and what it holds are its entries and not the terms of what it is
+    /// passed to.
+    #[test]
+    fn it_passes_a_fieldsas_a_part() -> Result<(), Error> {
+        let Syntax::Application(_, operand) = one("(expand ?x {:note ?n})") else {
+            panic!("an application");
+        };
+        assert!(operand.terms.is_empty());
+        assert_eq!(
+            operand.items[1],
+            Syntax::Map(vec![(
+                Syntax::Reference("note".into()),
+                Syntax::Variable("n".into())
+            )])
+        );
+        Ok(())
+    }
+
+    /// Among the parts of a call the tree holds `...` and the form
+    /// after it as one part, the application of `...` to the form, which
+    /// the analyzer reads as the parts not named; in a struct `...` is a
+    /// key, and what follows it the value.
+    #[test]
+    fn it_keeps_three_dots_and_what_follows_as_one_part() -> Result<(), Error> {
+        let Syntax::Application(operator, operand) = one("(?name ?this _ ... ?fields)") else {
+            panic!("an application");
+        };
+        assert_eq!(*operator, Syntax::Variable("name".into()));
+        assert_eq!(
+            operand.items,
+            vec![
+                Syntax::Variable("this".into()),
+                Syntax::Blank,
+                crate::pattern::rest(Syntax::Variable("fields".into())),
+            ]
+        );
+        assert_eq!(
+            one("(?name ?this _ ... ?fields)").to_string(),
+            "(?name ?this _ ... ?fields)"
+        );
+        // With nothing after it, it applies to `_`, and is the last
+        // part.
+        assert_eq!(one("(todo ?t ...)").to_string(), "(todo ?t ... _)");
+        assert_eq!(one("(todo ?t ...)"), one("(todo ?t ... _)"));
+        // In a struct it is a key, and what follows it the value.
+        assert_eq!(
+            one("{:author ?who ... ?others}"),
+            Syntax::Map(vec![
+                (
+                    Syntax::Reference("author".into()),
+                    Syntax::Variable("who".into())
+                ),
+                (
+                    Syntax::Reference("...".into()),
+                    Syntax::Variable("others".into())
+                ),
+            ])
+        );
+        let kept = one("{:author ?who ... ?others}");
+        assert_eq!(
+            Syntax::try_from(&kept.value()?)?.reference()?,
+            kept.reference()?
+        );
+        Ok(())
+    }
+
+    /// `'x` is `(quote x)`: an application like any other in the tree.
+    #[test]
+    fn it_reads_a_quote_as_an_application_of_quote() {
+        assert_eq!(one("'(1 2 3)"), one("(quote (1 2 3))"));
+        assert_eq!(one("'(1 2 3)").applies(), Some("quote"));
+        assert_eq!(one("{:tags '(1 (2 3))}").to_string(), "{:tags '(1 (2 3))}");
+    }
+
+    #[test]
+    fn it_tells_a_value_from_a_name() {
+        let Syntax::Tuple(items) =
+            one(r#"["text" 42 -3 1.5 true :open todo:1 todo xyz.todo/text +]"#)
+        else {
+            panic!("a tuple");
+        };
+        let constants = items
+            .iter()
+            .filter(|item| matches!(item, Syntax::Constant(_)))
+            .count();
+        assert_eq!(constants, 7);
+        assert_eq!(
+            items[7..],
+            [
+                Syntax::Reference("todo".into()),
+                Syntax::Reference("xyz.todo/text".into()),
+                Syntax::Reference("+".into())
+            ]
+        );
+    }
+
+    /// A field a call's struct says twice is refused, `:of` as any other.
+    #[test]
+    fn it_refuses_a_field_twice() {
+        assert_eq!(
+            refusal("(f {:a 1 :a 2})"),
+            Error::Refused("(f {:a 1 :a 2}) says `:a` twice".into())
+        );
+        assert_eq!(
+            refusal("(f {:of 1 :of 2})"),
+            Error::Refused("(f {:of 1 :of 2}) says `:of` twice".into())
+        );
+    }
+
+    #[test]
+    fn it_refuses_a_key_twice_where_the_tree_becomes_data() {
+        assert!(matches!(one("{:a 1 :a 2}").value(), Err(Error::Refused(_))));
+    }
+
+    /// A name does not move with how a tree's bytes are laid out. It
+    /// is the name of the tree as data, so it moved when a record's key
+    /// became text and a struct's entries pairs, and again when the tree
+    /// came to be kept as Dialog-DB's composite value, and once more when
+    /// a call's parts became one list with a struct in it, and last when a
+    /// call became the list of its parts: these are the names since.
+    #[test]
+    fn it_names_a_tree_apart_from_how_it_is_kept() -> Result<(), Error> {
+        for (text, name) in [
+            (
+                "(todo {:of ?t :state :open})",
+                "form:BUajmS4UaDcUF4hn6myDAiMkwGLijDbR3HLdz21PpUbQ",
+            ),
+            (
+                "(rule (xyz.todo {:of ?t :done true}) (xyz.todo {:of ?t :state :done}) (unless (f 1.5 x/y +)))",
+                "form:7rxQCk5WdDtuWpZa5n4FX1C5T3qXQy3i4QEaZgATyDY",
+            ),
+        ] {
+            assert_eq!(one(text).entity()?.as_str(), name, "{text}");
+        }
+        Ok(())
+    }
+
+    /// A tree is kept as a composite value, so it is read back from the
+    /// value a query gives, and one number is kept one way: `2.0` reads
+    /// back as `2`.
+    #[test]
+    fn it_keeps_a_tree_as_a_composite_value() -> Result<(), Error> {
+        let tree = one(r#"(f ?x 2.0 {:a [1 "b"]} _ ... ?rest)"#);
+        let kept = tree.value()?;
+        assert!(matches!(&kept, Value::Composite(composite) if composite.is_list()));
+        let back = Syntax::try_from(&kept)?;
+        assert_eq!(back.to_string(), r#"(f ?x 2 {:a [1 "b"]} _ ... ?rest)"#);
+        assert_eq!(back.value()?, kept);
+        assert_eq!(back.reference()?, tree.reference()?);
+        Ok(())
+    }
+
+    #[test]
+    fn it_refuses_a_value_that_is_no_form() -> Result<(), Error> {
+        let list = |items: Vec<Value>| Value::Composite(Composite::list(items).expect("a list"));
+        let symbol = |name: &str| data::symbol(name).expect("a symbol");
+        for (value, why) in [
+            (list(vec![]), "a list of nothing is no form"),
+            (
+                list(vec![symbol("a"), symbol("...")]),
+                "a list that ends early is no form",
+            ),
+            (
+                list(vec![symbol("a"), symbol("@name")]),
+                "a list that ends early is no form",
+            ),
+            (
+                list(vec![
+                    symbol("a"),
+                    symbol("@name"),
+                    data::text("b"),
+                    data::text("c"),
+                ]),
+                "a list with a part after what is said of it is no form",
+            ),
+        ] {
+            assert_eq!(Syntax::try_from(&value), Err(Error::Read(why.into())));
+        }
+        assert!(matches!(
+            Syntax::try_from(&list(vec![symbol("a"), Value::Bytes(vec![1])])),
+            Err(Error::Unsupported(_))
+        ));
+        Ok(())
+    }
+
+    /// A call is a list and brackets a tuple, a name and a variable are
+    /// symbols, and what is no call is the value it is as data.
+    #[test]
+    fn it_is_the_value_of_the_nearest_kind() -> Result<(), Error> {
+        let symbol = |name: &str| data::symbol(name).expect("a symbol");
+        let number = |number: u32| Value::from(number);
+        let kept = one(r#"(app/greet ?who [1 _] {:a 2} "b" :c)"#).value()?;
+        let record = data::record([("a", number(2))])?;
+        let tuple = data::tuple([number(1), symbol("_")])?;
+        let open = one(":c").value()?;
+        let items = [
+            symbol("app/greet"),
+            symbol("?who"),
+            tuple,
+            record,
+            data::text("b"),
+            open,
+        ];
+        assert_eq!(
+            kept,
+            Value::Composite(Composite::list(items).expect("a list"))
+        );
+        assert_ne!(one("(1 2)").value()?, one("[1 2]").value()?);
+        assert_eq!(one("42").value()?, number(42));
+        assert_eq!(one("todo").value()?, symbol("todo"));
+        Ok(())
+    }
+
+    /// A form made up from `next`, `depth` levels at most: every atom
+    /// the reader takes, at its limits, and forms nested and empty.
+    fn made(next: &mut impl FnMut() -> u64, depth: usize) -> String {
+        const ATOMS: [&str; 25] = [
+            "0",
+            "-0",
+            "18446744073709551615",
+            "-9223372036854775808",
+            "9223372036854775807",
+            "0.0",
+            "-0.0",
+            "1.5",
+            "100000000000000000000.0",
+            "0.0000001",
+            "1e20",
+            "2.5E-3",
+            "179769313486231570000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000.0",
+            r#""""#,
+            r#""a \"quoted\" \\ text""#,
+            "\"two\nlines\tand é\"",
+            ":done",
+            "todo:1",
+            "xyz.todo/title",
+            "?x",
+            "?a.b",
+            "_",
+            "true",
+            "false",
+            "'quoted",
+        ];
+        let pick = next() % 10;
+        if depth == 0 || pick < 5 {
+            return ATOMS[(next() % ATOMS.len() as u64) as usize].to_string();
+        }
+        let count = (next() % 4) as usize;
+        let parts: Vec<String> = (0..count).map(|_| made(next, depth - 1)).collect();
+        match pick {
+            5 | 6 => format!("[{}]", parts.join(" ")),
+            7 => format!("(f {})", parts.join(" ")),
+            8 => {
+                let entries: Vec<String> = parts
+                    .iter()
+                    .enumerate()
+                    .map(|(at, part)| format!(":k{at} {part}"))
+                    .collect();
+                format!("{{{}}}", entries.join(" "))
+            }
+            _ => {
+                let terms: Vec<String> = parts
+                    .iter()
+                    .enumerate()
+                    .map(|(at, part)| format!("l{at}: {part}"))
+                    .collect();
+                format!("(g ?e {})", terms.join(" "))
+            }
+        }
+    }
+
+    /// Read, print and read again is the trees first read, whichever
+    /// printer prints them, for every form the reader takes: numbers at
+    /// their limits and written with an exponent, `-0`, texts with what
+    /// a text escapes, labels, names, and forms nested and empty. A
+    /// whole number too large for 64 bits is refused, not read as a
+    /// float.
+    /// A call of one struct prints as it was written, and with its `:of`
+    /// first and its other fields by name where nothing says how it was.
+    #[test]
+    fn it_prints_a_call_of_a_struct() -> Result<(), Error> {
+        for (structured, called) in [
+            (
+                "(todo {:of ?t :state :done})",
+                "(todo {:of ?t :state :done})",
+            ),
+            (
+                "(todo {:state :done :of ?t})",
+                "(todo {:of ?t :state :done})",
+            ),
+            (
+                "(xyz.todo/title {:of todo:1 :is \"Milk\"})",
+                "(xyz.todo/title {:of todo:1 :is \"Milk\"})",
+            ),
+            (
+                "(position {:of ?b :after ?a})",
+                "(position {:of ?b :after ?a})",
+            ),
+            ("(f {:this ?t})", "(f {:this ?t})"),
+        ] {
+            let (trees, written) = crate::parse_written(structured)?;
+            assert_eq!(trees, crate::parse(called)?, "{structured}");
+            assert_eq!(
+                trees[0].value()?,
+                crate::parse(called)?[0].value()?,
+                "{structured}"
+            );
+            // Printed with what was written, it is printed as written.
+            assert_eq!(crate::print(&trees, &written).trim_end(), structured);
+            assert_eq!(trees[0].to_string(), called);
+        }
+        Ok(())
+    }
+
+    /// Only the struct of field names a call is applied to alone is held by
+    /// its fields: a struct beside another part, or a map whose keys are not
+    /// all field names, is held as the part it is.
+    #[test]
+    fn it_reads_a_fieldsbeside_other_parts_as_a_part() -> Result<(), Error> {
+        for (text, items) in [
+            ("(f ?t {:k 1})", 2),
+            ("(distinct {?k ?v})", 1),
+            // What `distinct` is given is a member of the set.
+            ("(distinct {:of ?t})", 1),
+            ("(distinct {:text ?x :done ?d})", 1),
+            ("(f {\"N1\" 1})", 1),
+            ("(f #{1 2})", 1),
+            ("(f {:of ?t ... ?rest})", 1),
+        ] {
+            let tree = &crate::parse(text)?[0];
+            let Syntax::Application(_, operand) = tree else {
+                panic!("{text} is a call");
+            };
+            assert_eq!(operand.items.len(), items, "{text}");
+            assert!(operand.terms.is_empty(), "{text}");
+        }
+        Ok(())
+    }
+
+    /// A field a call's struct says twice is refused.
+    #[test]
+    fn it_refuses_a_fieldscall_that_names_a_part_twice() {
+        for text in ["(f {:a 1 :a 2})", "(f {:of ?t :of ?u})"] {
+            assert!(
+                matches!(crate::parse(text), Err(Error::Refused(why)) if why.contains("twice")),
+                "{text}: {:?}",
+                crate::parse(text)
+            );
+        }
+    }
+
+    /// A refusal inside a call written as a struct is said where it is
+    /// written in the struct.
+    #[test]
+    fn it_says_where_a_fieldscall_is_refused_as_written() {
+        let text = "(todo {:of ?t :state :1st})";
+        let parsed = crate::parse_document(text);
+        let span = parsed
+            .diagnostics
+            .iter()
+            .find_map(|diagnostic| diagnostic.span)
+            .expect("the refusal says where");
+        let at = text.find(":1st").expect("written") as u32;
+        assert_eq!((span.start.line, span.start.column), (0, at));
+        assert_eq!(span.end.column, at + ":1st".len() as u32);
+    }
+
+    #[test]
+    fn it_prints_a_set_as_it_is_read() -> Result<(), Error> {
+        for text in [
+            "#{1 2}",
+            "#{}",
+            "(assert (todo {:of todo:1 :tags #{:errand :home}}))",
+            "#{#{} \"x\"}",
+        ] {
+            let (trees, written) = crate::parse_written(text)?;
+            let shown: Vec<String> = trees.iter().map(ToString::to_string).collect();
+            assert_eq!(shown.join(" "), text);
+            assert_eq!(crate::print(&trees, &written).trim_end(), text);
+            assert_eq!(crate::print(&trees, &Written::default()).trim_end(), text);
+            assert_eq!(crate::parse(&crate::print(&trees, &written))?, trees);
+            // As a value, stored and read back: a map is stored with its
+            // entries in the order of their bytes, so what is read back
+            // prints as a set and stores as the same value.
+            for tree in &trees {
+                if let Syntax::Map(_) = tree {
+                    let value = tree.value()?;
+                    let back = Syntax::try_from(&value)?;
+                    assert!(back.to_string().starts_with("#{"), "{back}");
+                    assert_eq!(back.value()?, value);
+                    assert_eq!(crate::parse(&back.to_string())?[0].value()?, value);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn it_reads_back_what_it_prints() -> Result<(), Error> {
+        let mut read = 0;
+        for seed in 1..=400u64 {
+            let mut state = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+            let mut next = move || {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                state
+            };
+            let text = made(&mut next, 4);
+            // Only what the reader takes is to read back.
+            let Ok((trees, written)) = crate::parse_written(&text) else {
+                continue;
+            };
+            read += 1;
+            let shown: Vec<String> = trees.iter().map(ToString::to_string).collect();
+            assert_eq!(
+                crate::parse(&shown.join(" "))?,
+                trees,
+                "{text} printed as {shown:?}"
+            );
+            let printed = crate::print(&trees, &written);
+            assert_eq!(
+                crate::parse(&printed)?,
+                trees,
+                "{text} printed as {printed}"
+            );
+        }
+        assert!(read > 300, "{read} of 400 forms read");
+        // A constant of every kind prints as text that reads back as the
+        // tree a value of it is answered as; bytes have no written form,
+        // and print as no other value.
+        let map = data::record([
+            ("title", data::text("Buy milk")),
+            (
+                "tags",
+                data::tuple([data::text("errand"), data::text("home")])?,
+            ),
+        ])?;
+        for value in [
+            data::text("a \"quoted\" text"),
+            Value::Boolean(true),
+            Value::UnsignedInt(7u64.into()),
+            Value::SignedInt((-7i64).into()),
+            Value::Float(1.5),
+            data::entity("todo:1")?,
+            data::entity("open:")?,
+            data::symbol("xyz.todo/text")?,
+            map.clone(),
+            data::tuple([map, data::tuple([])?, Value::UnsignedInt(1u64.into())])?,
+        ] {
+            let printed = Syntax::Constant(value.clone()).printed()?;
+            assert_eq!(
+                crate::parse(&printed)?,
+                vec![crate::compile::written(&value)],
+                "{printed}"
+            );
+        }
+        for bytes in [
+            Value::Bytes(vec![1, 2]),
+            Value::Record(vec![3]),
+            data::tuple([Value::Bytes(vec![4])])?,
+        ] {
+            assert!(
+                matches!(
+                    Syntax::Constant(bytes.clone()).printed(),
+                    Err(Error::Unsupported(_))
+                ),
+                "{bytes:?}"
+            );
+            let printed = Syntax::Constant(bytes).to_string();
+            assert!(
+                !crate::parse(&printed).is_ok_and(|trees| trees == vec![Syntax::Blank]),
+                "{printed}"
+            );
+        }
+        for text in [
+            "1e999999999",
+            "-1e999999999999",
+            "1e-999999999",
+            "1e-271292",
+        ] {
+            assert!(
+                matches!(crate::parse(text), Err(Error::Refused(why)) if why.contains(text)),
+                "{text}: {:?}",
+                crate::parse(text)
+            );
+        }
+        Ok(())
+    }
+
+    /// A number is the one its digits say, however many there are, and is
+    /// printed as digits that read back as it: as a float where the float is
+    /// the same number.
+    #[test]
+    fn it_reads_a_number_with_every_digit_written() -> Result<(), Error> {
+        let decimal = |text: &str| Value::Decimal(text.parse().expect("a decimal"));
+        for (text, value, printed) in [
+            ("4.0", Value::Float(4.0), "4.0"),
+            ("0.1", Value::Float(0.1), "0.1"),
+            ("1.50", Value::Float(1.5), "1.5"),
+            ("1e3", Value::Float(1000.0), "1000.0"),
+            ("1e30", Value::Float(1e30), "1e30"),
+            ("0e999999999999", Value::Float(0.0), "0.0"),
+            (
+                "0.30000000000000004",
+                Value::Float(0.1 + 0.2),
+                "0.30000000000000004",
+            ),
+            (
+                "18446744073709551616",
+                Value::UnsignedInt(1 << 64),
+                "18446744073709551616",
+            ),
+            (
+                "18446744073709551616.0",
+                Value::UnsignedInt(1 << 64),
+                "18446744073709551616",
+            ),
+            (
+                "-9223372036854775809",
+                Value::SignedInt(i128::from(i64::MIN) - 1),
+                "-9223372036854775809",
+            ),
+            (
+                "340282366920938463463374607431768211456",
+                decimal("340282366920938463463374607431768211456"),
+                "340282366920938463463374607431768211456",
+            ),
+            (
+                "0.12345678901234567890",
+                decimal("0.1234567890123456789"),
+                "0.1234567890123456789",
+            ),
+            (
+                "-1.0000000000000000001",
+                decimal("-1.0000000000000000001"),
+                "-1.0000000000000000001",
+            ),
+            (
+                "9007199254740993.5",
+                decimal("9007199254740993.5"),
+                "9007199254740993.5",
+            ),
+            (
+                "0.000123456789012345678901",
+                decimal("0.000123456789012345678901"),
+                "0.000123456789012345678901",
+            ),
+            ("1e-400", decimal("1e-400"), "1e-400"),
+            ("-12.5e-400", decimal("-1.25e-399"), "-1.25e-399"),
+            ("1e400", decimal("1e400"), "1e400"),
+        ] {
+            let read = crate::parse(text)?;
+            assert_eq!(read, vec![Syntax::Constant(value.clone())], "{text}");
+            assert_eq!(read[0].printed()?, printed, "{text}");
+            assert_eq!(crate::parse(printed)?, read, "{text}");
+            assert_eq!(crate::compile::written(&value), read[0], "{text}");
+        }
+        let price = decimal("4.369");
+        assert_eq!(Syntax::Constant(price.clone()).printed()?, "4.369");
+        assert_eq!(crate::view::text(&price), "4.369");
+        let long = "4.369000000000000000000000000001";
+        assert_eq!(crate::view::text(&decimal(long)), long);
+        // A peer's number of more places than one may have has no written form.
+        let places = usize::try_from(MAX_DECIMAL_PLACES).expect("a length");
+        let past = decimal(&format!("0.4{}1", "0".repeat(places - 1)));
+        assert!(matches!(
+            Syntax::Constant(past).printed(),
+            Err(Error::Unsupported(_))
+        ));
+        Ok(())
+    }
+
+    /// A tree read back from a value, or made from forms a caller built,
+    /// may name a variable the notation makes, or a name under its
+    /// namespace, which no text can: both are refused as `Reserved`.
+    #[test]
+    fn it_refuses_a_tree_from_a_value_or_forms_that_names_what_the_notation_makes()
+    -> Result<(), Error> {
+        for made in ["z[1]", "[source]b"] {
+            let tree = Syntax::Application(
+                Box::new(Syntax::Reference("xyz.a".into())),
+                Parameters {
+                    items: vec![Syntax::Variable("t".into())],
+                    terms: [("v".to_string(), Syntax::Variable(made.into()))].into(),
+                },
+            );
+            let value = tree.value()?;
+            assert!(
+                matches!(Syntax::try_from(&value), Err(Error::Reserved(name)) if name == format!("?{made}")),
+                "{made}"
+            );
+            let form = tree.form();
+            assert!(
+                matches!(Syntax::try_from(&form), Err(Error::Reserved(name)) if name == format!("?{made}")),
+                "{made}"
+            );
+        }
+        let tree = Syntax::Application(
+            Box::new(Syntax::Reference("dialog.n.select".into())),
+            Parameters::default(),
+        );
+        assert!(matches!(
+            Syntax::try_from(&tree.value()?),
+            Err(Error::Reserved(name)) if name == "dialog.n.select"
+        ));
+        assert!(matches!(
+            Syntax::try_from(&tree.form()),
+            Err(Error::Reserved(name)) if name == "dialog.n.select"
+        ));
+        Ok(())
+    }
+
+    /// A derived attribute is told by what was written whatever its
+    /// name holds: a letter beyond ASCII, a combining mark, a `#`, a `?`
+    /// that is not a variable's, a zero-width space, several `/`. By its
+    /// hash, with its names, and as the analyzer names it, without; a
+    /// variable beside it untagged.
+    #[test]
+    fn it_tells_a_derived_attribute_whatever_its_name_holds() {
+        for (concept, field) in [
+            ("caf\u{e9}", "count"),
+            ("cafe\u{301}", "n"),
+            ("a#b", "x"),
+            ("a?b", "x"),
+            ("t\u{200b}x", "y"),
+            ("nb/blocks", "count"),
+            ("list", "count-open"),
+        ] {
+            let hash = derived(concept, field).unwrap();
+            let written = format!("{concept}/{field}");
+            let names: BTreeMap<String, String> = [(hash.clone(), written.clone())].into();
+            for (text, said) in [
+                (
+                    format!("{hash}/is is unbound"),
+                    format!("{written} is unbound"),
+                ),
+                (
+                    format!("{hash}/status is unbound"),
+                    format!("{written} status: is unbound"),
+                ),
+                (
+                    format!("(dialog.n.c/{written} ?l ?n) fails"),
+                    format!("({written} ?l ?n) fails"),
+                ),
+                (
+                    format!("(dialog.n.c/{written} ?l[q1] ?[2]) fails"),
+                    format!("({written} ?l _) fails"),
+                ),
+            ] {
+                assert_eq!(told_with(&text, &names), said, "{text:?}");
+            }
+        }
+    }
+
+    /// A declared name is strict kebab-case in each part between `/`:
+    /// lowercase letters and digits, words joined by one `-`, starting
+    /// with a letter. A digit may follow a hyphen.
+    #[test]
+    fn it_spells_a_declared_name_in_strict_kebab_case() {
+        for name in [
+            "to-2",
+            "to-2do",
+            "t2",
+            "count-open",
+            "notebook/blocks",
+            "a/b-c/d1",
+        ] {
+            assert_eq!(unspelled(name), None, "{name}");
+        }
+        for (name, why) in [
+            ("to--do", "`to--do` holds `--`"),
+            ("to-", "`to-` ends with `-`"),
+            ("-to", "`-to` starts with `-`"),
+            ("a/to--do", "`to--do` holds `--`"),
+        ] {
+            let refused = unspelled(name);
+            assert!(
+                refused.as_deref().is_some_and(|said| said.starts_with(why)),
+                "{name}: {refused:?}"
+            );
+        }
+    }
+
+    /// A list is printed as the form it is after a quote, alone and inside
+    /// another value, and what is printed reads back as it.
+    #[test]
+    fn it_prints_a_list_as_a_quoted_form() -> Result<(), Error> {
+        for (text, within) in [
+            ("'(1 2)", "[0 '(1 2)]"),
+            (
+                "'(app/greet ?who [1 (b _)] ... ?rest)",
+                "[0 '(app/greet ?who [1 (b _)] ... ?rest)]",
+            ),
+            ("'(quote a)", "[0 ''a]"),
+        ] {
+            let quoted = one(text);
+            let value = quoted.operand().expect("a quote").items[0].value()?;
+            let printed = Syntax::Constant(value.clone()).printed()?;
+            let again = one(&printed);
+            assert_eq!(again, quoted, "{printed}");
+            let tuple = Composite::tuple([Value::from(0u32), value]).expect("a tuple");
+            let printed = Syntax::Constant(Value::Composite(tuple)).printed()?;
+            assert_eq!(one(&printed), one(within), "{printed}");
+        }
+        Ok(())
+    }
+
+    /// A list no text says, as a peer may write one, has no written form:
+    /// `printed` refuses it, and it is shown as what reads back as no value,
+    /// alone and inside a value that has one.
+    #[test]
+    fn it_prints_no_list_that_is_no_form() {
+        let symbol = |name: &str| data::symbol(name).expect("a symbol");
+        for items in [
+            vec![],
+            vec![Value::from(1u32), Value::Bytes(vec![1])],
+            vec![symbol("a"), symbol("...")],
+            vec![symbol("true"), Value::from(1u32)],
+        ] {
+            let value = Value::Composite(Composite::list(items).expect("a list"));
+            let within = Value::Composite(
+                Composite::tuple([Value::from(1u32), value.clone()]).expect("a tuple"),
+            );
+            for (value, shown) in [(value.clone(), "…"), (within, "[1 …]")] {
+                let tree = Syntax::Constant(value);
+                let refused = tree.printed();
+                assert!(
+                    matches!(refused, Err(Error::Unsupported(_))),
+                    "{tree:?}: {refused:?}"
+                );
+                assert_eq!(tree.to_string(), shown);
+            }
+            assert_eq!(
+                crate::compile::written(&value),
+                Syntax::Constant(value),
+                "an answer holds the value itself"
+            );
+        }
+    }
+}

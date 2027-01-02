@@ -37,12 +37,14 @@ pub(crate) use staged::*;
 mod error;
 pub use error::*;
 
-mod fetch;
+pub(crate) mod fetch;
 
 mod load;
 pub use load::*;
 
 mod memory;
+#[cfg(test)]
+pub(crate) use memory::answers_tests;
 pub use memory::*;
 
 pub mod secrets;
@@ -690,8 +692,8 @@ mod tests {
         #[dialog_common::test]
         async fn it_enforces_scoped_delegation_policy() -> Result<()> {
             let (operator, profile) = test_session_with_peer().await;
-            // The space belongs to another account: a space delegates to
-            // the account it was created for, so its own would hold it
+            // The space belongs to another persona: a space delegates to
+            // the persona it was created for, so its own would hold it
             // whole whatever it is delegated here.
             let (owner_operator, owner) = test_session_with_peer().await;
             let repo = owner
@@ -733,8 +735,8 @@ mod tests {
         #[dialog_common::test]
         async fn it_validates_delegation_against_policy() -> Result<()> {
             let (operator, profile) = test_session_with_peer().await;
-            // The space belongs to another account: a space delegates to
-            // the account it was created for, so its own would hold it
+            // The space belongs to another persona: a space delegates to
+            // the persona it was created for, so its own would hold it
             // whole whatever it is delegated here.
             let (owner_operator, owner) = test_session_with_peer().await;
             let repo = owner

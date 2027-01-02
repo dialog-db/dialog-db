@@ -24,7 +24,7 @@ use anyhow::Result;
 
 use dialog_capability::Subject;
 use dialog_corpus::history::{EDITION_CEILING, Edition, Origin, Watermark};
-use dialog_corpus::{DialogCorpusError, Fact, Instruction, Value, context_entry};
+use dialog_corpus::{Fact, Instruction, Value, context_entry};
 use dialog_effects::authority::Attest;
 use dialog_effects::storage::Location;
 use dialog_peer::helpers::{open_peer, test_session_with_peer, test_storage, unique_name};
@@ -32,7 +32,7 @@ use futures_util::stream;
 
 use super::super::context::{head_observes, region_agrees};
 use crate::helpers::Counting;
-use crate::{Branch, HeldCaches, PullError, RepositoryExt as _, Revision};
+use crate::{Branch, HeldCaches, RepositoryExt as _, Revision};
 use dialog_corpus::history::ContextCache;
 use dialog_corpus::history::context_of;
 use dialog_search_tree::Cache;
@@ -433,6 +433,11 @@ async fn it_fast_forwards_a_follower_at_zero_reads() -> Result<()> {
 /// and the path to the region's leaf, which the design accepts in exchange
 /// for heads that carry no context; a follower whose upstream's head shares
 /// its origin reads nothing (`it_fast_forwards_a_follower_at_zero_reads`).
+///
+/// Where our own context is not in memory, our tree is asked beside that
+/// whether it holds the record of the upstream's head: one leaf more, in no
+/// round trip more. Had our head seen the upstream's, that would tell whether
+/// it only says so (#1890).
 #[dialog_common::test]
 async fn it_reads_the_upstreams_region_to_fast_forward_across_origins() -> Result<()> {
     let (writer, profile) = test_session_with_peer().await;
@@ -490,9 +495,9 @@ async fn it_reads_the_upstreams_region_to_fast_forward_across_origins() -> Resul
     assert_eq!(ours.revision(), main.revision(), "a fast-forward");
     let reads = device.block_reads();
     assert!(
-        (1..=4).contains(&reads),
-        "a fast-forward across origins reads the upstream's root and region leaf, \
-         no more (got {reads}): {:?}",
+        (1..=5).contains(&reads),
+        "a fast-forward across origins reads the root and region leaf of either \
+         side and the leaf of a record, no more (got {reads}): {:?}",
         device.snapshot()
     );
     Ok(())
@@ -682,12 +687,15 @@ async fn it_pulls_and_commits_across_heads_minted_before_the_region() -> Result<
 }
 
 /// Validly signed heads whose tree's region no head could have minted are
-/// refused at pull with the specific error, and the puller's head stays:
-/// a region without the head's own origin, and one holding an entry at
-/// the edition ceiling or counting more revisions than its edition leaves
-/// room for. Pulled through a fresh session, so the region is read.
+/// merged by what their records say, and the entry is gone from the merge:
+/// one holding an entry at the edition ceiling, and one counting more
+/// revisions than its edition leaves room for. A branch of this replica whose
+/// records do not say either (its region is without its own origin, and so is
+/// its history) is merged too, by what there is: this replica goes on from
+/// that head. A remote's is set aside (`malformed_tests`). Pulled through a
+/// fresh session, so the region is read.
 #[dialog_common::test]
-async fn it_refuses_to_pull_a_head_whose_region_no_head_minted() -> Result<()> {
+async fn it_reads_the_records_of_a_head_whose_region_no_head_minted() -> Result<()> {
     let (operator, profile) = test_session_with_peer().await;
     let name = unique_name("repo");
     let repo = profile
@@ -706,10 +714,7 @@ async fn it_refuses_to_pull_a_head_whose_region_no_head_minted() -> Result<()> {
         head.branch = stranger.clone();
     });
 
-    let mut cases = vec![(
-        "a region without the head's own origin",
-        "missing".to_string(),
-    )];
+    let mut cases = Vec::new();
     for (why, watermark) in [
         (
             "an entry at the edition ceiling",
@@ -746,23 +751,33 @@ async fn it_refuses_to_pull_a_head_whose_region_no_head_minted() -> Result<()> {
     let repo = profile.space(name).open().perform(&cold).await?;
     let puller = repo.branch("puller").open().perform(&cold).await?;
     commit!(puller, &cold, "post:ours");
-    let ours = puller.revision();
+
+    let upstream = repo.branch("missing").open().perform(&cold).await?;
+    let other = repo.branch("other").open().perform(&cold).await?;
+    commit!(other, &cold, "post:other");
+    let pulled = other
+        .pull(crate::Download::MinimalRanges)
+        .from(&upstream)
+        .perform(&cold)
+        .await;
+    assert!(
+        matches!(pulled, Ok(Some(_))),
+        "a branch of our own is merged by the records there are; got {pulled:?}"
+    );
 
     for (why, from) in cases {
         let upstream = repo.branch(from).open().perform(&cold).await?;
-        let pulled = puller
+        let theirs = upstream.revision().expect("a head");
+        puller
             .pull(crate::Download::MinimalRanges)
             .from(&upstream)
             .perform(&cold)
-            .await;
+            .await?;
+        let (_, seen) = region_agrees(&puller, &cold, why).await?;
         assert!(
-            matches!(
-                pulled,
-                Err(PullError::Fact(DialogCorpusError::InvalidKey(_)))
-            ),
-            "{why} must be refused; got {pulled:?}"
+            seen.observes(&theirs.version()),
+            "{why}: the merge holds the head"
         );
-        assert_eq!(puller.revision(), ours, "{why}: the head stays");
     }
     Ok(())
 }
@@ -953,6 +968,7 @@ macro_rules! assert_exact_count {
         let head = $branch.revision().expect("the branch has a head");
         let walked = context_of(&head.version(), &$branch.history($env))
             .await
+            .and_then(|walked| walked.whole())
             .map_err(|error| anyhow::anyhow!("{}: walking the ancestry: {error}", $what))?;
         assert_eq!(
             head.own_watermark().as_ref(),
@@ -1310,6 +1326,7 @@ async fn it_signs_walked_counts_under_random_interleavings() -> Result<()> {
         let head = line.revision().expect("the branch has a head");
         context_of(&head.version(), &line.history(env))
             .await
+            .and_then(|walked| walked.whole())
             .map_err(|error| anyhow::anyhow!("{what}: the history is whole: {error}"))?;
         Ok(())
     }

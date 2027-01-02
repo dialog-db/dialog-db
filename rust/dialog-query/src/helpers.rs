@@ -81,7 +81,11 @@ use tracing_subscriber::registry::LookupSpan;
 use ::dialog_query::concept::query::ConceptRules;
 use ::dialog_query::error::EvaluationError;
 use ::dialog_query::recall::{BodyMemo, Memo};
-use ::dialog_query::source::SelectRules;
+use ::dialog_query::source::{
+    AsideEpoch, DerivesRelation, MissedCycle, PassedOver, SelectRules, SetAside, Settled,
+    Unsettled, Verdict,
+};
+use ::dialog_query::unmade::{LeavesOut, LeftOut};
 use ::dialog_query::{Concept, ConceptDescriptor, Entity, Output, Query, RuleRegistry, Term};
 
 /// Attribute markers backing the [`Stuff`] concept. Each derives the
@@ -469,6 +473,11 @@ pub struct JoinEnv<'a, Env> {
     memo: Memo,
 }
 
+/// A benchmark reads its rows alone.
+impl<Env> LeavesOut for JoinEnv<'_, Env> {
+    fn leave_out(&self, _row: LeftOut) {}
+}
+
 impl<Env> BodyMemo for JoinEnv<'_, Env> {
     fn memo(&self) -> Option<&Memo> {
         Some(&self.memo)
@@ -559,6 +568,48 @@ impl<Env: ConditionalSync> Provider<SelectRules> for JoinEnv<'_, Env> {
     }
 }
 
+/// A registry's analysis sees every rule it holds: nothing is set aside
+/// after the fact.
+#[dialog_capability::provider]
+impl<Env: ConditionalSync> Provider<SetAside> for JoinEnv<'_, Env> {
+    async fn execute(&self, _met: MissedCycle) -> Result<bool, EvaluationError> {
+        Ok(false)
+    }
+}
+
+#[dialog_capability::provider]
+impl<Env: ConditionalSync> Provider<Settled> for JoinEnv<'_, Env> {
+    async fn execute(&self, _: Settled) -> Result<Verdict, EvaluationError> {
+        Ok(Verdict::default())
+    }
+}
+
+#[dialog_capability::provider]
+impl<Env: ConditionalSync> Provider<Unsettled> for JoinEnv<'_, Env> {
+    async fn execute(&self, _: Unsettled) {}
+}
+
+#[dialog_capability::provider]
+impl<Env: ConditionalSync> Provider<PassedOver> for JoinEnv<'_, Env> {
+    async fn execute(&self, _: PassedOver) {}
+}
+
+impl<Env: ConditionalSync> Provider<AsideEpoch> for JoinEnv<'_, Env> {
+    fn execute(&self, _: ()) -> ::dialog_capability::Resume<'_, u64> {
+        ::dialog_capability::Resume::now(0)
+    }
+}
+
+#[dialog_capability::provider]
+impl<Env: ConditionalSync> Provider<DerivesRelation> for JoinEnv<'_, Env> {
+    async fn execute(
+        &self,
+        input: ::dialog_query::rule::statement::Reach,
+    ) -> Result<bool, EvaluationError> {
+        self.rules.derives_relation(&input)
+    }
+}
+
 #[dialog_capability::provider]
 impl<Env> Provider<dialog_corpus::Estimate> for JoinEnv<'_, Env>
 where
@@ -588,12 +639,67 @@ where
     }
 }
 
+#[dialog_capability::provider]
+impl<Env> Provider<dialog_corpus::Narrowest> for JoinEnv<'_, Env>
+where
+    Env: Provider<BlobRead>
+        + Provider<Get>
+        + Provider<Put>
+        + Provider<Resolve>
+        + Provider<Import>
+        + Provider<ArchiveLoad>
+        + Provider<BlobLoad>
+        + Provider<dialog_corpus::Preload>
+        + Provider<dialog_corpus::Speculation>
+        + Provider<Fork<RemoteSite, Resolve>>
+        + ConditionalSync
+        + 'static,
+{
+    async fn execute(
+        &self,
+        input: Vec<Selector<Constrained>>,
+    ) -> Result<Option<usize>, DialogCorpusError> {
+        let counting = CountingStore::new(self.operator, self.journal.clone());
+        self.branch.claims().narrowest(input, counting).await
+    }
+}
+
+// The bench env fetches nothing: all it reads is at hand.
+#[dialog_capability::provider]
+impl<Env: ConditionalSync> Provider<dialog_corpus::AtHand> for JoinEnv<'_, Env> {
+    async fn execute(&self, _: Selector<Constrained>) -> bool {
+        true
+    }
+}
+
+// Asked only where an estimate waits, which none does here.
+#[dialog_capability::provider]
+impl<Env: ConditionalSync> Provider<dialog_corpus::AtMost> for JoinEnv<'_, Env> {
+    async fn execute(&self, _: Selector<Constrained>) -> Option<u64> {
+        None
+    }
+}
+
+#[dialog_capability::provider]
+impl<Env: ConditionalSync> Provider<dialog_corpus::EachAtHand> for JoinEnv<'_, Env> {
+    async fn execute(&self, _: Vec<Selector<Constrained>>) -> bool {
+        true
+    }
+}
+
 // Preload hints have no listener in the bench env: refuse them so the
 // measured read counts stay exactly the demand reads.
 #[dialog_capability::provider]
 impl<Env: ConditionalSync> Provider<dialog_corpus::Preload> for JoinEnv<'_, Env> {
     async fn execute(&self, _input: dialog_corpus::PreloadRequest) -> bool {
         false
+    }
+}
+
+#[dialog_capability::provider]
+impl<Env: ConditionalSync> Provider<dialog_corpus::Lookahead> for JoinEnv<'_, Env> {
+    async fn execute(&self, _: dialog_corpus::Holding) -> dialog_corpus::Outlook {
+        dialog_corpus::Outlook::default()
     }
 }
 

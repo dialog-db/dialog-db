@@ -65,10 +65,14 @@ While `#[derive(Formula)]` can define new formula types, they must be registered
 - `Sum` ("math/sum"), `Difference` ("math/difference"), `Product` ("math/product"), `Quotient` ("math/quotient"), `Modulo` ("math/modulo"), `Floor` ("math/floor"), `Round` ("math/round"), `Truncate` ("math/truncate")
 
 **Strings** (`dialog_query::formula::string`):
-- `Concatenate` ("text/concatenate"), `Length` ("text/length"), `Uppercase` ("text/upper-case"), `Lowercase` ("text/lower-case"), `Like` ("text/like")
+- `Concatenate` ("text/concatenate"), `Length` ("text/length"), `Uppercase` ("text/upper-case"), `Lowercase` ("text/lower-case"), `Like` ("text/like"), `Suffix` ("text/suffix"), `CommonSuffixLength` ("text/common-suffix-length")
 
 **Logic** (`dialog_query::formula::logic`):
 - `And` ("boolean/and"), `Or` ("boolean/or"), `Not` ("boolean/not")
 
 **Conversions** (`dialog_query::formula::conversions`):
 - `ToString` ("text/from"), `ParseUnsignedInteger` ("unsigned-integer/parse"), `ParseSignedInteger` ("signed-integer/parse"), `ParseFloat` ("float/parse")
+
+**Entities** (`dialog_query::formula::entity`):
+- `FromRecord` ("entity/from"): the entity a record names, derived from the seed `entity.from` and the record's own reference (each key and value referenced apart, independent of entry order), so one record names one entity on every replica
+- `Derive` ("entity/derive"): the entity two values name. A rule that concludes a fact of an entity it did not read derives it, and derives again from the result to take in one more value.

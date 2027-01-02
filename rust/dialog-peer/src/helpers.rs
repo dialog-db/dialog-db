@@ -16,6 +16,7 @@ use dialog_corpus::{Entity, Fact, Relation, Value};
 use dialog_credentials::{Ed25519Signer, SignerCredential};
 use dialog_effects::credential::CredentialError;
 use dialog_effects::storage::{Directory, Location};
+use dialog_repository::secrets::PERSONA;
 use dialog_repository::{ACCESS_BRANCH, BranchReference, Repository};
 use dialog_storage::provider::storage::{CredentialStore, Storage, VolatileSpace};
 use dialog_varsig::{Did, Principal as _};
@@ -80,7 +81,7 @@ pub async fn open_peer<S: PeerSpace>(
         .at(location.directory.clone())
         .perform(&test_credential_store())
         .await
-        .map_err(|error| PeerError::Open(error.to_string()))?;
+        .map_err(|error| PeerError::Key(error.to_string()))?;
     open_peer_as(storage, location, credential).await
 }
 
@@ -101,11 +102,11 @@ pub async fn open_peer_as<S: PeerSpace>(
         .await?;
     onboard(&peer)
         .await
-        .map_err(|error| PeerError::State(error.to_string()))?;
+        .map_err(|error| PeerError::Delegation(error.to_string()))?;
     Ok(peer)
 }
 
-/// The custodian guarding `peer`'s account in tests: a key of its own in
+/// The custodian guarding `peer`'s persona in tests: a key of its own in
 /// the [test credential store](test_credential_store), the way an
 /// onboarding custodian is a key of its own beside the peer's. The same
 /// peer always gets the same custodian.
@@ -119,18 +120,18 @@ pub async fn test_custodian<S: PeerSpace, M: Mode>(
         .map_err(|error| CredentialError::Storage(error.to_string()))
 }
 
-/// Onboard `peer`, unless its space has an account: the space creates the
-/// `account` vault guarded by the peer's [test custodian](test_custodian),
-/// and the account delegates to the peer, as onboarding would. The peer
-/// holds no copy of the account's key. Yields the custodian.
+/// Onboard `peer`, unless its space has a persona: the space creates the
+/// `persona` vault guarded by the peer's [test custodian](test_custodian),
+/// and the persona delegates to the peer, as onboarding would. The peer
+/// holds no copy of the persona's key. Yields the custodian.
 pub async fn onboard<S: PeerSpace>(peer: &Peer<S>) -> Result<SignerCredential, CredentialError> {
     let custodian = test_custodian(peer).await?;
     if peer.authority().await.is_ok() {
         return Ok(custodian);
     }
-    let account = peer.state().vault("account").create().perform(peer).await?;
-    account.add(custodian.did()).perform(peer).await?;
-    account.delegate(peer.did()).perform(peer).await?;
+    let persona = peer.state().vault(PERSONA).create().perform(peer).await?;
+    persona.add(custodian.did()).perform(peer).await?;
+    persona.delegate(peer.did()).perform(peer).await?;
     Ok(custodian)
 }
 

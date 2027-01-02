@@ -19,10 +19,10 @@
 //! `dialog-capability`.
 
 mod hydrate;
-pub use hydrate::{Hydrate, HydrationLane, HydrationRequest, HydrationScheduler};
+pub use hydrate::{Hydrate, Hydration, HydrationLane, HydrationRequest, HydrationScheduler};
 
 mod routes;
-pub use routes::{Loan, Route, Routes, Routing};
+pub use routes::{Loan, Route, Routes, Routing, Served};
 
 use dialog_capability::Site;
 use dialog_peer_iroh::channel::{Channel, Connect};

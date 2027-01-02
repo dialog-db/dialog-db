@@ -46,6 +46,11 @@ impl Provider<ForkInvocation<Fs, Get>> for Fs {
                 let flight = simulation::begin(Traffic::ArchiveGet).await;
                 let result =
                     simulation::serve(Provider::<Get>::execute(&filesystem, capability)).await;
+                #[cfg(feature = "helpers")]
+                let result = match simulation::fails_get() {
+                    Some(error) => Err(error),
+                    None => result,
+                };
                 let bytes = match &result {
                     Ok(Some(block)) => block.len(),
                     _ => 0,
@@ -58,16 +63,21 @@ impl Provider<ForkInvocation<Fs, Get>> for Fs {
                     },
                 );
                 flight.complete(bytes).await;
-                match result {
-                    Ok(block) => Ok(block.map(Arc::new)),
-                    Err(error) => Err(error.to_string()),
+                // A test may hold this GET here, read but still in flight.
+                #[cfg(feature = "helpers")]
+                if let Some(park) = simulation::take_get_hold(&digest) {
+                    park.park(
+                        result
+                            .as_ref()
+                            .ok()
+                            .and_then(|block| block.as_ref().map(Vec::len)),
+                    )
+                    .await;
                 }
+                result.map(|block| block.map(Arc::new))
             })
             .await;
-        match outcome {
-            Ok(block) => Ok(block.map(|bytes| bytes.as_ref().clone())),
-            Err(message) => Err(ArchiveError::Storage(message)),
-        }
+        Ok(outcome?.map(|bytes| bytes.as_ref().clone()))
     }
 }
 

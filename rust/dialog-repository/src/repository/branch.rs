@@ -1,5 +1,7 @@
+use super::archive::routes::Tracked;
 use super::memory::Cell;
 use crate::rules::SharedRuleCache;
+use crate::rules::error::{Hydrated, RuleError};
 use crate::{CacheBudget, Ephemeral, RemoteFallback, ResolveError, Revision};
 use dialog_capability::Provider;
 use dialog_common::Blake3Hash as NodeHash;
@@ -16,11 +18,15 @@ use dialog_capability::{Capability, Did, Subject};
 use dialog_corpus::Changes;
 use dialog_corpus::DialogCorpusError;
 use dialog_corpus::Entity;
-use dialog_corpus::history::Origin;
-use dialog_corpus::history::{CausalityCache, ContextCache, RevisionRecord, TreeHistory, Version};
+use dialog_corpus::Value;
+use dialog_corpus::history::{
+    CausalityCache, ContextCache, RecordCache, RevisionRecord, TreeHistory, Version,
+};
+use dialog_corpus::history::{HistoryError, Origin};
 use dialog_corpus::tree::{CorpusCache, SpillCache};
 use dialog_corpus::{Exporter, Importer};
 use dialog_effects::authority::{Operator, OperatorExt as _};
+use dialog_query::DeductiveRule;
 use dialog_query::query::Application;
 use futures_util::lock::{Mutex as AsyncMutex, MutexGuard as AsyncMutexGuard};
 use std::collections::HashMap;
@@ -28,7 +34,11 @@ use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, Mutex, Weak};
 
 mod asset;
+pub(crate) mod induction;
 pub use asset::*;
+
+pub(crate) mod attributes;
+pub use attributes::{BranchAttributes, Declared, Revoked, SetAsideDeclaration};
 
 mod blob;
 pub use blob::*;
@@ -49,11 +59,17 @@ pub use delegation::*;
 mod download;
 pub use download::*;
 
+/// The merges a branch dropped, and their records.
+pub(crate) mod dropped;
+
 mod export;
 pub use export::*;
 
 mod fetch;
 pub use fetch::*;
+
+mod held_nowhere;
+pub use held_nowhere::*;
 
 mod import;
 pub use import::*;
@@ -74,6 +90,7 @@ pub use open::*;
 
 mod merge;
 mod migrate;
+pub(crate) mod missing;
 pub use migrate::*;
 mod pull;
 pub use pull::*;
@@ -104,9 +121,15 @@ mod subscription;
 pub use subscription::*;
 
 mod set_upstream;
+
+pub(crate) mod shown;
 pub use set_upstream::*;
+use shown::Shown;
 
 pub(crate) mod transaction;
+
+pub(crate) mod repair;
+pub(crate) mod twin;
 pub use transaction::*;
 
 pub(crate) mod upstream;
@@ -124,21 +147,157 @@ pub use upstream::*;
 mod integration_tests;
 
 #[cfg(test)]
+mod absent_field_tests;
+#[cfg(test)]
+mod asked_cycle_tests;
+#[cfg(test)]
+mod attributes_tests;
+#[cfg(test)]
+mod cause_match_tests;
+#[cfg(test)]
+mod cold_computed_join_tests;
+#[cfg(test)]
+mod cold_derived_join_tests;
+#[cfg(test)]
+mod cold_format_tests;
+#[cfg(test)]
+mod cold_join_tests;
+#[cfg(test)]
+mod cold_listing_tests;
+#[cfg(test)]
+mod cold_lookup_tests;
+#[cfg(test)]
+mod cold_merge_tests;
+#[cfg(test)]
+mod cold_number_join_tests;
+#[cfg(test)]
+mod cold_report_tests;
+#[cfg(test)]
+mod cold_retract_tests;
+#[cfg(test)]
+mod cold_scan_tests;
+#[cfg(test)]
+mod cold_unless_fact_tests;
+#[cfg(test)]
+mod cold_unless_tests;
+#[cfg(test)]
+mod cold_window_tests;
+#[cfg(test)]
+mod concept_layer_tests;
+#[cfg(test)]
+mod concept_number_tests;
+#[cfg(test)]
+mod cycle_growth_tests;
+#[cfg(test)]
+mod cycle_pick_tests;
+#[cfg(test)]
+mod cycle_type_tests;
+#[cfg(test)]
+mod cycle_way_tests;
+#[cfg(test)]
+mod damaged_tests;
+#[cfg(test)]
+mod derived_optional_tests;
+#[cfg(test)]
+mod derived_standing_tests;
+#[cfg(test)]
+mod derives_lookup_tests;
+#[cfg(test)]
 mod dictionary_election_tests;
+#[cfg(test)]
+mod dormancy_tests;
+#[cfg(test)]
+mod effect_label_tests;
+#[cfg(test)]
+mod elected_number_tests;
+#[cfg(test)]
+mod endless_rule_tests;
 #[cfg(test)]
 mod entity_column_tests;
 #[cfg(test)]
+mod entry_rewrite_tests;
+#[cfg(test)]
+mod equality_sides_tests;
+#[cfg(test)]
+mod first_entry_rule_tests;
+#[cfg(test)]
+mod first_fact_tests;
+#[cfg(test)]
+mod first_pull_tests;
+#[cfg(test)]
+mod format_tests;
+#[cfg(test)]
+mod handles_tests;
+#[cfg(test)]
 mod head_type_tests;
+#[cfg(test)]
+mod held_nowhere_tests;
+#[cfg(test)]
+mod import_tests;
 #[cfg(test)]
 mod isolation_tests;
 #[cfg(test)]
+mod kept_plan_tests;
+#[cfg(test)]
 mod keyed_probe_tests;
+#[cfg(test)]
+mod keyed_read_tests;
 #[cfg(test)]
 mod keys_tests;
 #[cfg(test)]
+mod laid_conclusion_tests;
+#[cfg(test)]
+mod laid_refusal_tests;
+#[cfg(test)]
+mod last_across_layers_tests;
+#[cfg(test)]
+mod layer_rules_tests;
+#[cfg(test)]
+mod list_rule_tests;
+#[cfg(test)]
+mod listed_cases_tests;
+#[cfg(test)]
+mod live_recursion_tests;
+#[cfg(test)]
 mod log_tests;
 #[cfg(test)]
+mod long_recursion_tests;
+#[cfg(test)]
+mod long_rule_tests;
+#[cfg(test)]
+mod lookup_by_value_tests;
+#[cfg(test)]
+mod malformed_tests;
+#[cfg(test)]
+mod many_negated_tests;
+#[cfg(test)]
+mod many_touched_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod migrate_once_tests;
+#[cfg(test)]
+mod missed_cycle_race_tests;
+#[cfg(test)]
+mod missed_cycle_tests;
+#[cfg(test)]
+mod named_layer_tests;
+#[cfg(test)]
+pub(crate) mod nested_value_tests;
+#[cfg(test)]
+mod never_holds_tests;
+#[cfg(test)]
+mod one_relation_twice_tests;
+#[cfg(test)]
 mod optional_field_tests;
+#[cfg(test)]
+mod optional_layer_tests;
+#[cfg(test)]
+mod other_attribute_tests;
+#[cfg(test)]
+mod outgrown_value_tests;
+#[cfg(test)]
+mod overlay_standing_tests;
+#[cfg(test)]
+mod own_field_tests;
 #[cfg(test)]
 mod paging_tests;
 #[cfg(test)]
@@ -153,33 +312,125 @@ mod premise_maintenance_tests;
 ))]
 mod read_amplification;
 #[cfg(test)]
+mod read_deduced_tests;
+#[cfg(test)]
+mod recursion_round_tests;
+#[cfg(test)]
+mod registry_level_tests;
+#[cfg(test)]
+mod repeated_term_tests;
+#[cfg(test)]
 mod report_tests;
+#[cfg(test)]
+mod reserved_names_tests;
+#[cfg(test)]
+mod retract_cell_tests;
+#[cfg(test)]
+mod reused_read_tests;
+#[cfg(test)]
+mod review_port_a_2_tests;
+#[cfg(test)]
+mod review_port_a_3_tests;
+#[cfg(test)]
+mod review_port_a_4_tests;
+#[cfg(test)]
+mod review_port_a_5_tests;
+#[cfg(test)]
+mod review_port_a_6_tests;
+#[cfg(test)]
+mod review_port_a_7_tests;
+#[cfg(test)]
+mod review_port_a_tests;
+#[cfg(test)]
+pub(crate) mod rewritten_fact_tests;
+#[cfg(test)]
+mod rival_write_tests;
+#[cfg(test)]
+mod rule_arrival_tests;
 #[cfg(test)]
 mod rule_cause_layer_tests;
 #[cfg(test)]
+mod rule_dispatch_tests;
+#[cfg(test)]
 mod rule_field_identity_tests;
 #[cfg(test)]
+mod rule_fold_tests;
+#[cfg(test)]
 mod rule_layer_tests;
+#[cfg(test)]
+mod rule_report_tests;
+#[cfg(test)]
+mod rule_type_name_tests;
+#[cfg(test)]
+mod rule_writes_migration_tests;
+#[cfg(test)]
+mod rule_writes_tests;
+#[cfg(test)]
+mod second_body_tests;
 #[cfg(test)]
 mod segment_tests;
 #[cfg(test)]
 mod session_retraction_tests;
 #[cfg(test)]
+mod set_aside_tests;
+#[cfg(test)]
+mod several_written_tests;
+#[cfg(test)]
+mod source_map_tests;
+#[cfg(test)]
 mod storable_rule_tests;
+#[cfg(test)]
+mod stored_pick_tests;
+#[cfg(test)]
+mod stored_premise_order_tests;
 #[cfg(test)]
 mod stratum_succession_tests;
 #[cfg(test)]
 mod stray_entry_tests;
 #[cfg(test)]
+mod subscribe_deduced_tests;
+#[cfg(test)]
+mod subscribe_number_tests;
+#[cfg(test)]
 mod subscribe_rule_tests;
 #[cfg(test)]
 mod supplied_tests;
 #[cfg(test)]
+mod syntax_rule_tests;
+#[cfg(test)]
+mod tied_beyond_floats_tests;
+#[cfg(test)]
+mod twin_tests;
+#[cfg(test)]
 mod typed_read_tests;
+#[cfg(test)]
+mod typed_recursion_tests;
+#[cfg(test)]
+mod typed_rules_tests;
 #[cfg(test)]
 mod undecodable_tests;
 #[cfg(test)]
+mod unfit_value_tests;
+#[cfg(test)]
+mod unmet_bounds_tests;
+#[cfg(test)]
 mod unparsed_key_tests;
+#[cfg(test)]
+mod unread_record_tests;
+#[cfg(test)]
+mod unsaid;
+#[cfg(test)]
+mod untriggered_effect_tests;
+#[cfg(test)]
+mod upgrade_keyed_tests;
+#[cfg(test)]
+mod upgrade_unsettled_tests;
+#[cfg(test)]
+mod variable_relation_tests;
+#[cfg(test)]
+mod waiting_key_tests;
+#[cfg(test)]
+mod whole_cycle_tests;
 
 /// Type alias for the search tree index.
 pub type Index = dialog_corpus::Index;
@@ -198,6 +449,9 @@ pub struct Branch {
     /// The revision whose tree each sync base in `tracking` is, written
     /// after it (see `upstream::Bases`). Replica-local.
     bases: Cell<upstream::Bases>,
+    /// The merges this branch dropped, whose records its next revisions
+    /// carry.
+    dropped: dropped::Dropped,
     /// The induction watermark: the last revision through which
     /// inductive rules evaluated on this replica. A transaction commit
     /// catches up over `(watermark, head]` before processing its own
@@ -207,6 +461,9 @@ pub struct Branch {
     /// `None` (never induced) adopts the current head *without*
     /// retroactive firing.
     induction: Cell<Revision>,
+    /// What the rules have yet to run over in the durable layers, though
+    /// the watermark has moved past it. Replica-local.
+    owed: induction::OwedCell,
     /// Node cache for tree reads: this repository's view of the one the
     /// environment holds (see [`HeldCaches`](crate::HeldCaches)), carried as
     /// a shared handle into every `Select`'s tree, so blocks read by one
@@ -232,6 +489,12 @@ pub struct Branch {
     /// the caches; every change mints an instant subscriptions
     /// maintain from. See [`Ephemeral`].
     overlay: Ephemeral,
+    /// What makes a write show in the head and in the memory layers at
+    /// once. See [`Shown`].
+    shown: Shown,
+    /// The tree a live query of this handle walked whole, from nothing. See
+    /// [`Walked`](subscription::Walked).
+    walked: subscription::Walked,
     /// Shared plan cache for the deductive rules resolved on this branch,
     /// keyed by content-addressed `(rule, adornment)`. Handed to each
     /// per-query `ConceptRules` assembly so a re-assembled rule set reuses
@@ -259,7 +522,7 @@ pub struct Branch {
     /// hit spares the tree read, the decode, and the Ed25519
     /// verification that otherwise run on every ancestry step (skip
     /// extension, context walks, causality).
-    record_cache: dialog_search_tree::Cache<Version, RevisionRecord>,
+    record_cache: RecordCache,
     /// Shared memo of trees rewritten under the band this release writes
     /// (see `branch::migrate::aligned`), keyed by the root of the tree
     /// an earlier release laid out, holding the root of its rewrite. A
@@ -292,8 +555,8 @@ pub struct Branch {
     layer_metadata_cache: LayerMetadataMemo,
     /// Which address answered last, per peer, as the host's connection to
     /// it records it. Filled when the branch resolves its upstreams, and
-    /// shared by every clone, so a remote built from a route fails over
-    /// as the host's connection does rather than starting afresh.
+    /// shared by every handle of the branch, so a remote built from a route
+    /// fails over as the host's connection does rather than starting afresh.
     answers: Answers,
     /// Where the environment this branch was opened through hydrates its
     /// subject's blocks from: the branch registered there when it opened
@@ -309,6 +572,53 @@ pub struct Branch {
 /// Which address answered last, per peer: the record each of the host's
 /// connections keeps, collected as a branch connects.
 pub(crate) type Answers = Arc<Mutex<HashMap<Entity, Arc<AtomicUsize>>>>;
+
+/// Refuses a head held in `cell` that this release cannot read
+/// ([`Revision::readable`]): a newer release wrote it, and its tree is not
+/// read here. Nothing is read or written for a refused head.
+pub(crate) fn readable(cell: &Cell<Revision>) -> Result<(), ResolveError> {
+    cell.inspect(readable_head).unwrap_or(Ok(()))
+}
+
+/// Refuses `head` when this release cannot read it.
+pub(crate) fn readable_head(head: &Revision) -> Result<(), ResolveError> {
+    head.readable().map_err(unreadable)
+}
+
+/// Resolve the head `cell` holds, refusing one this release cannot read
+/// ([`Revision::readable`]) without taking it: the head is checked before
+/// it enters the cell, so no handle ever holds a refused head, and a read
+/// or commit through one later is refused again rather than reading the
+/// newer tree. Every resolve into a branch handle's head cell goes through
+/// here, and a write that waits for the head it finds lands with it
+/// ([`Shown::found`]).
+pub(crate) async fn resolve_readable<Env>(
+    cell: &Cell<Revision>,
+    shown: &Shown,
+    env: &Env,
+) -> Result<(), ResolveError>
+where
+    Env: Provider<memory::Resolve>,
+{
+    let show = |read: &mut dyn FnMut()| {
+        shown.found(|| {
+            read();
+            cell.content()
+        })
+    };
+    cell.resolve().perform_as(env, readable_head, show).await
+}
+
+/// The error a head this release does not read is refused with.
+pub(crate) fn unreadable(error: HistoryError) -> ResolveError {
+    match error {
+        HistoryError::NewerFormat { level, reads_up_to } => {
+            ResolveError::NewerFormat { level, reads_up_to }
+        }
+        HistoryError::UnknownField { code } => ResolveError::UnknownField { code },
+        other => ResolveError::MalformedHead(other.to_string()),
+    }
+}
 
 /// Every place content a branch tracking `tracked` holds by reference may
 /// live, in the order to try them: the routes at a peer among its pulls and
@@ -378,6 +688,13 @@ pub(crate) struct Writer {
     /// from the issuer alone that such a head is its own writer's doing;
     /// this record can.
     adopted: Mutex<Option<Version>>,
+    /// What the branch's head names and none of its remotes holds, as the
+    /// bases cell was last read or written through any handle: each handle
+    /// caches the cell for itself, and a value one of them set aside is set
+    /// aside for all.
+    held_nowhere: Mutex<Arc<Listed>>,
+    /// Where the branch's blocks come from, as any handle last learned it.
+    tracked: Tracked,
 }
 
 impl Writer {
@@ -385,7 +702,15 @@ impl Writer {
         Self {
             lock: AsyncMutex::new(()),
             adopted: Mutex::new(None),
+            held_nowhere: Mutex::default(),
+            tracked: Tracked::default(),
         }
+    }
+
+    /// Where the branch's blocks come from: one record for every handle,
+    /// told by each what its tracking cell is answered.
+    pub(crate) fn tracked(&self) -> &Tracked {
+        &self.tracked
     }
 
     /// The writer of the branch `key` names among `writers`, shared with
@@ -414,6 +739,22 @@ impl Writer {
     /// must not take it again.
     pub(crate) async fn lock(&self) -> AsyncMutexGuard<'_, ()> {
         self.lock.lock().await
+    }
+
+    /// What the branch's head names and none of its remotes holds.
+    pub(crate) fn held_nowhere(&self) -> Arc<Listed> {
+        self.held_nowhere
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone()
+    }
+
+    /// Take `list` for what is held nowhere.
+    pub(crate) fn list_held_nowhere(&self, list: &[SetAside]) {
+        *self
+            .held_nowhere
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner()) = Arc::new(Listed::from(list));
     }
 
     /// The head the writer's last pull landed, if any.
@@ -528,6 +869,16 @@ impl Branch {
     /// persists. See [`Ephemeral`].
     pub fn overlay(&self) -> &Ephemeral {
         &self.overlay
+    }
+
+    /// What a write is shown under, and a poll takes its state under.
+    pub(crate) fn shown(&self) -> &Shown {
+        &self.shown
+    }
+
+    /// The tree a live query walked whole, from nothing.
+    pub(crate) fn walked(&self) -> &subscription::Walked {
+        &self.walked
     }
 
     /// Returns the current revision of this branch, or `None` if the branch
@@ -661,11 +1012,6 @@ impl Branch {
         &self.routes
     }
 
-    /// Which address answered last, per peer, as this branch has connected.
-    pub(crate) fn answers(&self) -> &Answers {
-        &self.answers
-    }
-
     /// Every upstream, pulled from or pushed to.
     pub fn upstreams(&self) -> Upstreams {
         self.pulls()
@@ -673,6 +1019,15 @@ impl Branch {
             .chain(self.pushes().iter())
             .cloned()
             .collect()
+    }
+
+    /// Whether this branch pulls from or pushes to a branch at a peer, one
+    /// that could not be resolved included.
+    pub(crate) fn has_remote(&self) -> bool {
+        let upstreams = self.upstreams();
+        upstreams
+            .iter()
+            .any(|upstream| !matches!(upstream, Upstream::Local { .. }))
     }
 
     /// What this branch's tracking cell holds.
@@ -691,7 +1046,6 @@ impl Branch {
     }
 
     /// This branch's bases cell.
-    #[cfg(test)]
     pub(crate) fn bases(&self) -> &Cell<upstream::Bases> {
         &self.bases
     }
@@ -711,9 +1065,29 @@ impl Branch {
     where
         Env: Provider<memory::Resolve> + ConditionalSync,
     {
-        self.revision.resolve().perform(env).await?;
+        resolve_readable(&self.revision, &self.shown, env).await?;
         self.tracking.resolve().perform(env).await?;
         self.bases.resolve().perform(env).await?;
+        self.load_dropped();
+        self.load_held_nowhere();
+        Ok(())
+    }
+
+    /// Take the head another writer moved under a commit of this handle, for
+    /// the commit to try again on, with the records that writer kept of the
+    /// merges it dropped: it may write under this handle's own identity from
+    /// another process, and then this handle's next revision has them to
+    /// carry. It saved them before the head that won, so they are read after
+    /// the head: read before it, they could miss those of a head that moved
+    /// in between. Both reads are of this replica's own storage.
+    pub(crate) async fn catch_up<Env>(&self, env: &Env) -> Result<(), ResolveError>
+    where
+        Env: Provider<memory::Resolve> + ConditionalSync,
+    {
+        resolve_readable(&self.revision, &self.shown, env).await?;
+        self.bases.resolve().perform(env).await?;
+        self.load_dropped();
+        self.load_held_nowhere();
         Ok(())
     }
 
@@ -791,7 +1165,11 @@ impl Branch {
 
     /// Import facts into this branch from the given importer.
     ///
-    /// Each fact read from the importer is committed as an assertion.
+    /// What [`export`](Self::export) wrote goes back in, rules and other
+    /// definitions among it. The file is not trusted: what a commit would not
+    /// take from an application, or not install as a rule, stays out, the rest
+    /// goes in as one commit, and [`ImportedFacts::left_out`] says what stayed
+    /// out and why.
     pub fn import<I: Importer>(&self, importer: I) -> Import<'_, I> {
         Import::new(self, importer)
     }
@@ -824,6 +1202,8 @@ impl Branch {
             rewrites: self.rewrite_cache.clone(),
             spine: self.spine.clone(),
             metadata: self.layer_metadata_cache.clone(),
+            owed: self.owed.clear(),
+            dropped: self.dropped.clone(),
             limits: self.cache_limits,
         }
     }
@@ -844,8 +1224,27 @@ impl Branch {
         &self.induction
     }
 
+    /// What the inductive rules owe the durable layers.
+    pub(crate) fn owed(&self) -> &induction::OwedCell {
+        &self.owed
+    }
+
     pub(crate) fn rule_cache(&self) -> SharedRuleCache {
         self.rule_cache.clone()
+    }
+
+    /// The rule that `body` is, a value this branch holds as the definition of
+    /// `entity`; or why it is none that deduces here. A read of the branch
+    /// compiles the same rules, and each is compiled once for both, and for
+    /// every branch of an environment. Whether the branch holds it is for the
+    /// caller to know.
+    pub fn rule_of(&self, entity: &Entity, body: &Value) -> Result<DeductiveRule, RuleError> {
+        match self.rule_cache.judged(entity, body)? {
+            Hydrated::Deductive(rule) => Ok(rule),
+            _ => Err(RuleError::Undecodable {
+                reason: "it is not a rule that deduces".into(),
+            }),
+        }
     }
 
     /// A shared handle to this branch's deductive-rule plan cache.
@@ -874,7 +1273,7 @@ impl Branch {
     }
 
     /// A shared handle to this branch's verified-record memo.
-    pub(crate) fn records(&self) -> dialog_search_tree::Cache<Version, RevisionRecord> {
+    pub(crate) fn records(&self) -> RecordCache {
         self.record_cache.clone()
     }
 

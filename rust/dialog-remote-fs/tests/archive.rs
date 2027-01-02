@@ -281,3 +281,79 @@ async fn it_joins_concurrent_gets_within_a_vault_only() -> Result<()> {
     );
     Ok(())
 }
+
+/// A GET every caller abandoned does not answer the next GET of its block.
+///
+/// The site joins concurrent GETs of one block, and a walk that fails on
+/// one node drops its reads of the others. A GET dropped after its read
+/// found the block absent, but before it answered, is uploaded past, and
+/// the next GET of the block must find it. When the site held its GETs
+/// strongly (`Flight`), the abandoned GET stayed joinable, the next GET
+/// joined it, and it answered the absence it had read before the upload.
+///
+/// The abandoned GET is caught in flight by a hold, not by polling: it
+/// reads, reports the absence, and parks until released. This is the
+/// ordering that exposes a stale join; a GET dropped before its read
+/// would, joined, read after the upload and find the block either way.
+#[dialog_common::test]
+async fn it_does_not_answer_an_abandoned_get_after_an_upload() -> Result<()> {
+    use dialog_remote_fs::simulation;
+    use futures_util::future::{Either, select};
+
+    let env = setup().await;
+    let site = dialog_remote_fs::Fs::default();
+    let content = format!("uploaded late {}", dialog_storage::unique_name("block")).into_bytes();
+    let digest = Blake3Hash::hash(&content);
+    let get = || {
+        helpers::perform_through(
+            &site,
+            env.subject
+                .clone()
+                .reader()
+                .archive()
+                .catalog("index")
+                .get(digest.clone())
+                .fork(&env.address),
+        )
+    };
+
+    // Drive one GET until it has read the vault and found nothing there,
+    // then abandon it while it is parked, still in flight.
+    let mut hold = simulation::hold_get(&digest);
+    let abandoned = Box::pin(get());
+    let read = Box::pin(hold.read());
+    let abandoned = match select(abandoned, read).await {
+        Either::Right((found, abandoned)) => {
+            assert_eq!(found, None, "nothing is uploaded yet");
+            abandoned
+        }
+        Either::Left((answered, _)) => {
+            panic!("a held GET does not answer before its release: {answered:?}")
+        }
+    };
+    drop(abandoned);
+
+    helpers::perform_through(
+        &site,
+        env.subject
+            .clone()
+            .writer()
+            .archive()
+            .catalog("index")
+            .put(content.clone())
+            .fork(&env.address),
+    )
+    .await??;
+
+    // Free the abandoned GET to answer its absence, should anything still
+    // hold it, before the next GET of the block.
+    hold.release();
+
+    let found = get().await??;
+    assert_eq!(
+        found,
+        Some(content),
+        "a GET after the upload finds the block"
+    );
+    Ok(())
+}

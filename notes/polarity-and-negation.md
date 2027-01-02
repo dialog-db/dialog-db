@@ -1,10 +1,10 @@
 # Polarity: negation and the type narrowing
 
 > Design note. Records the polarity discipline adopted for rule-level
-> type narrowing, the reasoning behind each direction, and the part
-> that remains an open judgment call. User-facing behavior is
+> type narrowing and the reasoning behind each direction.
+> User-facing behavior is
 > summarized in `notes/guide.md`; this note is the
-> rationale and the uncertainty.
+> rationale.
 
 Rule-level inference computes, per variable, the meet of the kinds of
 every slot the variable appears in. The result is read as an
@@ -37,46 +37,42 @@ meaning of rules.
 
 `TypeEnv::infer` therefore skips `Premise::Unless` entirely.
 
-## Direction 2: positive narrowing does not flow into negated subqueries
+## Direction 2: the types of the premises outside hold under `unless`
 
-Implemented (`apply_types` rewrites positive premises only), but this
-direction is a judgment call rather than a theorem, and is worth
-revisiting when checked execution lands.
+A read of a field that holds one value chooses among the values of the type
+it reads: the newest text of a field read as text, though a keyword is newer.
+So the type of a read decides what it answers, and a premise under `unless`
+has to be read as of the type it would have outside it:
 
-The case for keeping it out (the current choice):
+```clojure
+; :k/p of ?x: "done", then the keyword :done, which is newer
+(_ :c/label* ?v) (?x :k/p ?v)            ; ?v is a text: :k/p holds "done"
+(_ :c/label* ?v) (unless (?x :k/p ?v))   ; so this fails for "done"
+```
 
-- A negated subquery is a hypothetical question evaluated against its
-  own slots; typing it from the surrounding rule makes its meaning
-  depend on context that its author cannot see at the premise level.
-- Today, narrowed kinds influence behavior only through the optional
-  lookup demotion, and a `Maybe` cannot appear under `unless` (the
-  analyzer rejects it), so stamping positive kinds into negations has
-  no behavioral effect. Inert rewrites are pure hygiene risk: they
-  create the appearance that something depends on them.
-- Under future *checked* execution (kinds enforced at bind time,
-  dialog-db-48 and beyond), a stamped kind inside a negation would
-  become load-bearing: "no matching row" could turn into a type
-  error path inside the inner query depending on what the positive
-  body happened to prove. Keeping negations self-typed keeps their
-  failure mode singular.
+Without the type the second would choose among all the values of `:k/p`, find
+`:done`, and hold for the row the first holds for. The criterion is that a
+premise and the same premise under `unless` part the rows: each row of the
+premises beside them is kept by one of the two and by one alone.
 
-The case for letting it flow in (the road not taken, for now):
+`read_under_unless` in `rust/dialog-query/src/planner/plan.rs` gives a read
+under `unless` the type its variable has from the premises outside:
 
-- Matching is by equality. If the positive body proves `?x : String`
-  in every surviving row, then any fact the negated lookup matches
-  against `?x` necessarily holds a `String` value, so stamping
-  `String` onto the negated slot is sound and could let a future
-  optimizer pick a tighter index range for the inner probe.
-- The asymmetry ("the negation sees the variable's *bindings* at
-  evaluation time but not its *type* at analysis time") is real and
-  slightly odd. Evaluation already leaks the positive context into
-  the negation through the row itself.
+- A read with no type of its own takes that type.
+- One with a type of its own takes what both hold.
+- A number the two read in ways of their own (a `natural` and a `float`)
+  keeps the way each reads it, and the two meet by value, as two reads
+  outside `unless` do.
+- A variable an equality ties to a constant is of that constant's type, as
+  with the constant written in its place.
 
-Resolution for now: soundness does not require the flow, hygiene
-mildly argues against it, and the optimization it would enable does
-not exist yet. Revisit when checked binds or index-range narrowing
-make the inner typing matter; the change is localized to
-`apply_types`.
+This does not touch the first direction. What stands under `unless` still
+gives its variables no type outside.
+
+The type was kept out at first, on the ground that it had no effect there and
+that a negated premise should mean the same wherever it is written. The first
+stopped being so when reads began to choose by type, and the second gives an
+`unless` that does not say the opposite of its premise.
 
 ## Related settled points
 

@@ -28,14 +28,13 @@ It has (or aims to have) the following properties:
 
 **Dialog** is in active development and should be considered experimental in nature.
 
-Expect fundamental details to break over time (binary encoding, index construction etc.). At this stage, we cannot offer any promise of a path to migrate old versions of the database forward as breaking changes are landed.
+Expect fundamental details to break over time (binary encoding, index construction etc.). What a release does with the data of an older one is said in the [changelog](./CHANGELOG.md), under "Compatibility and migration".
 
 ## Project Layout
 
 - **[`./guide`](/guide)**: _How Dialog Works_, a guided tour of the design from facts to sync, published at <https://dialog.foundation/guide/>.
 - **[`./site`](/site)**: the <https://dialog.foundation> landing page.
 - **[`./rust`](/rust)**: the core implementation of Dialog.
-- **[`./typescript`](/typescript)**: packages for using Dialog in TypeScript and/or React.
 - **[`./adr`](/adr)**: architectural design records
 - **[`./notes`](/notes)**: informal notes about Dialog or adjacent topics
 
@@ -47,7 +46,7 @@ This project encodes a comprehensive development environment via [Nix flakes]. I
 nix develop
 ```
 
-From a suitable development environment, you can build using standard Rust and Node.js tooling. For example: `cargo test` will run the full Rust test suite for your native target.
+From a suitable development environment, you can build using standard Rust tooling. For example: `cargo test` will run the full Rust test suite for your native target.
 
 ## License
 

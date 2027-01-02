@@ -1,5 +1,7 @@
 # How Dialog Works
 
+> This guide describes Dialog 0.6. [The releases](https://github.com/dialog-db/dialog-db/releases) say whether it is out in full or as a candidate to try. If you use 0.5, read [the guide as it was for 0.5.1](https://github.com/dialog-db/dialog-db/blob/v0.5.1/guide/src/SUMMARY.md) instead: the notation is new in 0.6, and several chapters differ.
+
 Dialog is an embeddable database for local-first software. Every peer, such as a laptop or a phone, keeps its own working copy of each repository it uses, called a replica. An app reads and writes its replica directly, with no server in the way. When two replicas can both reach a storage service they share, they exchange what changed through it and end up agreeing.
 
 This guide follows one piece of data through the whole system. It starts when an app writes a fact, follows that fact into a sorted tree of keys and down to the bytes on disk, and then carries it to another device, where it is merged and queried. Each chapter picks up where the previous one left off.
@@ -49,10 +51,22 @@ The same list appears in every chapter, so the same facts, keys and hashes turn 
 3. [The Search Tree](./tree.md): how sorted keys are cut into nodes so that equal data gives equal trees.
 4. [Nodes](./nodes.md): the bytes of a single node, and how a node says how to read itself.
 5. [Blocks and Storage](./storage.md): content addressing, and where blocks live.
-6. [Commits and History](./history.md): versions, the log inside the tree, and signed heads.
-7. [Identity and Capabilities](./identity.md): who may read and write, and how a remote peer checks.
-8. [Sync](./sync.md): how Alice's and Bob's replicas converge.
-9. [Queries](./queries.md): how an app asks questions of all this.
+6. [One File per Space](./file.md): how a device keeps a space in one file.
+7. [Commits and History](./history.md): versions, the log inside the tree, and signed heads.
+8. [Identity and Capabilities](./identity.md): who may read and write, and how a remote peer checks.
+9. [Sync](./sync.md): how Alice's and Bob's replicas converge.
+10. [The Data Model](./model.md): the grocery list as an app, begun: concepts, questions, and rules that derive what follows from what was written.
+11. [Queries](./queries.md): what a question can say, and how Dialog answers one.
+12. [Commands](./commands.md): how an app asks for a change, and how the list says what the request means.
+13. [The View](./view.md): the page as one more thing derived from the facts, and how a change comes back as one edit.
+14. [Pages by Address](./routes.md): a page for each shop, an address for each page, and how an address finds its page.
+15. [Sharing the List](./sharing.md): personas, profiles and peers, what reaches Alice, and what two people writing at once come to.
+16. [Layers](./layers.md): facts that stay on one device, and a rule that reads them beside the shared list.
+17. [Channels](./channels.md): where a command is and how long it lasts, and how the list asks something of the world outside.
+18. [When Both Change Something](./converging.md): what two people writing one thing at once come to, and how the data model decides it.
+19. [Joining Two Apps](./adapting.md): another app's facts joined to the list by rules, and choosing what an item is.
+20. [Definitions](./definitions.md): how a concept, a rule and a view get from text to what Dialog stores.
+21. [Metaprogramming](./metaprogramming.md): how the text of a definition is facts too, and how a rule gives the notation a new form.
 
 <div class="aside">
 

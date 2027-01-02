@@ -72,12 +72,12 @@ pub async fn record<Env: RegistryEnv>(
 }
 
 /// Record in `state` the key of the repository `subject`, sealed to
-/// `account`: a principal whose key is held sealed, the way tonk keeps
+/// `persona`: a principal whose key is held sealed, the way tonk keeps
 /// custody.
 pub async fn seal<Env: RegistryEnv>(
     state: &Branch,
     subject: &Did,
-    account: &Did,
+    persona: &Did,
     sealed: Vec<u8>,
     env: &Env,
 ) -> Result<(), SpaceError> {
@@ -85,7 +85,7 @@ pub async fn seal<Env: RegistryEnv>(
         state,
         subject,
         SPACE,
-        secrets::sealed_message(account, sealed),
+        secrets::sealed_message(persona, sealed),
         env,
     )
     .await

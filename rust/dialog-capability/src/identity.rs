@@ -10,16 +10,20 @@
 
 mod entity;
 mod error;
+mod format;
 mod revision;
 mod uri;
 
 #[cfg(test)]
 mod construction_tests;
 #[cfg(test)]
+mod format_tests;
+#[cfg(test)]
 mod label_tests;
 
 pub use entity::*;
 pub use error::*;
+pub use format::*;
 pub use revision::*;
 pub use uri::*;
 

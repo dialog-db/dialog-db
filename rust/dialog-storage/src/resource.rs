@@ -50,4 +50,19 @@ pub trait Resource<Address>: Sized {
     {
         Self::open(address).await
     }
+
+    /// Whether anything stands at the given address, a whole resource or
+    /// what is left of one: a directory with some of its files, or none.
+    /// It creates nothing.
+    ///
+    /// [`load`](Resource::load) answers that a resource is absent both
+    /// where nothing stands and where a part it needs is missing, and this
+    /// tells the two apart. The default says that nothing does, which is
+    /// right for a backend whose stores are not copied piece by piece.
+    async fn occupied(_address: &Address) -> Result<bool, Self::Error>
+    where
+        Address: ConditionalSync,
+    {
+        Ok(false)
+    }
 }

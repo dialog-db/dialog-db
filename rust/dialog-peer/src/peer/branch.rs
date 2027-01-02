@@ -30,7 +30,7 @@ use dialog_effects::blob::{Import as BlobImport, Read as BlobRead};
 use dialog_effects::branch::{self as branch_fx, BranchError, BranchRecord};
 use dialog_effects::memory::{MemoryError, Publish, Resolve, Retract};
 use dialog_effects::method;
-use dialog_repository::registry::{active, forget, list, record, switch};
+use dialog_repository::registry::{SwitchError, active, forget, list, record, switch};
 use dialog_repository::schema::{Branch as BranchConcept, Replica};
 use dialog_repository::{
     Branch, LEGACY_EMPTY_ROOT, PublishError, REGISTRY, RemoteSite, RepositoryMemoryExt,
@@ -155,12 +155,22 @@ where
             // A branch points only at a revision whose signature holds and
             // whose tree this repository has: anything else points at
             // content nobody vouches for, or at nothing.
-            if revision.verify().is_err() {
-                return Err(BranchError::Refused {
-                    name,
-                    operation: "created",
-                    reason: "the revision's signature does not hold",
-                });
+            match revision.verify() {
+                Ok(()) => {}
+                Err(error) if error.is_other_release() => {
+                    return Err(BranchError::Refused {
+                        name,
+                        operation: "created",
+                        reason: "the revision was written by another release, and this one does not read it",
+                    });
+                }
+                Err(_) => {
+                    return Err(BranchError::Refused {
+                        name,
+                        operation: "created",
+                        reason: "the revision's signature does not hold",
+                    });
+                }
             }
             // The all-zero root is what releases before the tagged node
             // layout wrote for an empty tree; it names no node, and reads
@@ -356,7 +366,10 @@ where
         let operator = self.build_authority(subject);
         switch(&registry, &operator, branch, self)
             .await
-            .map_err(failed)?;
+            .map_err(|error| match error {
+                SwitchError::NotABranch(branch) => BranchError::NotABranch { branch },
+                SwitchError::Commit(error) => failed(error),
+            })?;
 
         Ok(())
     }
@@ -994,6 +1007,44 @@ mod tests {
         Ok(())
     }
 
+    /// A branch is not created at a revision at a format level past what
+    /// this release reads, and it says so rather than calling the
+    /// signature bad.
+    #[dialog_common::test]
+    async fn it_refuses_to_create_at_a_revision_in_a_newer_format() -> anyhow::Result<()> {
+        use dialog_capability::identity::{Fields, READS_UP_TO};
+        use dialog_effects::authority::Attest;
+
+        let (operator, profile) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &profile).await;
+        let did = repo.did();
+        let mut required = commit(&operator, &did, "main").await?;
+        required.format = Fields::at_level(READS_UP_TO + 1);
+        required.signature = Attest::new(required.payload()).perform(&operator).await?;
+
+        let created = Subject::from(did.clone())
+            .writer()
+            .branches()
+            .branch("required")
+            .create()
+            .revision(required)
+            .perform(&operator)
+            .await;
+        assert!(
+            matches!(
+                &created,
+                Err(BranchError::Refused {
+                    operation: "created",
+                    reason: "the revision was written by another release, and this one does not read it",
+                    ..
+                })
+            ),
+            "{created:?}"
+        );
+        assert_eq!(head(&operator, &did, "required").await?, None);
+        Ok(())
+    }
+
     /// A branch is created at a revision only if the repository holds its
     /// tree: one minted in another repository points at nothing here.
     #[dialog_common::test]
@@ -1135,7 +1186,7 @@ mod tests {
         let (operator, profile) = test_session_with_peer().await;
         let repo = test_repo(&operator, &profile).await;
         let did = repo.did();
-        let elsewhere: Entity = "did:key:zElsewhere".parse()?;
+        let elsewhere = dialog_repository::branch_of(&did, &did, "elsewhere");
 
         Subject::from(did.clone())
             .writer()
@@ -1145,6 +1196,40 @@ mod tests {
             .await?;
 
         assert_eq!(active(&operator, &did).await?, vec![elsewhere]);
+        Ok(())
+    }
+
+    /// An entity that is no branch's identity is refused by name, and the
+    /// active branch and the registry's head stay: 0.5 reads the label `A:`
+    /// as `a:` and cannot decode `on/click:` (#2401).
+    #[dialog_common::test]
+    async fn it_refuses_to_switch_to_what_is_no_branch() -> anyhow::Result<()> {
+        let (operator, profile) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &profile).await;
+        let did = repo.did();
+        let main = entity(&operator, &did, "main").await?;
+        let switch = |branch: &Entity| {
+            let branches = Subject::from(did.clone()).writer().branches();
+            branches.switch(branch.clone()).perform(&operator)
+        };
+        switch(&main).await?;
+        let before = head(&operator, &did, REGISTRY).await?;
+
+        let others = ["A:", "on/click:", "main:", "id:main", "did:web:tonk.dev"];
+        for given in others.into_iter().chain(["did:key:zElsewhere"]) {
+            let given: Entity = given.parse()?;
+            let refused = switch(&given).await;
+            assert!(
+                matches!(&refused, Err(BranchError::NotABranch { branch }) if *branch == given),
+                "{given}: {refused:?}"
+            );
+            assert_eq!(
+                active(&operator, &did).await?,
+                vec![main.clone()],
+                "{given}"
+            );
+            assert_eq!(head(&operator, &did, REGISTRY).await?, before, "{given}");
+        }
         Ok(())
     }
 

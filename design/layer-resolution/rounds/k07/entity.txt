@@ -1,0 +1,105 @@
+This is a reading-comprehension exercise about a small notation for a
+database of facts. Everything you need is in this file. Do the lettered
+tasks at the end. Your final reply is just the lettered answers.
+
+## Facts
+
+A fact is `(subject relation value)`. Variables start with `?`; `_`
+matches anything. An entity is written `todo:1`. An entity may lack any
+relation.
+
+A relation is declared with `claim`: its name, its value's type and the
+attribute it is stored under. A name that ends in `*` is a relation an
+entity has several values of: asserting a value adds it beside the
+others. A name with no `*` is a relation an entity has one value of:
+asserting a new value replaces the old one. The `*` is part of the name
+and is written wherever the relation is used.
+
+    ; A to-do's title, its status, and its tags.
+    (claim (todo:title text)                    {:the :app.todo/title})
+    (claim (todo:status [:todo :done])          {:the :app.todo/status})
+    (claim (todo:tag* text)                     {:the :app.todo/tag})
+
+Facts are read by naming the subject and its relations:
+`(?t todo:title ?x todo:status ?s)`. A read names only the relations it
+needs. Asking is written `select`: `(select (?t todo:title ?x))` answers
+every match, one answer a match.
+
+## Commands and rules
+
+A command is declared with `command`. Sending one is asserting it; it
+is transient, it triggers rules and is not kept.
+
+    (command (todo:create {:title text})             {:the :app.todo/create})
+    (command (todo:retitle {:todo entity :title text}) {:the :app.todo/retitle})
+    (command (todo:label {:todo entity :tag text})     {:the :app.todo/label})
+
+`assert` takes a head and then premises. The head is stored whenever the
+premises hold. `({:title ?x} :entity/from ?t)` is a premise that gives
+the entity derived from that record.
+
+    ; Creating a to-do makes one, to do.
+    (assert (?t todo:title ?x todo:status :todo)
+      (_ todo:create {:title ?x})
+      ({:title ?x} :entity/from ?t))
+
+    ; Retitling a to-do.
+    (assert (?t todo:title ?x)
+      (_ todo:retitle {:todo ?t :title ?x}))
+
+## Concepts
+
+A `concept` names a relation that is computed from its premises and
+never stored. Its head is one subject, a name, and a record.
+
+    ; The open to-dos, each with its title.
+    (concept (?t todo:open {:title ?x})
+      (?t todo:title ?x todo:status :todo))
+
+A concept's name follows the same rule as a claim's. With no `*`, the
+concept gives one record a subject, and the notation checks that: every
+value its record holds must be one a subject. A value read from a
+relation with `*` is several a subject, so the head either gathers them
+into one value, `(distinct ?tags)`, the set of them, or picks one of
+them, `(max ?tag)` or `(min ?tag)`. A concept whose name ends in `*`
+gives several records a subject, and may hold such a value as it is.
+
+    ; A to-do as one card: its title and the set of its tags.
+    (concept (?t todo:card {:title ?x :tags (distinct ?tags)})
+      (?t todo:title ?x todo:tag* (distinct ?tags)))
+
+## Tasks
+
+The space holds everything shown above, and no to-dos yet.
+
+A. Write the rule for the command `todo:label`: it gives the to-do the
+   tag.
+
+B. With your rule in place, these are sent, in this order:
+   `(_ todo:create {:title "Milk"})`, making the to-do T, then
+   `(_ todo:label {:todo T :tag "home"})`,
+   `(_ todo:label {:todo T :tag "urgent"})`,
+   `(_ todo:retitle {:todo T :title "Oat milk"})`.
+   List every fact about T the space stores afterwards.
+
+C. How many answers does `(select (?t todo:card ?card))` give for T, and
+   what are they?
+
+D. Write a concept that gives, for a to-do, one record for each of its
+   tags, holding the title and that tag. You choose its name.
+
+E. Someone submits this:
+
+    (concept (?t todo:summary {:title ?x :tag ?g})
+      (?t todo:title ?x todo:tag* ?g))
+
+   Is it accepted? If not, say why, and give two different ways to fix it.
+
+F. Write a rule: the command `todo:clear`, `{:todo entity}`, declared like
+   the others, sets a to-do's status to `:done`. Then say: if it is sent
+   twice for T, how many status facts does T have?
+
+G. In one sentence: what does a `*` at the end of a name tell you?
+
+H. How clear was the notation, from 1 (lost) to 5 (obvious)? What, if
+   anything, confused you? One or two sentences.

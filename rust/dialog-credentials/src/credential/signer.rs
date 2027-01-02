@@ -316,7 +316,7 @@ mod tests {
         let profile_did = profile.ed25519_did().to_string();
         let cred = SignerCredential::from(profile);
 
-        // The account seals knowing only the DID.
+        // The persona seals knowing only the DID.
         let sealed = profile_did
             .parse::<Ed25519Verifier>()
             .unwrap()

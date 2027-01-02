@@ -42,4 +42,45 @@ pub enum HistoryError {
     /// was missing from the local history.
     #[error("Incomplete history: {0}")]
     IncompleteHistory(String),
+
+    /// A head is at a format level past what this release reads: a newer
+    /// release wrote its tree in a format this one would misread, so it
+    /// is not taken. Upgrading dialog reads it.
+    #[error(
+        "This head needs format level {level}, and this release reads up to level {reads_up_to}; upgrade dialog to read it"
+    )]
+    NewerFormat {
+        /// The head's format level.
+        level: u64,
+        /// The highest level this release reads.
+        reads_up_to: u64,
+    },
+
+    /// A head carries a critical format field this release does not know,
+    /// so it cannot tell what its tree needs.
+    #[error(
+        "This head carries the critical format field {code:#x}, which this release does not know; upgrade dialog to read it"
+    )]
+    UnknownField {
+        /// The field's code.
+        code: u64,
+    },
+
+    /// A head is not of a shape this release writes, and says so by what it
+    /// carries: a field this release does not know, a key of another kind,
+    /// or no signature. Another release wrote it.
+    #[error("This head was written by another release of dialog: {0}")]
+    OtherRelease(String),
+}
+
+impl HistoryError {
+    /// Whether this refuses a head because another release wrote it, rather
+    /// than because it is damaged or forged. Such a head is sound to the
+    /// release that wrote it, so it is never set aside or replaced.
+    pub fn is_other_release(&self) -> bool {
+        matches!(
+            self,
+            Self::NewerFormat { .. } | Self::UnknownField { .. } | Self::OtherRelease(_)
+        )
+    }
 }

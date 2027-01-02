@@ -52,8 +52,8 @@ fn text(value: &str) -> String {
     format!("{:?}", Value::String(value.into()))
 }
 
-/// A branch declaring `session:a`, `session:b` and `memory:notes`, and a
-/// stack over it.
+/// A branch declaring `memory:notes`, and a stack over it. `session:a`
+/// and `session:b` need no declaration: each is made on its first write.
 async fn fixture<S: PeerSpace>(
     operator: &Peer<S, Session>,
     peer: &Peer<S>,
@@ -62,8 +62,6 @@ async fn fixture<S: PeerSpace>(
     let branch = repo.branch("main").open().perform(operator).await?;
     branch
         .transaction()
-        .assert(LayerDeclaration::new(session_a(), LayerType::Session))
-        .assert(LayerDeclaration::new(session_b(), LayerType::Session))
         .assert(LayerDeclaration::new(notes(), LayerType::Branch))
         .commit()
         .publish()
@@ -222,7 +220,7 @@ async fn stored<S: PeerSpace>(
 }
 
 /// A rule copying the `doc/title` `session:a` holds into `doc/copy` in
-/// the primary.
+/// the primary where it is not there.
 fn copy_rule() -> Result<InductiveRule> {
     Ok(serde_json::from_value(json!({
         "assert!": { "with": { "copy": {
@@ -235,6 +233,13 @@ fn copy_rule() -> Result<InductiveRule> {
             "where": {
                 "this": { "?": { "name": "this" } },
                 "title": { "?": { "name": "copy" } }
+            }
+        }],
+        "unless": [{
+            "assert": { "with": { "copy": { "the": "doc/copy", "as": "text:" } } },
+            "where": {
+                "this": { "?": { "name": "this" } },
+                "copy": { "?": { "name": "copy" } }
             }
         }]
     }))?)
@@ -277,9 +282,7 @@ async fn retracted_from_primary<S: PeerSpace>(
 /// The primary and `session:a` hold `x`, and one commit installs the rule
 /// copying `session:a`'s title and writes `w` into the primary under
 /// cardinality one, which succeeds the primary's `x`. The rule reads
-/// `session:a`'s `x` and copies it. The primary's `x` stays beside `w`:
-/// the write is settled against every layer's claims here, and it is
-/// dialog-db/dialog-db#1010 that settles it against the primary's alone.
+/// `session:a`'s `x`, which the write leaves, and copies it.
 async fn succeeded_in_primary<S: PeerSpace>(
     operator: &Peer<S, Session>,
     peer: &Peer<S>,
@@ -308,7 +311,7 @@ async fn succeeded_in_primary<S: PeerSpace>(
     );
     assert_eq!(
         stored(&branch, operator, "doc/title").await?,
-        vec![text("w"), text("x")]
+        vec![text("w")]
     );
     assert_eq!(
         read(&stack, operator, Some(&session_a())).await?,

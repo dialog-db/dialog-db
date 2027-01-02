@@ -13,12 +13,12 @@
 //!   would produce them, which is what lets the query layer's k-way
 //!   merge interleave this store with branch scans.
 //! - **Writes are set operations with the tree's semantics.** An
-//!   assert is idempotent, a replace supersedes the other values at
-//!   its `(entity, attribute)` cell, a retract removes the exact
-//!   triple. A retract of a fact the store does not hold is a
-//!   *tombstone* that hides the same fact in the lines beneath, which
-//!   is how a session shadows a committed fact without touching the
-//!   tree.
+//!   assert is idempotent, a replace supersedes the value of its type
+//!   that a read of its `(entity, attribute)` cell elects, a retract
+//!   removes the exact triple. A retract of a fact the store does not
+//!   hold is a *tombstone* that hides the same fact in the lines
+//!   beneath, which is how a session shadows a committed fact without
+//!   touching the tree.
 //! - **Every change is an instant.** A write that changes what readers
 //!   see mints one [`Instant`]: the facts that became readable, the
 //!   facts that stopped being readable, a sequence number, and a
@@ -37,19 +37,23 @@
 //! [`selector_range`]: dialog_corpus::tree::selector_range
 //! [`Branch::overlay`]: crate::Branch::overlay
 
+use std::borrow::Borrow;
 use std::cell::OnceCell;
 use std::collections::hash_map::Entry;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::iter::repeat_n;
 use std::ops::RangeInclusive;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use dialog_common::Blake3Hash;
+use dialog_corpus::history::Edition;
 use dialog_corpus::selector::Constrained;
 use dialog_corpus::tree::selector_range;
 use dialog_corpus::{
-    Cardinality, Changes, DialogCorpusError, Entity, EntityKey, Fact, Instruction, Key,
-    KeyViewConstruct, Relation, Selector, SortKey, Standing, Statement, Update, fact_index_keys,
-    selector_admits_key, sort_key,
+    Cardinality, Changes, Contender, DialogCorpusError, Entity, EntityKey, Fact, Instruction, Key,
+    KeyViewConstruct, Relation, Selector, Settled, SortKey, Standing, Statement, Update, Value,
+    Written, fact_index_keys, order_bytes, selector_admits_key, sort_key,
 };
 use dialog_search_tree::Manifest;
 use parking_lot::RwLock;
@@ -58,6 +62,7 @@ mod chunks;
 
 use chunks::Chunks;
 
+use crate::placement::refuse_unbuildable_layers;
 use crate::rules::is_rule_attribute;
 
 /// How many instants the ring retains. A subscription pinned further
@@ -71,8 +76,84 @@ const LOG_CAPACITY: usize = 1024;
 pub struct EphemeralRevision {
     /// Instants minted so far; zero for a store nothing has changed.
     pub sequence: u64,
-    /// `blake3(previous ‖ sequence ‖ delta)`, chained from zero.
+    /// `blake3(previous ‖ sequence ‖ delta)`, chained from zero. The delta
+    /// says of each fact whether it was stored or removed, or hidden
+    /// beneath the line or shown again, so two lines that hold different
+    /// facts do not have one hash.
     pub hash: Blake3Hash,
+}
+
+/// When a row of an ephemeral line was written: the number of the commit
+/// that wrote it, counted over the process. A row has no version, so this
+/// is what says which of two rows of a cell is the newer: a read of one
+/// value, and a write under cardinality one, take the row of the greater
+/// number, and of two rows with one number the one whose value wins an
+/// election's tie ([`Value::tiebreak`](dialog_corpus::Value::tiebreak)),
+/// as the tree does between two values of one revision.
+///
+/// A commit takes one number for every line it writes, however many
+/// writes, layers and ticks it has, so no order of the writes and no
+/// order of the layers changes what a read answers. One count serves
+/// every line, since a read across lines compares their rows. The number
+/// is compared and nothing else: no hash, export or answer carries it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Moment(u64);
+
+impl Moment {
+    /// The number of a write no commit has landed yet: past every row a
+    /// line holds, and equal among the writes of one transaction.
+    pub(crate) const PENDING: Self = Self(u64::MAX);
+
+    /// The number of a commit that lands now.
+    pub(crate) fn next() -> Self {
+        static COMMITS: AtomicU64 = AtomicU64::new(1);
+        Self(COMMITS.fetch_add(1, Ordering::Relaxed))
+    }
+
+    /// The number `rank` before this one, for a row that stood below
+    /// `rank` others of its cell when it was exported.
+    fn before(self, rank: usize) -> Self {
+        Self(self.0.saturating_sub(rank as u64))
+    }
+
+    /// The count, as a standing orders it.
+    pub(crate) fn count(self) -> u64 {
+        self.0
+    }
+}
+
+/// A fact a line holds, and when it was written.
+#[derive(Clone, Debug)]
+pub(crate) struct Row {
+    pub(crate) fact: Fact,
+    pub(crate) written: Moment,
+}
+
+impl Borrow<Fact> for Row {
+    fn borrow(&self) -> &Fact {
+        &self.fact
+    }
+}
+
+impl Row {
+    fn standing(&self) -> Standing {
+        Standing::new(Some((Edition::GENESIS, order_bytes(self.written.count()))))
+    }
+}
+
+/// `rows`, all of a cell, which stand at `standings`, as claims an election
+/// compares.
+fn contending<'a>(
+    rows: &'a [Row],
+    standings: &'a [Standing],
+) -> impl Iterator<Item = Contender<'a>> + Clone {
+    let rows = rows.iter().zip(standings);
+    rows.map(|(row, standing)| (&row.fact.is, Some(standing)))
+}
+
+/// Where each of `rows` stands.
+fn standings(rows: &[Row]) -> Vec<Standing> {
+    rows.iter().map(Row::standing).collect()
 }
 
 /// How a line holds one fact: stored in it, hidden beneath it by a
@@ -84,6 +165,8 @@ pub struct EphemeralRevision {
 pub struct Hold {
     stored: bool,
     hidden: bool,
+    /// When the stored copy was written; the zero number without one.
+    written: Moment,
 }
 
 impl Hold {
@@ -126,6 +209,10 @@ pub struct Instant {
 #[derive(Clone, Debug, Default)]
 pub struct Ephemeral {
     state: Arc<RwLock<State>>,
+    /// Whether this line is a branch's session store, which a stack
+    /// reads layer declarations from: one refuses a declaration no stack
+    /// can build ([`Ephemeral::session_store`]).
+    guarded: bool,
 }
 
 #[derive(Debug, Default)]
@@ -245,7 +332,7 @@ fn index_keys(fact: &Fact, manifest: &Manifest) -> [Key; 3] {
 /// it changes rather than the map.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Facts {
-    map: Chunks<Key, Fact>,
+    map: Chunks<Key, Row>,
     /// How many held facts each attribute has. A read names an
     /// attribute far more often than not, and most stores (a query's
     /// metadata, a session overlay) hold none of the ones it names, so
@@ -270,20 +357,41 @@ impl Facts {
             .contains_key(&EntityKey::from_fact(fact, &self.manifest).into_key())
     }
 
-    /// Hold `fact`. Returns whether it was not held before.
+    /// When the held copy of this exact triple was written.
+    fn written(&self, fact: &Fact) -> Option<Moment> {
+        self.map
+            .get(&EntityKey::from_fact(fact, &self.manifest).into_key())
+            .map(|row| row.written)
+    }
+
+    /// Hold `fact`, in a store whose rows have no order. Returns whether
+    /// it was not held before.
     pub(crate) fn insert(&mut self, fact: Fact) -> bool {
+        self.insert_at(fact, Moment::default())
+    }
+
+    /// Say that the held `fact` was written at `written`.
+    fn rewrite(&mut self, fact: &Fact, written: Moment) {
+        for key in index_keys(fact, &self.manifest) {
+            let fact = fact.clone();
+            self.map.insert(key, Row { fact, written });
+        }
+    }
+
+    /// Hold `fact`, written at `written`. Returns whether it was not held
+    /// before; one that was keeps the number it has.
+    fn insert_at(&mut self, fact: Fact, written: Moment) -> bool {
         let [entity, attribute, value] = index_keys(&fact, &self.manifest);
-        if self.map.contains_key(&entity) {
+        let the = fact.the.clone();
+        let row = Row { fact, written };
+        if !self.map.insert_absent(entity, row.clone()) {
             return false;
         }
         *Arc::make_mut(self.attributes.get_or_insert_default())
-            .entry(fact.the.clone())
+            .entry(the)
             .or_default() += 1;
-        self.map.insert_new([
-            (entity, fact.clone()),
-            (attribute, fact.clone()),
-            (value, fact),
-        ]);
+        self.map
+            .insert_new([(attribute, row.clone()), (value, row)]);
         true
     }
 
@@ -306,14 +414,34 @@ impl Facts {
         true
     }
 
-    /// Every held fact at an `(entity, attribute)` cell.
-    pub(crate) fn cell(&self, of: &Entity, the: &Relation) -> Vec<Fact> {
-        self.scan(&Selector::new().of(of.clone()).the(the.clone()))
+    /// Every held row of an `(entity, attribute)` cell.
+    fn cell(&self, of: &Entity, the: &Relation) -> Vec<Row> {
+        let selector = Selector::new().of(of.clone()).the(the.clone());
+        self.scan_within(&Window::new(&selector), Row::clone)
+    }
+
+    /// The values the cell `the` of `of` holds, the one a read returns last.
+    fn values(&self, the: &Relation, of: &Entity) -> Vec<Value> {
+        let rows = self.cell(of, the).into_iter();
+        Cardinality::ordered(
+            rows.map(|row| {
+                let standing = row.standing();
+                (row.fact.is, Some(standing))
+            })
+            .collect(),
+        )
+    }
+
+    /// The held rows of the cell of `fact` a write of it under
+    /// cardinality one is weighed against, of every kind of value
+    /// ([`Cardinality::settle`]).
+    fn rivals(&self, fact: &Fact) -> Vec<Row> {
+        self.cell(&fact.of, &fact.the)
     }
 
     /// The facts a selector matches, in the store's own key order.
     pub(crate) fn scan(&self, selector: &Selector<Constrained>) -> Vec<Fact> {
-        self.scan_within(&Window::new(selector))
+        self.scan_within(&Window::new(selector), |row| row.fact.clone())
     }
 
     /// Whether any held fact is of attribute `the`.
@@ -323,10 +451,10 @@ impl Facts {
             .is_some_and(|attributes| attributes.contains_key(the))
     }
 
-    /// The facts a window's selector matches, in the store's own key
-    /// order. A store with no fact of the selector's attribute answers
-    /// without building the range.
-    fn scan_within(&self, window: &Window<'_>) -> Vec<Fact> {
+    /// What `take` makes of each row a window's selector matches, in the
+    /// store's own key order. A store with no fact of the selector's
+    /// attribute answers without building the range.
+    fn scan_within<T>(&self, window: &Window<'_>, take: impl Fn(&Row) -> T) -> Vec<T> {
         if self.map.is_empty() {
             return Vec::new();
         }
@@ -342,7 +470,7 @@ impl Facts {
         }
         let rows = self.map.range(range.start(), range.end());
         if range_is_exact(window.selector) {
-            return rows.map(|(_, fact)| fact.clone()).collect();
+            return rows.map(|(_, row)| take(row)).collect();
         }
         // The range holds entries the selector excludes (an exact value
         // after an attribute prefix, an entity after a value, bounds on a
@@ -351,7 +479,7 @@ impl Facts {
         // scan of a tree gives it.
         let selector = window.selector.clone().for_manifest(&self.manifest);
         rows.filter(|(key, _)| selector_admits_key(&selector, key.as_ref(), &self.manifest))
-            .map(|(_, fact)| fact.clone())
+            .map(|(_, row)| take(row))
             .collect()
     }
 
@@ -365,17 +493,34 @@ impl Facts {
         selector: &Selector<Constrained>,
         manifest: &Manifest,
     ) -> Vec<Fact> {
-        self.select_within(&Window::new(selector), manifest)
+        self.select_facts(&Window::new(selector), manifest)
     }
 
     /// [`select`](Self::select) over a window shared with the other
     /// stores one read meets, so the range is built once per read.
-    pub(crate) fn select_within(&self, window: &Window<'_>, manifest: &Manifest) -> Vec<Fact> {
-        let mut rows = self.scan_within(window);
+    pub(crate) fn select_facts(&self, window: &Window<'_>, manifest: &Manifest) -> Vec<Fact> {
+        self.select_as(window, manifest, |row| row.fact.clone())
+    }
+
+    /// [`select_facts`](Self::select_facts), each fact with when it was
+    /// written.
+    pub(crate) fn select_within(&self, window: &Window<'_>, manifest: &Manifest) -> Vec<Row> {
+        self.select_as(window, manifest, Row::clone)
+    }
+
+    /// What `take` makes of each row a window's selector matches, in the
+    /// order of a tree written under `manifest`.
+    fn select_as<T: Borrow<Fact>>(
+        &self,
+        window: &Window<'_>,
+        manifest: &Manifest,
+        take: impl Fn(&Row) -> T,
+    ) -> Vec<T> {
+        let mut rows = self.scan_within(window, take);
         if !rows.is_empty() && *manifest != self.manifest {
             let range = selector_range(window.selector, manifest);
-            rows.sort_by_cached_key(|fact| {
-                index_keys(fact, manifest)
+            rows.sort_by_cached_key(|row| {
+                index_keys(row.borrow(), manifest)
                     .into_iter()
                     .find(|key| range.contains(key))
             });
@@ -425,9 +570,14 @@ impl Facts {
 
     /// Every held fact once, in entity order.
     pub(crate) fn iter(&self) -> impl Iterator<Item = &Fact> {
+        self.rows().map(|row| &row.fact)
+    }
+
+    /// Every held row once, in entity order.
+    fn rows(&self) -> impl Iterator<Item = &Row> {
         self.map
             .range(entity_order().start(), entity_order().end())
-            .map(|(_, fact)| fact)
+            .map(|(_, row)| row)
     }
 
     pub(crate) fn is_empty(&self) -> bool {
@@ -437,6 +587,22 @@ impl Facts {
     pub(crate) fn len(&self) -> usize {
         // Every fact sits under exactly three keys.
         self.map.len() / 3
+    }
+}
+
+/// Take the rows of one cell out of `cell` and into `changes`, oldest
+/// first, so the last is the one a read returns.
+fn export_cell(cell: &mut Vec<&Row>, changes: &mut Changes) {
+    if cell.len() > 1 {
+        cell.sort_by_cached_key(|row| (row.written, row.fact.is.tiebreak()));
+    }
+    for Row { fact, .. } in cell.drain(..) {
+        changes.associate(
+            fact.the.clone(),
+            fact.of.clone(),
+            fact.is.clone(),
+            Cardinality::Many,
+        );
     }
 }
 
@@ -523,8 +689,18 @@ fn range_is_exact(selector: &Selector<Constrained>) -> bool {
 
 /// The delta one write is accumulating, before it is minted.
 struct Delta {
+    /// When the facts it stores are written.
+    written: Moment,
     asserted: Vec<Fact>,
     retracted: Vec<Fact>,
+    /// The rows written again that stand where they stood: the facts of
+    /// `asserted` by which this line alone reads as before.
+    renewed: usize,
+    /// Which of `asserted` became readable as their tombstones were lifted,
+    /// and which of `retracted` stopped being so as they were hidden, by
+    /// place, in order: the others were stored, and removed.
+    shown: Vec<usize>,
+    hidden: Vec<usize>,
     /// Whether to record how the line held each fact the write moves.
     /// A session line records, since a subscription rewinds it by what
     /// its instants found ([`Ephemeral::rewound`]); a line built for
@@ -540,10 +716,14 @@ struct Delta {
 
 impl Delta {
     /// A delta for a write to a line a subscription may rewind.
-    fn recorded() -> Self {
+    fn recorded(written: Moment) -> Self {
         Self {
+            written,
             asserted: Vec::new(),
             retracted: Vec::new(),
+            renewed: 0,
+            shown: Vec::new(),
+            hidden: Vec::new(),
             record: true,
             found: Vec::new(),
             touched: HashSet::new(),
@@ -551,10 +731,10 @@ impl Delta {
     }
 
     /// A delta for a write to a line nothing rewinds.
-    fn unrecorded() -> Self {
+    fn unrecorded(written: Moment) -> Self {
         Self {
             record: false,
-            ..Self::recorded()
+            ..Self::recorded(written)
         }
     }
 
@@ -566,9 +746,11 @@ impl Delta {
 impl Frozen {
     /// How this line holds `fact`, whose sort key is `key`, now.
     fn hold(&self, fact: &Fact, key: &SortKey) -> Hold {
+        let written = self.facts.written(fact);
         Hold {
-            stored: self.facts.holds(fact),
+            stored: written.is_some(),
             hidden: self.shadowed.contains_key(key),
+            written: written.unwrap_or_default(),
         }
     }
 
@@ -585,11 +767,35 @@ impl Frozen {
         }
     }
 
-    fn insert(&mut self, fact: Fact, delta: &mut Delta) {
+    /// Store `fact`. Returns it where it is stored already.
+    fn insert(&mut self, fact: Fact, delta: &mut Delta) -> Option<Fact> {
         self.note(&fact, delta);
-        if self.facts.insert(fact.clone()) {
-            delta.asserted.push(fact);
+        if !self.facts.insert_at(fact.clone(), delta.written) {
+            return Some(fact);
         }
+        delta.asserted.push(fact);
+        None
+    }
+
+    /// Store `fact`, or, when it is stored already, write it again: its row
+    /// takes the number of this commit, as a claim the tree folds a later
+    /// version into does. Readers see that as the fact arriving, since a read
+    /// of one value may return it now: of this line, or, where the row was
+    /// the newest of its cell here already, of several. The line has not
+    /// moved then ([`Ephemeral::settled`]).
+    fn write(&mut self, fact: Fact, delta: &mut Delta) {
+        let Some(fact) = self.insert(fact, delta) else {
+            return;
+        };
+        let held = self.facts.written(&fact).unwrap_or_default();
+        if held >= delta.written {
+            return;
+        }
+        let stands = (self.facts.cell(&fact.of, &fact.the).iter())
+            .all(|row| row.written < held || row.fact.is == fact.is);
+        delta.renewed += usize::from(stands);
+        self.facts.rewrite(&fact, delta.written);
+        delta.asserted.push(fact);
     }
 
     fn remove(&mut self, fact: &Fact, delta: &mut Delta) -> bool {
@@ -612,6 +818,7 @@ impl Frozen {
         self.note(&fact, delta);
         self.shadowed.insert(key.clone(), fact.clone());
         Arc::make_mut(&mut self.tombstones).insert(key);
+        delta.hidden.push(delta.retracted.len());
         delta.retracted.push(fact);
     }
 
@@ -623,6 +830,7 @@ impl Frozen {
         self.note(&fact, delta);
         self.shadowed.remove(key);
         Arc::make_mut(&mut self.tombstones).remove(key);
+        delta.shown.push(delta.asserted.len());
         delta.asserted.push(fact);
     }
 
@@ -635,6 +843,9 @@ impl Frozen {
         } else if !hold.stored && now.stored {
             self.remove(fact, delta);
         }
+        if hold.stored && self.facts.written(fact) != Some(hold.written) {
+            self.facts.rewrite(fact, hold.written);
+        }
         if hold.hidden && !now.hidden {
             self.shadow(fact.clone(), delta);
         } else if !hold.hidden && now.hidden {
@@ -642,28 +853,63 @@ impl Frozen {
         }
     }
 
-    fn apply(&mut self, instruction: Instruction, delta: &mut Delta) {
+    /// Apply `instructions`, a batch, which names a cell's writes one after
+    /// the other. Those of one cell are one question where they are of several
+    /// kinds of value ([`Written::several`]): whether those it holds stand as
+    /// they are ([`Cardinality::stands`]).
+    fn apply(&mut self, instructions: Vec<Instruction>, delta: &mut Delta) {
+        let same = |one: &Instruction, other: &Instruction| {
+            let (one, other) = (one.fact(), other.fact());
+            one.of == other.of && one.the == other.the
+        };
+        let mut stands = Vec::with_capacity(instructions.len());
+        for cell in instructions.chunk_by(same) {
+            let several = Written::several(cell.iter().map(Written::from));
+            let held = several.then(|| {
+                let rivals = self.facts.rivals(cell[0].fact());
+                let standings = standings(&rivals);
+                let claims = contending(&rivals, &standings);
+                Cardinality::stands(claims, cell.iter().map(Written::from))
+            });
+            stands.extend(repeat_n(held, cell.len()));
+        }
+        for (instruction, stands) in instructions.into_iter().zip(stands) {
+            self.write_one(instruction, stands, delta);
+        }
+    }
+
+    /// Apply one write of a batch, of whose writes to the cell `stands` tells
+    /// whether those the line holds stand as they are, where they are weighed
+    /// together.
+    fn write_one(&mut self, instruction: Instruction, stands: Option<bool>, delta: &mut Delta) {
+        let lens = instruction.lens();
         match instruction {
-            Instruction::Assert(fact, Cardinality::Many) => self.insert(fact, delta),
-            // A write under cardinality one among transients: the claim
-            // the read elects of the cell gives way to the value.
-            // Transients carry no version, so the election orders them by
-            // value.
-            Instruction::Assert(fact, policy) => {
-                let cell: Vec<Fact> = self.facts.cell(&fact.of, &fact.the);
-                if cell.iter().any(|prior| prior.is == fact.is) {
-                    return;
+            Instruction::Assert(fact, Cardinality::Many) => self.write(fact, delta),
+            // A write under cardinality one: the row a read of its type
+            // returns gives way to the value, as in the tree.
+            Instruction::Assert(fact, Cardinality::One) | Instruction::AssertThrough(fact, _) => {
+                let rivals = self.facts.rivals(&fact);
+                let standings = standings(&rivals);
+                let claims = contending(&rivals, &standings);
+                let settled = match stands {
+                    Some(stands) => Cardinality::settle_beside(claims, &fact.is, lens, stands),
+                    None => Cardinality::settle(claims, &fact.is, lens),
+                };
+                match settled {
+                    // The cell reads as the value already, as an integer 4
+                    // written over a held 4.3: nothing is written, as in the
+                    // tree, and the row keeps its number.
+                    Settled::Held(_) => return,
+                    Settled::Renews(held) => {
+                        self.remove(&rivals[held].fact, delta);
+                    }
+                    Settled::Succeeds(newest) => {
+                        if let Some(newest) = newest {
+                            self.remove(&rivals[newest].fact, delta);
+                        }
+                    }
                 }
-                let standings: Vec<Standing> = cell.iter().map(|_| Standing::new(None)).collect();
-                let elected = policy.elect(
-                    cell.iter()
-                        .zip(standings.iter())
-                        .map(|(prior, standing)| (&prior.is, Some(standing))),
-                );
-                if let Some(index) = elected {
-                    self.remove(&cell[index], delta);
-                }
-                self.insert(fact, delta);
+                self.write(fact, delta);
             }
             Instruction::Retract(fact) => {
                 if self.remove(&fact, delta) {
@@ -675,6 +921,40 @@ impl Frozen {
         }
     }
 
+    /// What `changes` does to the line, a retraction as one of each fact
+    /// held here that it takes ([`Changes::name_retracted`]). Where the line
+    /// holds none it hides the value itself beneath: a commit, which reads
+    /// what is beneath, names that fact before.
+    fn instructions(&self, mut changes: Changes) -> Vec<Instruction> {
+        for (the, of) in changes.cells_retracted_through() {
+            changes.name_retracted(&the, &of, self.facts.values(&the, &of));
+        }
+        changes.into_instructions()
+    }
+
+    /// Read the rules anew where `delta` moved a rule's fact.
+    fn forget_rules(&mut self, delta: &Delta) {
+        let mut moved = delta.asserted.iter().chain(&delta.retracted);
+        if moved.any(|fact| is_rule_attribute(&fact.the)) {
+            self.rules = OnceLock::new();
+        }
+    }
+
+    /// Name this line as one its last `instants` were undone in. The name is
+    /// its own, and no line has it that got where this one stands by writes:
+    /// what is undone may be only when a fact was written, which no move
+    /// tells, and which a read of one value goes by.
+    fn undone(&mut self, instants: usize) {
+        self.sequence += 1;
+        let mut named = Vec::with_capacity(49);
+        named.extend(self.hash.as_bytes());
+        named.extend(self.sequence.to_be_bytes());
+        named.push(b'u');
+        named.extend((instants as u64).to_be_bytes());
+        self.hash = Blake3Hash::hash(&named);
+        self.settled = self.hash.clone();
+    }
+
     /// Mint an instant for a non-empty delta, advancing the sequence
     /// and the chained hash. Returns the instant, or `None` when
     /// nothing readers see changed.
@@ -682,21 +962,25 @@ impl Frozen {
         if delta.is_empty() {
             return None;
         }
-        if delta
-            .asserted
-            .iter()
-            .chain(&delta.retracted)
-            .any(|fact| is_rule_attribute(&fact.the))
-        {
-            self.rules = OnceLock::new();
-        }
+        self.forget_rules(&delta);
         self.sequence += 1;
         let mut chunks: Vec<Vec<u8>> =
             Vec::with_capacity(2 + delta.asserted.len() + delta.retracted.len());
         chunks.push(self.hash.as_bytes().to_vec());
         chunks.push(self.sequence.to_be_bytes().to_vec());
-        for (polarity, facts) in [(b'+', &delta.asserted), (b'-', &delta.retracted)] {
-            for fact in facts {
+        // Storing a fact and lifting its tombstone both make it readable, and
+        // the line then holds different facts, so the two are named apart.
+        let moves = [
+            (b'+', b'^', &delta.asserted, &delta.shown),
+            (b'-', b'~', &delta.retracted, &delta.hidden),
+        ];
+        for (held, beneath, facts, places) in moves {
+            let mut places = places.iter().peekable();
+            for (at, fact) in facts.iter().enumerate() {
+                let polarity = match places.next_if_eq(&&at) {
+                    Some(_) => beneath,
+                    None => held,
+                };
                 let (the, of, tail) = sort_key(fact, self.facts.manifest());
                 let mut chunk = Vec::with_capacity(1 + the.len() + of.len() + tail.len() + 2);
                 chunk.push(polarity);
@@ -709,7 +993,9 @@ impl Frozen {
             }
         }
         self.hash = Blake3Hash::hash_iter(chunks.iter().map(Vec::as_slice));
-        self.settled = self.hash.clone();
+        if delta.renewed < delta.asserted.len() + delta.retracted.len() {
+            self.settled = self.hash.clone();
+        }
         Some(Instant {
             sequence: self.sequence,
             hash: self.hash.clone(),
@@ -729,8 +1015,8 @@ impl State {
         }
     }
 
-    fn apply(&mut self, instruction: Instruction, delta: &mut Delta) {
-        self.now.apply(instruction, delta);
+    fn apply(&mut self, instructions: Vec<Instruction>, delta: &mut Delta) {
+        self.now.apply(instructions, delta);
     }
 
     /// Mint an instant for a non-empty delta ([`Frozen::mint`]) and
@@ -752,6 +1038,19 @@ impl Ephemeral {
         Self::default()
     }
 
+    /// An empty line kept as a branch's session store: a stack reads the
+    /// layers it builds from it, beside the primary's tree, so a write
+    /// declaring a layer no stack can build (a `dialog.layer/type` a
+    /// commit refuses) is refused with
+    /// [`UnbuildableLayer`](DialogCorpusError::UnbuildableLayer) and
+    /// nothing in its batch lands.
+    pub(crate) fn session_store() -> Self {
+        Self {
+            guarded: true,
+            ..Self::default()
+        }
+    }
+
     /// A line holding the facts of `changes` as one instant, with its
     /// asset changes dropped: what a query reads beside its lines, which
     /// is facts only. Lines built from equal batches carry equal
@@ -761,10 +1060,9 @@ impl Ephemeral {
         let line = Self::new();
         {
             let mut state = line.state.write();
-            let mut delta = Delta::unrecorded();
-            for instruction in changes.into_instructions() {
-                state.apply(instruction, &mut delta);
-            }
+            let mut delta = Delta::unrecorded(Moment::PENDING);
+            let instructions = state.now.instructions(changes);
+            state.apply(instructions, &mut delta);
             state.mint(delta);
         }
         line
@@ -776,17 +1074,24 @@ impl Ephemeral {
     /// facts costs less than re-keying them, so a line that adds a few
     /// facts to a larger one that is shared starts from a copy of it.
     /// The new line's revision chains from this one's, so lines built
-    /// from the same line and equal batches carry equal revisions.
-    pub(crate) fn extending(&self, mut changes: Changes) -> Self {
+    /// from the same line and equal batches carry equal revisions. The
+    /// facts are writes no commit has landed ([`Moment::PENDING`]).
+    pub(crate) fn extending(&self, changes: Changes) -> Self {
+        self.extending_at(changes, Moment::PENDING)
+    }
+
+    /// [`extending`](Self::extending), the facts of `changes` written at
+    /// `written`.
+    pub(crate) fn extending_at(&self, mut changes: Changes, written: Moment) -> Self {
         changes.take_assets();
         let mut state = State::from(self.frozen());
-        let mut delta = Delta::unrecorded();
-        for instruction in changes.into_instructions() {
-            state.apply(instruction, &mut delta);
-        }
+        let mut delta = Delta::unrecorded(written);
+        let instructions = state.now.instructions(changes);
+        state.apply(instructions, &mut delta);
         state.mint(delta);
         Self {
             state: Arc::new(RwLock::new(state)),
+            guarded: false,
         }
     }
 
@@ -797,18 +1102,24 @@ impl Ephemeral {
     /// recorded as it lands ([`Instant::found`]), so the copy is exact
     /// whatever the moves were: a fact stored over its own tombstone
     /// gets both back, one the line was cleared of gets back whatever
-    /// of the two it had. This line is left as it was.
+    /// of the two it had. This line is left as it was. The copy's revision
+    /// is its own ([`Frozen::undone`]): it is not the one this line had
+    /// then, and no line that made other writes has it.
     pub(crate) fn rewound(&self, instants: &[Instant]) -> Self {
         let mut state = State::from(self.frozen());
-        let mut delta = Delta::unrecorded();
+        let mut delta = Delta::unrecorded(Moment::default());
         for instant in instants.iter().rev() {
             for (fact, hold) in &instant.found {
                 state.now.restore(fact, *hold, &mut delta);
             }
         }
-        state.mint(delta);
+        if !instants.is_empty() {
+            state.now.forget_rules(&delta);
+            state.now.undone(instants.len());
+        }
         Self {
             state: Arc::new(RwLock::new(state)),
+            guarded: false,
         }
     }
 
@@ -843,6 +1154,16 @@ impl Ephemeral {
     /// nothing in it lands, rather than landing its facts and dropping its
     /// assets.
     pub fn apply(&self, changes: Changes) -> Result<Option<Instant>, DialogCorpusError> {
+        self.apply_at(changes, Moment::next())
+    }
+
+    /// [`apply`](Self::apply) as part of the commit numbered `written`,
+    /// which lands in other lines too.
+    pub(crate) fn apply_at(
+        &self,
+        changes: Changes,
+        written: Moment,
+    ) -> Result<Option<Instant>, DialogCorpusError> {
         if changes.has_assets() {
             return Err(DialogCorpusError::AssetsUnsupported(
                 "an ephemeral line".into(),
@@ -851,12 +1172,67 @@ impl Ephemeral {
         if changes.is_empty() {
             return Ok(None);
         }
+        if self.guarded {
+            refuse_unbuildable_layers(changes.iter())
+                .map_err(|error| DialogCorpusError::UnbuildableLayer(error.to_string()))?;
+        }
+        Ok(self.land(changes, written))
+    }
+
+    /// Land `changes` as one instant, its facts written at `written`.
+    fn land(&self, changes: Changes, written: Moment) -> Option<Instant> {
         let mut state = self.state.write();
-        let mut delta = Delta::recorded();
-        for instruction in changes.into_instructions() {
-            state.apply(instruction, &mut delta);
+        let mut delta = Delta::recorded(written);
+        let instructions = state.now.instructions(changes);
+        state.apply(instructions, &mut delta);
+        state.mint(delta)
+    }
+
+    /// Land what [`export`](Self::export) took of a line as one instant,
+    /// each cell's rows in the order they stood in there: the last of a
+    /// cell is written at `written`, and each before it earlier.
+    pub(crate) fn replay(
+        &self,
+        changes: Changes,
+        written: Moment,
+    ) -> Result<Option<Instant>, DialogCorpusError> {
+        if self.guarded {
+            refuse_unbuildable_layers(changes.iter())
+                .map_err(|error| DialogCorpusError::UnbuildableLayer(error.to_string()))?;
+        }
+        let mut state = self.state.write();
+        let mut delta = Delta::recorded(written);
+        let mut cells: HashMap<(Relation, Entity), Vec<Fact>> = HashMap::new();
+        for instruction in state.now.instructions(changes) {
+            match instruction {
+                Instruction::Assert(fact, Cardinality::Many) => cells
+                    .entry((fact.the.clone(), fact.of.clone()))
+                    .or_default()
+                    .push(fact),
+                other => state.now.write_one(other, None, &mut delta),
+            }
+        }
+        for rows in cells.into_values() {
+            for (rank, fact) in rows.into_iter().rev().enumerate() {
+                delta.written = written.before(rank);
+                state.now.write(fact, &mut delta);
+            }
         }
         Ok(state.mint(delta))
+    }
+
+    /// [`apply`](Self::apply), with no layer declaration refused: what a
+    /// test plants in a session store to stand for one another release
+    /// wrote.
+    #[cfg(test)]
+    pub(crate) fn apply_unguarded(
+        &self,
+        changes: Changes,
+    ) -> Result<Option<Instant>, DialogCorpusError> {
+        if changes.is_empty() {
+            return Ok(None);
+        }
+        Ok(self.land(changes, Moment::next()))
     }
 
     /// Land a batch of instructions as one instant that records
@@ -876,10 +1252,9 @@ impl Ephemeral {
         }
         let mut state = self.state.write();
         let settled = state.now.settled.clone();
-        let mut delta = Delta::recorded();
-        for instruction in changes.into_instructions() {
-            state.apply(instruction, &mut delta);
-        }
+        let mut delta = Delta::recorded(Moment::next());
+        let instructions = state.now.instructions(changes);
+        state.apply(instructions, &mut delta);
         let instant = state.mint(delta);
         state.now.settled = settled;
         Ok(instant)
@@ -893,8 +1268,9 @@ impl Ephemeral {
         self.state.read().now.clone()
     }
 
-    /// The line's hash as of its last instant that was not a record
-    /// ([`record`](Self::record)): the hash of its revision before the
+    /// The line's hash as of its last instant that changed what it reads: no
+    /// record ([`record`](Self::record)), and no write of facts that stood
+    /// as written already. The hash of its revision before the
     /// records that followed its last change, the all-zero hash for a
     /// line no instant but records has changed.
     pub(crate) fn settled(&self) -> Blake3Hash {
@@ -906,7 +1282,9 @@ impl Ephemeral {
     /// assertion. The batch serializes (see [`Changes`]), so a session can
     /// outlive the process holding it: export, carry the bytes, and
     /// [`apply`](Self::apply) them to a successor's line, which reproduces
-    /// both the facts and the tombstones as one instant.
+    /// both the facts and the tombstones as one instant. The rows of a cell
+    /// come oldest first; applied, they are writes of one commit, of which
+    /// none is the newer.
     pub fn export(&self) -> Changes {
         self.state.read().now.export()
     }
@@ -917,7 +1295,7 @@ impl Ephemeral {
     /// short-lived entities. Returns whether anything was dropped.
     pub fn retain_entities<F: FnMut(&Entity) -> bool>(&self, mut keep: F) -> bool {
         let mut state = self.state.write();
-        let mut delta = Delta::recorded();
+        let mut delta = Delta::recorded(Moment::default());
         let dropped: Vec<Fact> = state
             .now
             .facts
@@ -944,7 +1322,7 @@ impl Ephemeral {
     /// Drop every fact and tombstone. Chainable.
     pub fn clear(&self) -> &Self {
         let mut state = self.state.write();
-        let mut delta = Delta::recorded();
+        let mut delta = Delta::recorded(Moment::default());
         let held: Vec<Fact> = state.now.facts.iter().cloned().collect();
         for fact in held {
             state.now.remove(&fact, &mut delta);
@@ -995,6 +1373,61 @@ impl Ephemeral {
         }
     }
 
+    /// Whether this line hides no fact beneath it.
+    pub(crate) fn hides_nothing(&self) -> bool {
+        self.state.read().now.tombstones.is_empty()
+    }
+
+    /// Whether this line may have changed a fact of one of `relations` since
+    /// it was at `before`: also where that is no revision it went through, or
+    /// one it no longer remembers.
+    pub(crate) fn touched_since(
+        &self,
+        before: &EphemeralRevision,
+        relations: &BTreeSet<Relation>,
+    ) -> bool {
+        self.touched_between(before, &self.revision(), relations)
+    }
+
+    /// [`touched_since`](Self::touched_since), of what the instants after
+    /// `before` up to `after` changed and none that followed: also `true`
+    /// where `after` is no revision this line remembers.
+    pub(crate) fn touched_between(
+        &self,
+        before: &EphemeralRevision,
+        after: &EphemeralRevision,
+        relations: &BTreeSet<Relation>,
+    ) -> bool {
+        if before == after {
+            return false;
+        }
+        let state = self.state.read();
+        let started = EphemeralRevision {
+            sequence: 0,
+            hash: Blake3Hash::from([0; 32]),
+        };
+        let at = |instant: &Instant, revision: &EphemeralRevision| {
+            instant.sequence == revision.sequence && instant.hash == revision.hash
+        };
+        let mut log = state.log.iter();
+        // The instants after `before`, which the log holds or began with.
+        let known = (*before == started && log.clone().next().is_some_and(|at| at.sequence == 1))
+            || log.any(|instant| at(instant, before));
+        if !known {
+            return true;
+        }
+        for instant in log {
+            let mut moved = instant.asserted.iter().chain(&instant.retracted);
+            if moved.any(|fact| relations.contains(&fact.the)) {
+                return true;
+            }
+            if at(instant, after) {
+                return false;
+            }
+        }
+        true
+    }
+
     /// Sort keys of every fact this line hides beneath it, keyed under
     /// `manifest`: the format of the tree whose rows they are checked
     /// against. Shared when that is the store's own format, so a read
@@ -1020,6 +1453,29 @@ impl Ephemeral {
         self.state.read().now.scan(selector)
     }
 
+    /// The values the cell `the` of `of` holds, the one a read returns last.
+    pub(crate) fn values(&self, the: &Relation, of: &Entity) -> Vec<Value> {
+        self.state.read().now.facts.values(the, of)
+    }
+
+    /// What `take` makes of each fact of attribute `the` this line holds, in
+    /// entity order. The facts are read where they are held, under the lock
+    /// `take` runs in, and the whole line is gone through: for a line of a
+    /// few facts, such as what one query lays over its lines.
+    pub(crate) fn each_of<T>(
+        &self,
+        the: &Relation,
+        take: impl FnMut(&Fact) -> Option<T>,
+    ) -> Vec<T> {
+        let state = self.state.read();
+        let facts = &state.now.facts;
+        if !facts.holds_attribute(the) {
+            return Vec::new();
+        }
+        let held = facts.iter().filter(|fact| fact.the == *the);
+        held.filter_map(take).collect()
+    }
+
     /// The facts a selector matches, in the order a scan of a tree
     /// written under `manifest` would produce them: what a query merges
     /// with that tree's rows. A fact's index keys differ between formats
@@ -1032,7 +1488,7 @@ impl Ephemeral {
 
     /// [`select`](Self::select) over a window shared with the other
     /// stores one read meets.
-    pub(crate) fn select_within(&self, window: &Window<'_>, manifest: &Manifest) -> Vec<Fact> {
+    pub(crate) fn select_within(&self, window: &Window<'_>, manifest: &Manifest) -> Vec<Row> {
         self.state.read().now.select_within(window, manifest)
     }
 }
@@ -1040,6 +1496,18 @@ impl Ephemeral {
 /// The reads of a line, answered from the state they read: the live
 /// line reads its current one, under its lock, and a [`Frozen`] value
 /// the one it was taken at. See the matching methods of [`Ephemeral`].
+impl From<Frozen> for Ephemeral {
+    /// A line of its own that stands as `line` did, at its revision and
+    /// with none of its instants: a write into the line `line` was taken of
+    /// never reaches it.
+    fn from(line: Frozen) -> Self {
+        Self {
+            state: Arc::new(RwLock::new(State::from(line))),
+            guarded: false,
+        }
+    }
+}
+
 impl Frozen {
     /// The line's identity as of this value.
     pub fn revision(&self) -> EphemeralRevision {
@@ -1060,14 +1528,18 @@ impl Frozen {
         for fact in self.shadowed.values() {
             changes.dissociate(fact.the.clone(), fact.of.clone(), fact.is.clone());
         }
-        for fact in self.facts.iter() {
-            changes.associate(
-                fact.the.clone(),
-                fact.of.clone(),
-                fact.is.clone(),
-                dialog_corpus::Cardinality::Many,
-            );
+        // The rows of a cell lie together in the entity order.
+        let mut cell: Vec<&Row> = Vec::new();
+        for row in self.facts.rows() {
+            if cell
+                .first()
+                .is_some_and(|held| held.fact.of != row.fact.of || held.fact.the != row.fact.the)
+            {
+                export_cell(&mut cell, &mut changes);
+            }
+            cell.push(row);
         }
+        export_cell(&mut cell, &mut changes);
         changes
     }
 
@@ -1112,7 +1584,7 @@ impl Frozen {
     }
 
     /// See [`Ephemeral::select_within`].
-    pub(crate) fn select_within(&self, window: &Window<'_>, manifest: &Manifest) -> Vec<Fact> {
+    pub(crate) fn select_within(&self, window: &Window<'_>, manifest: &Manifest) -> Vec<Row> {
         self.facts.select_within(window, manifest)
     }
 }
@@ -1237,9 +1709,10 @@ mod tests {
         .unwrap();
         assert_eq!(
             line.revision().sequence,
-            1,
-            "re-asserting a held fact changes nothing"
+            2,
+            "re-asserting a held fact writes it again: a read across lines may return it now"
         );
+        assert_eq!(line.settled(), first.hash, "the line reads as before");
         assert_eq!(line.len(), 1);
 
         // A second value accumulates; a write under `last` succeeds the
@@ -1264,7 +1737,7 @@ mod tests {
         let after = values(&line, "id:a", "person/name");
         assert_eq!(after.len(), 2);
         assert!(after.contains(&Value::String("C".into())));
-        assert_eq!(line.revision().sequence, 3);
+        assert_eq!(line.revision().sequence, 4);
     }
 
     /// A read naming an attribute is answered from the count of facts
@@ -1550,8 +2023,75 @@ mod tests {
         b.assert(claim("id:b", "person/name", "B")).unwrap();
         assert_ne!(a.revision(), b.revision());
         let before = b.revision();
-        b.assert(claim("id:b", "person/name", "B")).unwrap();
-        assert_eq!(b.revision(), before, "a no-op mints nothing");
+        b.retract(claim("id:c", "person/name", "C")).unwrap();
+        let hidden = b.revision();
+        assert_ne!(hidden, before);
+        b.retract(claim("id:c", "person/name", "C")).unwrap();
+        assert_eq!(b.revision(), hidden, "a no-op mints nothing");
+    }
+
+    /// A line that stopped hiding a fact and one that stored it both made it
+    /// readable, and hold different facts, so they have two names (#1900):
+    /// where the hiding was undone, and where it was cleared.
+    #[dialog_common::test]
+    fn it_names_a_fact_shown_again_and_one_stored_apart() {
+        let hiding = || {
+            let line = Ephemeral::new();
+            line.retract(claim("id:a", "person/name", "A")).unwrap();
+            line
+        };
+        let written = hiding();
+        written.assert(claim("id:a", "person/name", "A")).unwrap();
+        let cleared = hiding();
+        cleared.clear();
+        let hidden = hiding();
+        let undone = hidden.rewound(&hidden.since(0).expect("in the ring"));
+
+        assert_eq!(values(&written, "id:a", "person/name").len(), 1);
+        for (line, how) in [(&cleared, "cleared"), (&undone, "undone")] {
+            assert!(line.is_empty(), "{how}");
+            assert_eq!(line.revision().sequence, 2, "{how}");
+            assert_ne!(line.revision(), written.revision(), "{how}");
+        }
+
+        let again = hiding();
+        again.assert(claim("id:a", "person/name", "A")).unwrap();
+        assert_eq!(again.revision(), written.revision(), "the same writes");
+        let same = hidden.rewound(&hidden.since(0).expect("in the ring"));
+        assert_eq!(same.revision(), undone.revision(), "undone alike");
+    }
+
+    /// Undoing a write of a fact the line held already moves no fact, and
+    /// still changes which value a read of one returns: the line undone has
+    /// not the name of the line as it stands (#1900).
+    #[dialog_common::test]
+    fn it_names_a_line_apart_whose_newest_value_is_undone() {
+        let line = Ephemeral::new();
+        let newest = |line: &Ephemeral| {
+            let cell = line.state.read().now.facts.cell(
+                &"id:a".parse().expect("entity"),
+                &"person/name".parse().expect("attribute"),
+            );
+            let newest = cell.into_iter().max_by_key(|row| row.written);
+            newest.expect("a value").fact.is
+        };
+        let many = |value: &str| {
+            let mut changes = Changes::new();
+            changes.associate(
+                "person/name".parse().expect("attribute"),
+                "id:a".parse().expect("entity"),
+                Value::String(value.into()),
+                Cardinality::Many,
+            );
+            changes
+        };
+        for value in ["A", "B", "A"] {
+            line.apply(many(value)).unwrap();
+        }
+        let undone = line.rewound(&line.since(2).expect("in the ring"));
+        assert_eq!(newest(&line), Value::String("A".into()));
+        assert_eq!(newest(&undone), Value::String("B".into()));
+        assert_ne!(undone.revision(), line.revision());
     }
 
     #[dialog_common::test]

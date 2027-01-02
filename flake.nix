@@ -153,22 +153,51 @@
         # symbols); neither builds for wasm32, so the web configurations
         # leave them out.
         #
-        # Without a target selection cargo also builds every example, 14
-        # binaries that no test runs. The debug configurations keep doing
-        # that, so an example that stops building for a target still
-        # fails here. The others pass `--tests`: an example that builds in
-        # debug builds in release.
-        testArguments =
-          let
-            web = "--workspace --exclude wbg-pool --exclude dialog-baseline --target wasm32-unknown-unknown";
-          in
-          {
-            native-debug = "--features integration-tests";
-            native-release = "--release --features integration-tests --tests";
-            web-debug = web;
-            web-release = "${web} --release --tests";
-            cross-integration = "${crossTargetPackages} --features web-integration-tests --tests";
-          };
+        # Without a target selection cargo also builds every example,
+        # programs that no test runs. The web debug configuration keeps
+        # doing that, so an example that stops building for wasm still
+        # fails here. The others pass `--tests`. The clippy check
+        # compiles every example for the native target, without making
+        # programs of them (`--all-targets`, `cargoChecks` in
+        # nix/rust.nix).
+        webWorkspace = "--workspace --exclude wbg-pool --exclude dialog-baseline --target wasm32-unknown-unknown";
+
+        testArguments = {
+          native-debug = "--features integration-tests --tests";
+          native-release = "--release --features integration-tests --tests";
+          web-debug = webWorkspace;
+          web-release = "${webWorkspace} --release --tests";
+          cross-integration = "${crossTargetPackages} --features web-integration-tests --tests";
+        };
+
+        # The library tests of dialog-repository are the largest compile of
+        # the workspace: one compiler that holds up to 19 GB, on a runner
+        # with 16 GB of memory. Left to cargo it runs beside the next
+        # largest (#1488, #2590). So an archive compiles them alone, in two
+        # steps before the rest: the library tests of every other package,
+        # then those of the workspace, of which only these are left.
+        #
+        # A package's features are those that the selected packages ask for.
+        # Without dialog-repository the first step misses the ones that only
+        # it asks for (`features`, and `set-limits`), and names them, or it
+        # compiles other builds of the same packages.
+        repositoryAlone = args: features: [
+          "--lib ${args} --exclude dialog-repository --features dialog-query/set-limits,${features}"
+          "--lib ${args}"
+        ];
+
+        # The notation's `suite` is the next largest: one compiler that
+        # holds 9 GB for half an hour. Left to cargo it runs beside three
+        # other test programs, and the runner stands at 15 of its 16 GB
+        # through those minutes; test jobs lost their runner then. So it is
+        # compiled in a step of its own after the library tests, and the
+        # archive is left the small test programs.
+        #
+        # `--test suite` over the whole workspace, not `--package
+        # dialog-notation`: the packages selected decide the features, so a
+        # step that selects one package compiles other builds of its
+        # dependencies. dialog-soak's program of the same name is small.
+        largestAlone = args: features: repositoryAlone args features ++ [ "--test suite ${args}" ];
 
         # The packages with cross-target tests: those that declare the
         # `web-integration-tests` feature, read from the manifests so a
@@ -193,7 +222,16 @@
 
           "lint" = {
             description = "Lint the full source tree";
-            command = "nix flake check";
+            # One check at a time. Side by side, clippy (8 GB at its peak)
+            # and the doc tests (11 GB) want more memory together than a
+            # 16 GB machine has: from 2026-12-29 one CI lint job in eight
+            # lost its runner for it. Each check still compiles on every
+            # core.
+            #
+            # `--keep-going`: nix stops at the first check that fails, and
+            # one at a time the others would not have started, so a second
+            # fault would show only on the next run.
+            command = "nix flake check --max-jobs 1 --keep-going";
           };
 
           "soak:adversarial" = {
@@ -396,23 +434,27 @@
           tests-native-debug = buildTestArchive {
             name = "native-debug";
             args = testArguments.native-debug;
+            first = largestAlone "--workspace --features integration-tests" "dialog-repository/integration-tests";
           };
 
           tests-native-release = buildTestArchive {
             name = "native-release";
             args = testArguments.native-release;
+            first = largestAlone "--workspace --release --features integration-tests" "dialog-repository/integration-tests";
           };
 
           tests-web-debug = buildTestArchive {
             name = "web-debug";
             args = testArguments.web-debug;
             target = "wasm32-unknown-unknown";
+            first = largestAlone webWorkspace "dialog-remote-ucan/helpers";
           };
 
           tests-web-release = buildTestArchive {
             name = "web-release";
             args = testArguments.web-release;
             target = "wasm32-unknown-unknown";
+            first = largestAlone "${webWorkspace} --release" "dialog-remote-ucan/helpers";
           };
 
           tests-cross-integration = buildTestArchive {

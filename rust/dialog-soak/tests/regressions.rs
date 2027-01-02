@@ -37,6 +37,7 @@ fn soak(kind: Kind, seed: u64) -> Report {
 /// descending into it. With the fix it reads 2 over a chain of 2.
 #[test]
 fn catch_up_after_one_fact_reads_no_more_than_the_root_and_a_leaf() {
+    let _alone = crate::ALONE.blocking_lock();
     let report = soak(Kind::CatchUp, 885_488_280_369_673_574);
     let poll = report
         .phases

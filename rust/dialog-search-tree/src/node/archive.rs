@@ -66,6 +66,12 @@ where
         Ok(separator)
     }
 
+    /// The length of the full separator of the child at `at`, without
+    /// putting the separator together.
+    pub(crate) fn separator_len(&self, at: usize) -> Result<usize, DialogSearchTreeError> {
+        Ok(self.prefix.len() + self.suffix(at)?.len())
+    }
+
     /// The content hash of the child at `at`.
     pub fn hash_at(&self, at: usize) -> Result<&Blake3Hash, DialogSearchTreeError> {
         self.hashes
@@ -95,7 +101,13 @@ where
 
     /// All children, materialized as owned [`Link`]s in child order.
     pub fn links(&self) -> Result<Vec<Link>, DialogSearchTreeError> {
-        (0..self.len()).map(|at| self.link_at(at)).collect()
+        // Sized up front: collected through a `Result` the vector would grow
+        // from empty, and an index is read this way on every descent.
+        let mut links = Vec::with_capacity(self.len());
+        for at in 0..self.len() {
+            links.push(self.link_at(at)?);
+        }
+        Ok(links)
     }
 
     /// Whether any child's content hash equals `hash`. Compares raw hash

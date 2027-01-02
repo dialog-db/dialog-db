@@ -1,17 +1,20 @@
 use crate::Cardinality;
 use crate::Claim;
 use crate::attribute::Relation;
-use crate::attribute::query::pipelined;
-use crate::corpus::{Constrained, CorpusRelation, Selector, decode_value};
+use crate::attribute::query::Pipelined;
+use crate::attribute::query::ends::{Ends, ends};
+use crate::corpus::{Constrained, CorpusRelation, Selector};
 use crate::environment::Environment;
 use crate::formula::number::Numeric;
 #[cfg(feature = "trace-hydration")]
 use crate::hydration;
-use crate::query::Application;
+use crate::matching::{Asked, Reach, by_places, reads_several};
+use crate::proposition::slots::Slot;
 use crate::query::Output;
+use crate::query::{Application, distinct};
 use crate::schema::estimate_cost;
 use crate::selection::{Match, Part, Scanned, Selection, Standing};
-use crate::type_system::{Primitive, Type as Kind};
+use crate::type_system::{IntervalBound, Primitive, Type as Kind};
 use crate::types::{Any, Record};
 use crate::{
     Entity, EvaluationError, Field, Parameters, Requirement, Schema, Term, Type, Value, try_stream,
@@ -19,9 +22,10 @@ use crate::{
 use dialog_capability::Provider;
 use dialog_corpus::history::Edition;
 use dialog_corpus::{
-    CheckedRow, DialogCorpusError, Fact, FactView, Layered, Select, SelectIn,
-    TypeError as CorpusTypeError, ValueDataType, memory_layer,
+    CheckedRow, DialogCorpusError, Fact, FactView, Layered, Select, SelectIn, ValueDataType,
+    memory_layer,
 };
+use futures_util::StreamExt as _;
 use serde::{Deserialize, Serialize};
 use std::fmt::Display;
 use std::fmt::{Formatter, Result as FmtResult};
@@ -62,30 +66,13 @@ pub(crate) enum Placed {
 /// and before facts lost their cause every claim read as these bytes.
 pub(crate) const CAUSE: [u8; 32] = [0; 32];
 
-/// Whether `value`, standing where a `cause` term does, names the cause
-/// every claim reads as ([`CAUSE`]). A byte string is read as a cause
-/// always was: its first 32 bytes, padded with zeros. Any other value is a
-/// type error.
-pub(crate) fn names_the_cause(value: Value) -> Result<bool, CorpusTypeError> {
-    match value {
-        Value::Bytes(bytes) => Ok(bytes.iter().take(CAUSE.len()).all(|byte| *byte == 0)),
-        other => Err(CorpusTypeError::TypeMismatch(
-            ValueDataType::Bytes,
-            other.data_type(),
-        )),
-    }
-}
-
 /// Base EAV scan query that yields all matching facts.
 ///
 /// Represents a query against the fact store in the form
 /// `(the, of, is, cause)` where each position is a [`Term`]: either a
 /// constant that constrains the lookup or a variable that will be bound
 /// by the results. All matches are yielded without cardinality filtering.
-/// The `cause` binds 32 zero bytes for every claim: facts carry no cause,
-/// and the term is kept because the stored spelling of an attribute premise
-/// can name it. Leave it blank.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct AttributeQueryAll {
     /// The relation identifier (e.g., "person/name")
     the: Term<Relation>,
@@ -93,25 +80,102 @@ pub struct AttributeQueryAll {
     of: Term<Entity>,
     /// The value
     is: Term<Any>,
-    /// The cause: every claim binds it to [`CAUSE`]. Kept for the stored
-    /// spelling of a premise that names it.
+    /// The cause/provenance
     cause: Term<Vec<u8>>,
-    /// The layer the facts are read from (`in:`): a constant reads one
-    /// layer, a named variable reads every layer and binds the one each
-    /// row came from, blank reads every layer. Boxed, and `None` for the
-    /// blank term every read without `in:` carries, so the common scan
-    /// stays the size it was before layers: a scan is cloned into every
-    /// plan and every evaluation's state.
-    #[serde(with = "boxed_layer")]
-    layer: Option<Box<Term<Entity>>>,
+    /// The layer the facts are read from (`in:`), and a `deduced:` term
+    /// that is a variable. A constant layer reads one layer, a named
+    /// variable reads every layer and binds the one each row came from,
+    /// blank reads every layer. Boxed, and `None` for a scan with the
+    /// blank layer every read without `in:` carries and no variable
+    /// `deduced:`, so the common scan stays the size it was before
+    /// layers: a scan is cloned into every plan and every evaluation's
+    /// state.
+    extent: Option<Box<boxed_layer::Extent>>,
+    /// Whether the rows read were deduced (`deduced:`): a constant
+    /// `true` reads deduced facts only, `false` written facts only, a
+    /// named variable both and binds which each row is, blank both. A
+    /// byte beside `ranged`, so a scan is no larger for it; a variable
+    /// is held in [`extent`](Self::extent). A scan reads written facts
+    /// alone, so it reads nothing under `true` and binds `false`; the
+    /// read of a relation some rule deduces into gathers the deduced
+    /// facts beside it (see
+    /// [`DynamicAttributeQuery`](super::DynamicAttributeQuery)).
+    deduced: boxed_layer::Deduced,
     /// Internal handle for claim storage.
     source: Term<Record>,
     /// Whether a comparison of the same rule filters each row, so that the
     /// interval of `is` is free to narrow how this scan reads. Only a planner
     /// that saw the comparison sets it, with [`ranged`](Self::ranged). An
     /// interval without it keeps the meaning it has with no comparison.
-    #[serde(skip)]
     ranged: bool,
+    /// Whether a number is bound as it is stored rather than as the type of
+    /// `is` reads it, set with [`holding_stored`](Self::holding_stored). The type
+    /// decides which rows are read, and which one an election picks, either
+    /// way.
+    stored: bool,
+}
+
+/// A scan as it is read and written: its terms, `in` always, `deduced`
+/// when it is not the plain blank. `ranged` is the planner's, and not
+/// carried.
+#[derive(Serialize)]
+#[serde(rename = "AttributeQueryAll")]
+struct Spelled<'a> {
+    the: &'a Term<Relation>,
+    of: &'a Term<Entity>,
+    is: &'a Term<Any>,
+    cause: &'a Term<Vec<u8>>,
+    layer: &'a Term<Entity>,
+    #[serde(skip_serializing_if = "boxed_layer::plain_blank")]
+    deduced: &'a Term<bool>,
+    source: &'a Term<Record>,
+}
+
+/// A scan as [`Spelled`] reads back.
+#[derive(Deserialize)]
+#[serde(rename = "AttributeQueryAll")]
+struct Read {
+    the: Term<Relation>,
+    of: Term<Entity>,
+    is: Term<Any>,
+    cause: Term<Vec<u8>>,
+    layer: Term<Entity>,
+    #[serde(default = "Term::blank")]
+    deduced: Term<bool>,
+    source: Term<Record>,
+}
+
+impl Serialize for AttributeQueryAll {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        Spelled {
+            the: &self.the,
+            of: &self.of,
+            is: &self.is,
+            cause: &self.cause,
+            layer: self.layer(),
+            deduced: self.deduced(),
+            source: &self.source,
+        }
+        .serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for AttributeQueryAll {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let read = Read::deserialize(deserializer)?;
+        let (extent, deduced) = boxed_layer::extent(read.layer, read.deduced);
+        Ok(Self {
+            the: read.the,
+            of: read.of,
+            is: read.is,
+            cause: read.cause,
+            extent,
+            deduced,
+            source: read.source,
+            ranged: false,
+            stored: false,
+        })
+    }
 }
 
 impl AttributeQueryAll {
@@ -124,7 +188,8 @@ impl AttributeQueryAll {
             && self.of == other.of
             && self.is == other.is
             && self.cause == other.cause
-            && self.layer == other.layer
+            && self.layer() == other.layer()
+            && self.deduced() == other.deduced()
             && self.ranged == other.ranged
     }
 
@@ -170,21 +235,86 @@ impl AttributeQueryAll {
             of,
             is,
             cause,
-            layer: None,
+            extent: None,
+            deduced: boxed_layer::Deduced::Blank,
             source,
             ranged: false,
+            stored: false,
         }
     }
 
     /// This scan over `layer` (`in:`). See the field.
     pub fn with_layer(mut self, layer: Term<Entity>) -> Self {
-        self.layer = boxed_layer::boxed(layer);
+        self.extent = match self.deduced {
+            // A variable `deduced:` is held beside the layer.
+            boxed_layer::Deduced::Named => boxed_layer::extent(layer, self.deduced().clone()).0,
+            _ => boxed_layer::layered(layer),
+        };
         self
     }
 
     /// The layer term (`in:`).
     pub fn layer(&self) -> &Term<Entity> {
-        self.layer.as_deref().unwrap_or(&boxed_layer::BLANK)
+        self.extent
+            .as_deref()
+            .map_or(&*boxed_layer::BLANK, |extent| &extent.layer)
+    }
+
+    /// This read asking whether its rows were deduced (`deduced:`). See
+    /// the field.
+    pub fn with_deduced(mut self, deduced: Term<bool>) -> Self {
+        let tag = boxed_layer::Deduced::of(&deduced);
+        if tag == boxed_layer::Deduced::Named || self.deduced == boxed_layer::Deduced::Named {
+            (self.extent, self.deduced) = boxed_layer::extent(self.layer().clone(), deduced);
+        } else {
+            // Blank or a constant: a byte, and the layer stays as held.
+            self.deduced = tag;
+        }
+        self
+    }
+
+    /// The `deduced:` term: blank for a read that does not ask.
+    pub fn deduced(&self) -> &Term<bool> {
+        self.deduced.term(self.extent.as_deref())
+    }
+
+    /// Whether this read takes written facts alone (`deduced: false`):
+    /// the scan a concept reads its stored claims by.
+    pub(crate) fn written_only(&self) -> bool {
+        self.deduced == boxed_layer::Deduced::Written
+    }
+
+    /// Whether this scan can yield no row at all: under `deduced: true`,
+    /// as a scan reads written facts, and under a `cause` that is not
+    /// every claim's ([`CAUSE`]), as no claim has another.
+    pub(crate) fn matches_none(&self) -> bool {
+        self.deduced == boxed_layer::Deduced::Inferred
+            || matches!(&self.cause, Term::Constant(cause)
+                if !matches!(cause, Value::Bytes(bytes) if *bytes == CAUSE))
+    }
+
+    /// Bind `deduced:`, when it names a variable, to `false`: a scanned
+    /// row was written.
+    fn bind_written(&self, candidate: &mut Match) -> Result<(), EvaluationError> {
+        if let Some(term) = self.named_deduced()
+            && let Some(name) = term.shared_name()
+        {
+            candidate.bind_variable(name, term.binding_kind(), Value::Boolean(false))?;
+        }
+        Ok(())
+    }
+
+    /// The `deduced:` term when it is neither blank nor a constant.
+    fn named_deduced(&self) -> Option<&Term<bool>> {
+        match self.deduced {
+            boxed_layer::Deduced::Named => self.extent.as_deref().map(|extent| &extent.deduced),
+            _ => None,
+        }
+    }
+
+    /// The layer term when the scan holds one other than the blank.
+    fn held_layer(&self) -> Option<&Term<Entity>> {
+        self.extent.as_deref().map(|extent| &extent.layer)
     }
 
     /// Whether this scan binds each row's layer to a named variable: a
@@ -198,14 +328,22 @@ impl AttributeQueryAll {
     /// layer](Self::binds_layer) binds it to: the variable a row's `in`
     /// is read back from.
     pub(crate) fn bound_layer(&self) -> Option<&Term<Entity>> {
-        self.layer.as_deref().filter(|layer| layer.name().is_some())
+        self.held_layer().filter(|layer| layer.name().is_some())
+    }
+
+    /// The layer term a cardinality-one read elects within: the constant
+    /// it names, or the variable it binds each row's layer to. `None` for
+    /// a read that names no layer, which elects across every layer.
+    pub(crate) fn elected_layer(&self) -> Option<&Term<Entity>> {
+        self.held_layer()
+            .filter(|layer| layer.is_constant() || layer.name().is_some())
     }
 
     /// The one layer this scan reads, when it names one (`in:` a
     /// constant): what a row read by it binds `in` to, the selector
     /// having read that layer alone.
     pub(crate) fn pinned_layer(&self) -> Option<&Entity> {
-        match self.layer.as_deref() {
+        match self.held_layer() {
             Some(Term::Constant(Value::Entity(layer))) => Some(layer),
             _ => None,
         }
@@ -226,6 +364,11 @@ impl AttributeQueryAll {
         &self.is
     }
 
+    /// This query with `is` for the value it reads.
+    pub(crate) fn with_value(self, is: Term<Any>) -> Self {
+        Self { is, ..self }
+    }
+
     /// Return a copy of this query with the `is` term's type
     /// narrowed to `kind`. The planner uses this to stamp the
     /// rule-inferred kind onto the value variable before evaluation;
@@ -239,6 +382,25 @@ impl AttributeQueryAll {
         Self { is, ..self }
     }
 
+    /// The value term as a row binds it: with no type where a number is
+    /// bound [as it is stored](Self::holding_stored).
+    pub(crate) fn bound_is(&self) -> Term<Any> {
+        match self.is.name() {
+            Some(name) if self.stored => Term::<Any>::var(name),
+            _ => self.is.clone(),
+        }
+    }
+
+    /// Return a copy that binds a number as it is stored, for a reader that
+    /// reads it through the type itself. It reads and elects among the rows
+    /// this scan does: a claim its type does not read takes no part.
+    pub(crate) fn holding_stored(self) -> Self {
+        Self {
+            stored: true,
+            ..self
+        }
+    }
+
     /// This scan, marked as one whose interval a comparison of the same rule
     /// proved, which filters each row. See the field of the same name.
     pub(crate) fn ranged(self) -> Self {
@@ -248,9 +410,34 @@ impl AttributeQueryAll {
         }
     }
 
-    /// Whether this scan is marked as [`ranged`](Self::ranged).
+    /// Whether this scan reads a range its rows are checked against: one it
+    /// is marked [`ranged`](Self::ranged) for.
     pub(crate) fn is_ranged(&self) -> bool {
         self.ranged
+    }
+
+    /// Whether this reads every entity, and the attribute is a variable whose
+    /// range holds one attribute, as a read gives it that writes out the key
+    /// of a collection's entry: the scan [`Selector::spans_one_attribute`] is
+    /// asked of.
+    pub(crate) fn reads_one_attribute(&self) -> bool {
+        if self.the.is_constant() || self.of.is_constant() {
+            return false;
+        }
+        let kind = self.the.kind();
+        kind.as_ref()
+            .and_then(Kind::refinement)
+            .and_then(|refinement| refinement.interval.as_ref())
+            .is_some_and(|within| within.lower.is_some() && within.lower == within.upper)
+    }
+
+    /// Whether this scan asks under which attributes of one entity another
+    /// entity stands. Only of an entity: a number is stored in more forms than
+    /// one, and what holds a text or a truth value is seldom few.
+    pub(crate) fn finds_a_member(&self) -> bool {
+        self.of.is_constant()
+            && !self.the.is_constant()
+            && matches!(self.is.as_constant(), Some(Value::Entity(_)))
     }
 
     /// Return a copy with the `the`/`of` variable terms carrying
@@ -269,6 +456,11 @@ impl AttributeQueryAll {
             None => self.of,
         };
         Self { the, of, ..self }
+    }
+
+    /// This query of the entity `of`.
+    pub(crate) fn of_entity(self, of: Term<Entity>) -> Self {
+        Self { of, ..self }
     }
 
     /// Get the 'cause' term. Every claim binds it to 32 zero bytes.
@@ -349,8 +541,7 @@ impl AttributeQueryAll {
         // `in` only when the scan binds it: a row's bindings are reserved
         // per row, so a scan without `in:` reserves what it did before.
         let binds = self
-            .layer
-            .as_deref()
+            .held_layer()
             .and_then(|term| term.shared_name().map(|name| (term, name)));
         candidate.reserve(4 + usize::from(binds.is_some()));
         // The layer a row was read from lives only in this binding.
@@ -369,12 +560,25 @@ impl AttributeQueryAll {
             )?;
         }
         if let Some(name) = self.is.shared_name() {
-            candidate.bind_variable(name, self.is.kind(), claim.is().clone())?;
+            let kind = match self.stored {
+                true => None,
+                false => self.is.kind(),
+            };
+            candidate.bind_variable(name, kind, claim.is().clone())?;
         }
         if let Some(name) = self.cause.shared_name() {
             candidate.bind_variable(name, self.cause.binding_kind(), Value::Bytes(CAUSE.into()))?;
         }
-        Ok(())
+        self.bind_written(candidate)
+    }
+
+    /// The scan this read makes for `base`, to be asked for ahead of its turn.
+    /// `None` where it makes none.
+    pub(crate) fn probe(&self, base: &Match) -> Option<Selector<Constrained>> {
+        if self.absent_blocked(base) {
+            return None;
+        }
+        self.selecting(&self.resolve(base), base).ok()
     }
 
     /// True when the row pins one of this scan's named parameters to
@@ -392,6 +596,31 @@ impl AttributeQueryAll {
             || absent(self.is.name())
             || absent(self.cause.name())
             || absent(self.layer().name())
+            || absent(self.named_deduced().and_then(Term::name))
+    }
+
+    /// The slots of this read that take values of one type (see
+    /// [`slots`](crate::proposition::slots)).
+    pub(crate) fn each_slot<'a>(&'a self, visit: &mut dyn FnMut(Slot<'a>)) {
+        let AttributeQueryAll {
+            the,
+            of,
+            // Any value.
+            is: _,
+            cause,
+            // The layer and the `deduced:` term, read by their accessors.
+            extent: _,
+            deduced: _,
+            // The name the read's claims are cited under.
+            source: _,
+            ranged: _,
+            stored: _,
+        } = self;
+        visit(Slot::new("the", ValueDataType::Symbol, the));
+        visit(Slot::new("of", ValueDataType::Entity, of));
+        visit(Slot::new("cause", ValueDataType::Bytes, cause));
+        visit(Slot::new("in", ValueDataType::Entity, self.layer()));
+        visit(Slot::new("deduced", ValueDataType::Boolean, self.deduced()));
     }
 
     /// How this scan binds the rows it reads, decided once per scan: a
@@ -408,6 +637,7 @@ impl AttributeQueryAll {
         };
         let the = self.the.binding_kind();
         let of = self.of.binding_kind();
+        let is = read_kind(&self.is);
         Placement {
             in_place: !self
                 .the
@@ -417,7 +647,7 @@ impl AttributeQueryAll {
             of_admitted: admits(&of, Type::Entity),
             the,
             of,
-            is: self.is.kind(),
+            is,
         }
     }
 
@@ -444,7 +674,9 @@ impl AttributeQueryAll {
         match &placement.is {
             None => {}
             // The key records the stored type; only the number band, which
-            // does not record which number wrote it, is read to tell.
+            // does not record which number wrote it, and the composite one,
+            // which does not record a map, a tuple or a list, are read to
+            // tell.
             Some(kind @ Kind::Primitive(primitive)) => {
                 // A stored decimal under a kind that reads numbers only as
                 // decimals or integers is read through the view, which
@@ -452,7 +684,10 @@ impl AttributeQueryAll {
                 let decimal_only = !primitive.contains(Type::Float);
                 let admitted = match row.stored_type().map(Type::storage) {
                     Some(Type::Decimal) if decimal_only => false,
-                    Some(stored) if stored != Type::Number => primitive.contains(stored),
+                    Some(Type::Composite) if primitive.includes(Type::Composite.into()) => true,
+                    Some(stored) if !matches!(stored, Type::Number | Type::Composite) => {
+                        primitive.contains(stored)
+                    }
                     _ => row.value_view().map_or(true, |view| {
                         primitive.contains(view.data_type())
                             && !(decimal_only
@@ -477,6 +712,7 @@ impl AttributeQueryAll {
                     #[cfg(feature = "trace-hydration")]
                     hydration::here("is (read through the kind's view)");
                     match kind.view(value) {
+                        Some(_) if self.stored => {}
                         Some(value) => viewed = Some(value),
                         None => return Ok(Placed::Corrupt),
                     }
@@ -515,8 +751,7 @@ impl AttributeQueryAll {
         let row = Scanned::new(row, viewed);
         // `in` is bound as `merge` binds it: only by a scan naming it.
         let binds = self
-            .layer
-            .as_deref()
+            .held_layer()
             .and_then(|term| term.shared_name().map(|name| (term, name)));
         candidate.reserve(4 + usize::from(binds.is_some()));
         if let Some((term, name)) = binds {
@@ -548,6 +783,7 @@ impl AttributeQueryAll {
         if let Some(name) = self.cause.shared_name() {
             candidate.bind_variable(name, self.cause.binding_kind(), Value::Bytes(CAUSE.into()))?;
         }
+        self.bind_written(candidate)?;
         candidate.cite_scanned(&self.source, &row);
         match self.is.shared_name() {
             Some(name) => candidate.cite_variable_standing(name, standing),
@@ -556,15 +792,24 @@ impl AttributeQueryAll {
         Ok(())
     }
 
-    pub(crate) fn admit(&self, mut fact: Fact) -> Option<Fact> {
-        if let Some(kind) = self.is.kind() {
+    pub(crate) fn admit(&self, fact: Fact) -> Option<Fact> {
+        self.admit_placed(&self.placement(), fact)
+    }
+
+    /// [`Self::admit`] by `placement`, the scan's kinds read once
+    /// for the scan rather than for each row.
+    pub(crate) fn admit_placed(&self, placement: &Placement, mut fact: Fact) -> Option<Fact> {
+        if let Some(kind) = &placement.is {
+            if self.stored {
+                return kind.reads(&fact.is).then_some(fact);
+            }
             fact.is = kind.view(fact.is)?;
         }
         self.admits(&fact).then_some(fact)
     }
 
     pub(crate) fn admits(&self, fact: &Fact) -> bool {
-        if let Some(kind) = self.is.kind()
+        if let Some(kind) = read_kind(&self.is)
             && !kind.admits(&fact.is)
         {
             return false;
@@ -587,24 +832,32 @@ impl AttributeQueryAll {
     pub fn resolve(&self, source: &Match) -> Self {
         let the = self.the.resolve(source);
         let of = self.of.resolve(source);
-        let is = match source.lookup(&self.is).and_then(|b| b.content()) {
-            Ok(value) => Term::Constant(value),
-            Err(_) => self.is.clone(),
-        };
+        let is = resolved_is(&self.is, source);
         let cause = self.cause.resolve(source);
-        let layer = self
-            .layer
-            .as_deref()
-            .and_then(|layer| boxed_layer::boxed(layer.resolve(source)));
+        // A scan with neither a layer nor a variable `deduced:` resolves
+        // to itself there, and copies nothing for them.
+        let (extent, deduced) = match self.extent.as_deref() {
+            Some(extent) => {
+                boxed_layer::extent(extent.layer.resolve(source), extent.deduced.resolve(source))
+            }
+            None => (None, self.deduced),
+        };
+        // A constant `deduced:` is held in the tag alone.
+        let deduced = match deduced {
+            boxed_layer::Deduced::Blank => self.deduced,
+            resolved => resolved,
+        };
 
         Self {
             the,
             of,
             is,
             cause,
-            layer,
+            extent,
+            deduced,
             source: self.source.clone(),
             ranged: self.ranged,
+            stored: self.stored,
         }
     }
 
@@ -658,18 +911,21 @@ impl AttributeQueryAll {
             },
         );
 
+        // Every fact has the one cause ([`CAUSE`]), so a bound one is
+        // nothing to look up by: the scan needs another slot supplied.
         schema.insert(
             "cause".to_string(),
             Field {
                 description: "Causal stamp of the relation".to_string(),
                 content_type: Some(Kind::from(Type::Bytes)),
-                requirement: slot,
+                requirement: Requirement::Optional,
                 cardinality: Cardinality::One,
             },
         );
 
-        // The layer never constrains the lookup by itself: bound, it
-        // narrows the read to one layer; unbound, the scan binds it.
+        // Bound, the layer narrows the read to one layer; unbound, the
+        // scan binds it. It is not enough to look up by: the layer can be
+        // the primary, and the scan then reads every fact there is.
         schema.insert(
             "in".to_string(),
             Field {
@@ -680,7 +936,37 @@ impl AttributeQueryAll {
             },
         );
 
+        // A slot only for a read that names a term there: a constant
+        // binds nothing, so every other scan's schema, the stored
+        // claims' scans a concept reads by (`deduced: false`) among
+        // them, is what it was before the term existed.
+        if self.deduced == boxed_layer::Deduced::Named {
+            schema.insert(
+                "deduced".to_string(),
+                Field {
+                    description: "Whether the fact was deduced".to_string(),
+                    content_type: Some(Kind::from(Type::Boolean)),
+                    requirement: Requirement::Optional,
+                    cardinality: Cardinality::One,
+                },
+            );
+        }
+
         schema
+    }
+
+    /// Whether nothing can constrain this scan, whatever runs before it:
+    /// it holds no constant and no range to look up by, and names no
+    /// variable that another premise could bind to one. A layer is not
+    /// one of them: scanning by it alone reads every fact it holds.
+    pub(crate) fn is_unconstrained(&self) -> bool {
+        self.the.is_blank()
+            && self.of.is_blank()
+            && self.is.is_blank()
+            && matches!(
+                Selector::<Constrained>::try_from(&self.clone().with_layer(Term::blank())),
+                Err(EvaluationError::EmptySelector { .. })
+            )
     }
 
     /// Estimate cost for Cardinality::Many semantics.
@@ -704,6 +990,11 @@ impl AttributeQueryAll {
         params.insert("is".to_string(), self.is.clone());
         params.insert("cause".to_string(), Term::<Any>::from(&self.cause));
         params.insert("in".to_string(), Term::<Any>::from(self.layer()));
+        // As in the schema: a constant `deduced:` is a filter, not a
+        // parameter, and adds no entry.
+        if let Some(deduced) = self.named_deduced() {
+            params.insert("deduced".to_string(), Term::<Any>::from(deduced));
+        }
         params
     }
 
@@ -721,18 +1012,28 @@ impl AttributeQueryAll {
     where
         Env: crate::Scope<'a>,
     {
+        self.evaluate_as(env, selection, false)
+    }
+
+    /// [`evaluate`](Self::evaluate), of rows that may be left before the last
+    /// where they are `partial`
+    /// ([`Descent::in_part`](crate::concept::query::nesting::Descent::in_part)).
+    pub(crate) fn evaluate_as<'a, Env, M: Selection + 'a>(
+        self,
+        env: &'a Env,
+        selection: M,
+        partial: bool,
+    ) -> Pin<Box<dyn Selection + 'a>>
+    where
+        Env: crate::Scope<'a>,
+    {
         let selector = self;
         // Pipeline the probes: while this loop awaits one row's scan, the
         // scans the next rows will issue are offered as preload hints, so
         // a cold replica replicates them concurrently instead of paying
         // one round trip per row (see `super::pipelined`).
         let hinted = selector.clone();
-        let selection = Box::pin(pipelined(selection, env, move |base| {
-            if hinted.absent_blocked(base) {
-                return None;
-            }
-            (&hinted.resolve(base)).try_into().ok()
-        }));
+        let mut selection = Pipelined::new(selection, env, move |base: &Match| hinted.probe(base));
         // The stream is boxed where it is built, and so is its input:
         // the generator holds its input and the pinned copy it iterates,
         // so an unboxed input sat in its state twice, and returning the
@@ -742,19 +1043,28 @@ impl AttributeQueryAll {
         // per row of the step before it often yields nothing at all.
         let mut placement: Option<Placement> = None;
         Box::pin(try_stream! {
-            for await candidate in selection {
-                let mut base = candidate?;
+            while let Some(mut base) = selection.next().await? {
                 // Every row this one extends into shares its bindings.
                 base.share();
 
                 // An Absent-bound parameter matches nothing at the
                 // scalar layer: filter the row without scanning.
-                if selector.absent_blocked(&base) {
+                if selector.absent_blocked(&base) || selector.refuses_written(&base) {
                     continue;
                 }
 
-                let selection = selector.resolve(&base);
-                let input: Selector<Constrained> = (&selection).try_into()?;
+                let resolved = selector.resolve(&base);
+                if resolved.matches_none() {
+                    continue;
+                }
+                // Asked for with a selector of its own: one held over this
+                // wait would be room in every scan that asks for nothing.
+                let mut asked = Ends::default();
+                if resolved.reads_one_attribute() {
+                    asked = ends(env, selector.selecting(&resolved, &base)?, partial).await;
+                }
+                let input = selector.selecting(&resolved, &base)?;
+                let reading = selector.reading(&resolved, &base);
 
                 // A scan still binding each row's layer, `in` a variable
                 // the row leaves unbound, reads each row with where it
@@ -763,22 +1073,59 @@ impl AttributeQueryAll {
                 // and pays nothing for the layer: with `in` a constant
                 // the selector reads that layer alone, so every row is
                 // its.
-                if selection.binds_layer() {
-                    let layered = Box::pin(selector.extend_layered(env, &base, input));
-                    for await extension in layered {
+                if resolved.binds_layer() {
+                    let mut layered = Box::pin(reading.extend_layered(env, &base, input));
+                    while let Some(extension) = selection.during(asked.beside(layered.next())).await {
                         yield extension?;
                     }
                 } else {
-                    let pinned = selection.pinned_layer();
-                    let stream = Provider::<Select<'_>>::execute(env, input).await?;
-                    for await fact in stream {
-                        if let Some(extension) = selector.extend(&mut placement, &base, fact?, pinned)? {
+                    let pinned = resolved.pinned_layer();
+                    let opening = Provider::<Select<'_>>::execute(env, input);
+                    let mut stream = selection.during(asked.beside(opening)).await?;
+                    while let Some(fact) = selection.during(asked.beside(stream.next())).await {
+                        if let Some(extension) = reading.extend(&mut placement, &base, fact?, pinned)? {
                             yield extension;
                         }
                     }
                 }
             }
         })
+    }
+
+    /// Whether `base` asks this scan for a number written out that its type
+    /// reads no number as: a `-3` of a `natural`, any number of a text. Such
+    /// a claim holds no such row, whatever is stored under it.
+    #[inline(always)]
+    pub(crate) fn refuses_written(&self, base: &Match) -> bool {
+        base.writes()
+            && self
+                .is
+                .name()
+                .filter(|name| base.written(name))
+                .and_then(|name| Some((base.value_of(name)?, self.is.kind()?)))
+                .is_some_and(|(value, kind)| !kind.reads(value))
+    }
+
+    /// The scan that reads and meets the rows of `resolved`, this scan over
+    /// `base`: this one, whose value variable each row is bound to, met by
+    /// the number the row reads as; or `resolved`, whose value the row does
+    /// not bind, where that is a number written out, met by what is stored
+    /// ([`Asked::Written`]).
+    #[inline]
+    pub(crate) fn reading<'a>(&'a self, resolved: &'a Self, base: &Match) -> &'a Self {
+        let written = base.writes() && self.is.name().is_some_and(|name| base.written(name));
+        if written { resolved } else { self }
+    }
+
+    /// Whether `resolved`, this scan over `base`, looks for its value in a
+    /// range of numbers: a value another read bound, which this scan's type
+    /// reads several numbers as.
+    pub(crate) fn reads_range(&self, resolved: &Self, base: &Match) -> bool {
+        let reading = self.is.kind();
+        reading.as_ref().is_some_and(reads_several)
+            && asked(&self.is, &resolved.is, reading.as_ref(), base).is_some_and(
+                |asked| matches!(asked, Asked::Bound(value, _) if value.data_type().is_number()),
+            )
     }
 
     /// `base` extended by each row of `input`, read with its layer: the
@@ -823,7 +1170,8 @@ impl AttributeQueryAll {
     /// and tombstone layers upstream never did. A row whose stored bytes
     /// fail validation (`CorruptEntry`) is a corrupt or foreign-written
     /// tree entry: ignored rather than failing the query. `placement` is
-    /// decided on the scan's first row. Inlined, as it was before it was
+    /// decided on the scan's first row.
+    /// Inlined, as it was before it was
     /// written once for both kinds of row: called per row, with the row
     /// moved in.
     #[inline(always)]
@@ -835,11 +1183,49 @@ impl AttributeQueryAll {
         layer: Option<&Entity>,
     ) -> Result<Option<Match>, EvaluationError> {
         let placement = placement.get_or_insert_with(|| self.placement());
+        self.extend_placed(placement, base, fact, layer)
+    }
+
+    /// Whether `row` is met by the number this scan's value is written as:
+    /// a tree that keys each number type in its own band scans without the
+    /// bound. A row whose value does not decode is left to the read of it.
+    #[inline]
+    fn takes_written(&self, row: &FactView) -> bool {
+        match &self.is {
+            Term::Constant(written) if written.data_type().is_number() => row
+                .value()
+                .map_or(true, |stored| Asked::Written(written).met_by(&stored)),
+            _ => true,
+        }
+    }
+
+    /// [`Self::extend`] by `placement`.
+    #[inline(always)]
+    fn extend_placed(
+        &self,
+        placement: &Placement,
+        base: &Match,
+        fact: FactView,
+        layer: Option<&Entity>,
+    ) -> Result<Option<Match>, EvaluationError> {
+        if !self.takes_written(&fact) {
+            return Ok(None);
+        }
+        // The layer the row lies in: the one the read named or bound, or
+        // the one a row of another layer than the primary says it came
+        // from. The standing carries it, so what is deduced from the row
+        // can lie there too; a row of the primary carries none.
+        let stamp = match layer {
+            Some(layer) => Some(layer.clone()),
+            None => fact.layer().cloned(),
+        };
+        let layer = stamp.as_ref();
         let fact = match self.place(placement, base, fact)? {
             Placed::InPlace(row, standing, viewed) => {
                 let mut extension = base.clone();
-                self.merge_scanned(placement, &mut extension, row, standing, viewed, layer)?;
-                return Ok(Some(extension));
+                let merged =
+                    self.merge_scanned(placement, &mut extension, row, standing, viewed, layer);
+                return Ok(agreed(merged)?.then_some(extension));
             }
             Placed::Corrupt => return Ok(None),
             Placed::Eager(fact) => fact,
@@ -857,12 +1243,12 @@ impl AttributeQueryAll {
         };
         // Typed `is`/`the` slots filter facts falling outside their
         // kinds.
-        let Some(fact) = self.admit(fact) else {
+        let Some(fact) = self.admit_placed(placement, fact) else {
             return Ok(None);
         };
         let mut extension = base.clone();
-        self.merge(&mut extension, fact, standing, layer)?;
-        Ok(Some(extension))
+        let merged = self.merge(&mut extension, fact, standing, layer);
+        Ok(agreed(merged)?.then_some(extension))
     }
 
     /// Execute this query, returning a stream of claims.
@@ -892,12 +1278,48 @@ impl Application for AttributeQueryAll {
     fn bindings(&self, claim: &Claim) -> Option<Match> {
         AttributeQueryAll::bindings(self, claim)
     }
+
+    fn binds(&self) -> Option<Vec<&str>> {
+        Some(distinct([
+            self.the().name(),
+            self.of().name(),
+            self.is().name(),
+            self.cause().name(),
+            self.layer().name(),
+            self.deduced().name(),
+        ]))
+    }
 }
 
 impl TryFrom<&AttributeQueryAll> for Selector<Constrained> {
     type Error = EvaluationError;
 
     fn try_from(from: &AttributeQueryAll) -> Result<Self, Self::Error> {
+        from.selector(None)
+    }
+}
+
+impl AttributeQueryAll {
+    /// The selector of `resolved`, this scan with the values `source` binds:
+    /// a number another read bound is looked for wherever this scan's type
+    /// reads it ([`Asked::reach`]), and one written out at that number.
+    pub(crate) fn selecting(
+        &self,
+        resolved: &Self,
+        source: &Match,
+    ) -> Result<Selector<Constrained>, EvaluationError> {
+        match self.is.name() {
+            Some(name) if resolved.is.is_constant() && !source.written(name) => {
+                resolved.selector(self.is.kind().as_ref())
+            }
+            _ => resolved.selector(None),
+        }
+    }
+
+    /// The selector of this scan, its value, where it is a number another
+    /// read bound, read through `reading`.
+    fn selector(&self, reading: Option<&Kind>) -> Result<Selector<Constrained>, EvaluationError> {
+        let from = self;
         let mut selector: Option<Selector<Constrained>> = None;
 
         match &from.the {
@@ -958,13 +1380,10 @@ impl TryFrom<&AttributeQueryAll> for Selector<Constrained> {
                     && let Some(interval) = kind
                         .refinement()
                         .and_then(|refinement| refinement.interval.as_ref())
-                    && interval.value_type == Type::Symbol
                 {
                     for (bound, lower) in [(&interval.lower, true), (&interval.upper, false)] {
                         let Some(bound) = bound else { continue };
-                        let Some((Value::Symbol(attribute), [])) =
-                            decode_value(Type::Symbol, &bound.encoded)
-                        else {
+                        let Some(Value::Symbol(attribute)) = bound.value() else {
                             continue;
                         };
                         selector = Some(push_attribute_bound(
@@ -1009,6 +1428,38 @@ impl TryFrom<&AttributeQueryAll> for Selector<Constrained> {
         }
 
         match &from.is {
+            // A number is the range of that one number, compared as it is
+            // whatever type holds it (#1145); a tree keying each type in
+            // its own band scans without it, and the merge keeps the rows
+            // of that number.
+            // A number another read bound is looked for wherever the scan's
+            // type reads it ([`Asked::reach`]). Each only narrows the scan:
+            // a row is met with the number as it is read.
+            Term::Constant(value) if value.data_type().is_number() => {
+                match Asked::Bound(value, reading).reach() {
+                    Reach::Range { lower, upper } => {
+                        for (end, lower) in [(lower, true), (upper, false)] {
+                            if let Some((number, inclusive)) = end {
+                                selector =
+                                    Some(push_bound(selector.take(), number, inclusive, lower));
+                            }
+                        }
+                        selector = selector.map(|it| it.across_numbers().read_whole());
+                    }
+                    Reach::Point if by_places(value) => {
+                        selector = Some(match selector {
+                            None => Selector::new().is(value.clone()),
+                            Some(s) => s.is(value.clone()),
+                        });
+                    }
+                    Reach::Point => {
+                        let bounded = push_bound(selector.take(), value.clone(), true, true);
+                        selector = Some(
+                            push_bound(Some(bounded), value.clone(), true, false).across_numbers(),
+                        );
+                    }
+                }
+            }
             Term::Constant(value) => {
                 selector = Some(match selector {
                     None => Selector::new().is(value.clone()),
@@ -1053,26 +1504,41 @@ impl TryFrom<&AttributeQueryAll> for Selector<Constrained> {
                 // literals only to their own type; a bound that cannot adapt
                 // pushes nothing (the residual comparison filters every row
                 // of that type anyway).
+                //
+                // A `float` reads many stored numbers as one (2^53 + 1 as
+                // 2^53), so an inclusive bound on what it reads is pushed as
+                // the next float, and the row filter decides.
                 if let Some(kind) = from.is.kind().as_ref()
                     && let Some(interval) = kind
                         .refinement()
                         .and_then(|refinement| refinement.interval.as_ref())
-                    && let Some((data_type, across)) =
-                        pushable_type(kind.primitive_part().required(), interval.value_type)
                 {
-                    if let Some(bound) = &interval.lower
-                        && let Some(value) =
-                            adapt_bound(interval.value_type, &bound.encoded, data_type)
-                    {
-                        selector = Some(push_bound(selector.take(), value, bound.inclusive, true));
+                    let mut across = false;
+                    let mut float = false;
+                    for (bound, lower) in [(&interval.lower, true), (&interval.upper, false)] {
+                        let Some(bound) = bound else { continue };
+                        let Some((data_type, spans)) =
+                            pushable_type(kind.primitive_part().required(), bound.value_type)
+                        else {
+                            continue;
+                        };
+                        across |= spans;
+                        float |= !spans && data_type == Type::Float;
+                        let Some(value) = adapt_bound(bound, data_type) else {
+                            continue;
+                        };
+                        // A number that reads below a float is itself below
+                        // it, and one that reads above it above.
+                        let pushed = match float && bound.inclusive {
+                            true => widened(&value, lower),
+                            false => Some(value),
+                        };
+                        if let Some(value) = pushed {
+                            selector =
+                                Some(push_bound(selector.take(), value, bound.inclusive, lower));
+                        }
                     }
-                    if let Some(bound) = &interval.upper
-                        && let Some(value) =
-                            adapt_bound(interval.value_type, &bound.encoded, data_type)
-                    {
-                        selector = Some(push_bound(selector.take(), value, bound.inclusive, false));
-                    }
-                    if across {
+                    if across || float {
                         selector = selector.map(Selector::across_numbers);
                     } else if from.ranged {
                         selector = selector.map(Selector::narrowing_numbers);
@@ -1117,14 +1583,74 @@ pub(crate) fn selects_value_range(is: &Term<Any>) -> bool {
     else {
         return false;
     };
-    let Some((data_type, _)) = pushable_type(kind.primitive_part().required(), interval.value_type)
-    else {
-        return false;
-    };
     [&interval.lower, &interval.upper]
         .into_iter()
         .flatten()
-        .any(|bound| adapt_bound(interval.value_type, &bound.encoded, data_type).is_some())
+        .any(|bound| {
+            pushable_type(kind.primitive_part().required(), bound.value_type)
+                .is_some_and(|(data_type, _)| adapt_bound(bound, data_type).is_some())
+        })
+}
+
+/// The term a scan's `is` resolves to over `source`: itself where `source`
+/// binds it no value, and else the value, looked for wherever the scan's
+/// type reads it ([`AttributeQueryAll::selecting`]) and met by each row as
+/// it is read ([`Asked`]).
+#[inline(always)]
+pub(crate) fn resolved_is(is: &Term<Any>, source: &Match) -> Term<Any> {
+    match source.lookup(is).and_then(|binding| binding.content()) {
+        Ok(value) => Term::Constant(value),
+        Err(_) => is.clone(),
+    }
+}
+
+/// The value a scan whose value term is `is`, and resolves to `resolved`
+/// over `source`, meets its rows with, read through `reading`, the type of
+/// `is`: `None` where it asks for none.
+pub(crate) fn asked<'a>(
+    is: &Term<Any>,
+    resolved: &'a Term<Any>,
+    reading: Option<&'a Kind>,
+    source: &Match,
+) -> Option<Asked<'a>> {
+    let value = resolved.as_constant()?;
+    Some(match is.name() {
+        Some(name) if !source.written(name) => Asked::Bound(value, reading),
+        _ => Asked::Written(value),
+    })
+}
+
+/// The type a scan reads its rows through, from its value term: a
+/// variable's type, or a constant's own type where it is no number. A
+/// number constant finds the rows that are its number, whatever type holds
+/// them (#1145), so it reads the numbers of any type, each as it is: its own
+/// type would read a stored `4.3` as the integer `4`. A value of another type
+/// is no claim it reads, and takes no part in the election (#1308).
+pub(crate) fn read_kind(is: &Term<Any>) -> Option<Kind> {
+    match is {
+        Term::Constant(value) => Some(Kind::of_equal(value)),
+        term => term.kind(),
+    }
+}
+
+/// The bound on stored numbers an inclusive bound on what a `float` reads
+/// stands for: the float next to `bound` on its far side, admitted. A number
+/// past that one reads as it, or as one past it. `None` where there is no
+/// such float: nothing is pushed, and the row filter decides alone.
+fn widened(bound: &Value, lower: bool) -> Option<Value> {
+    // A whole bound is read as a float first, as the view reads a whole
+    // number.
+    let Value::Float(number) = bound.clone().viewed_as(ValueDataType::Float)? else {
+        return None;
+    };
+    if !number.is_finite() {
+        return None;
+    }
+    let neighbour = match lower {
+        true => number.next_down(),
+        false => number.next_up(),
+    };
+    neighbour.is_finite().then_some(Value::Float(neighbour))
 }
 
 /// Whether a range of the stored number holds each row that a comparison over
@@ -1132,8 +1658,7 @@ pub(crate) fn selects_value_range(is: &Term<Any>) -> bool {
 /// the number as the kind reads it, so the two must agree. They agree for a kind
 /// of one type other than a float, whose bound has a lens that reads each row the
 /// same way, and for a kind of every number type, which reads each as it is. They
-/// do not agree where a kind can round or narrow a number: `float:32` reads 0.1
-/// above 0.1000000001, `float:` reads the natural 2^53 + 1 as 2^53, and
+/// do not agree where a kind can round or narrow a number: `float:` reads the natural 2^53 + 1 as 2^53, and
 /// `natural:16` reads 5.5 as 5, though its bound crosses number types with no lens.
 pub(crate) fn pushes_interval(is: &Term<Any>) -> bool {
     if !selects_value_range(is) {
@@ -1195,11 +1720,9 @@ fn single_comparable_type(primitive: Primitive) -> Option<Type> {
 /// means no push: an unadaptable literal (`1.5` against integer data, a
 /// string against a symbol column) admits no row of that type, and the
 /// residual comparison already filters them all.
-fn adapt_bound(literal_type: Type, encoded: &[u8], data_type: Type) -> Option<Value> {
-    let (value, rest) = decode_value(literal_type, encoded)?;
-    if !rest.is_empty() {
-        return None;
-    }
+fn adapt_bound(bound: &IntervalBound, data_type: Type) -> Option<Value> {
+    let literal_type = bound.value_type;
+    let value = bound.value()?;
     if literal_type == data_type {
         return Some(value);
     }
@@ -1270,7 +1793,21 @@ impl Display for AttributeQueryAll {
         if !self.layer().is_blank() {
             write!(f, "in: {},", self.layer())?;
         }
+        if self.deduced != boxed_layer::Deduced::Blank {
+            write!(f, "deduced: {},", self.deduced())?;
+        }
         write!(f, "}}")
+    }
+}
+
+/// Whether a row merged: `false` where the row read binds a variable to
+/// a value other than the one the row it extends holds for it (see
+/// [`Match::bind`]), which is no match, not an error.
+pub(crate) fn agreed(merged: Result<(), EvaluationError>) -> Result<bool, EvaluationError> {
+    match merged {
+        Ok(()) => Ok(true),
+        Err(EvaluationError::Assignment { .. }) => Ok(false),
+        Err(error) => Err(error),
     }
 }
 
@@ -1286,9 +1823,45 @@ mod tests {
     use crate::session::RuleRegistry;
     use crate::source::test::TestEnv;
     use crate::the;
-    use crate::type_system::{Interval, IntervalBound, NameShape, Refinement, Views};
+    use crate::type_system::{Conformance, Interval, IntervalBound, NameShape, Refinement, Views};
+    use crate::types::Typed;
     use dialog_peer::helpers::{test_repo, test_session_with_peer};
-    use std::collections::BTreeSet;
+    use std::slice::from_ref;
+
+    /// Reading a number as stored changes how `is` is bound and no slot: a
+    /// constant that names nothing is found in each slot either way, alone
+    /// and beside the others.
+    #[dialog_common::test]
+    fn it_finds_a_constant_naming_nothing_whether_or_not_it_holds_numbers_as_stored() {
+        const SLOTS: [&str; 5] = ["the", "of", "cause", "in", "deduced"];
+        // A number is of no type that a slot takes.
+        fn held<T: Typed>(wrong: &[&str], slot: &str) -> Term<T> {
+            match wrong.contains(&slot) {
+                true => Term::Constant(Value::from(5i64)),
+                false => Term::var(slot),
+            }
+        }
+        let cases = SLOTS.iter().map(from_ref).chain([&SLOTS[..]]);
+        for wrong in cases {
+            let read = AttributeQueryAll::new(
+                held(wrong, "the"),
+                held(wrong, "of"),
+                Term::Constant(Value::from(5i64)),
+                held(wrong, "cause"),
+            )
+            .with_layer(held(wrong, "in"))
+            .with_deduced(held(wrong, "deduced"));
+            for read in [read.clone(), read.holding_stored()] {
+                let mut found = Vec::new();
+                read.each_slot(&mut |slot| {
+                    if slot.misread().is_some() {
+                        found.push(slot.name);
+                    }
+                });
+                assert_eq!(found, wrong, "stored: {}", read.stored);
+            }
+        }
+    }
 
     /// A prefix refinement stamped onto a variable term becomes a
     /// range bound on the selector — the end of the
@@ -1473,6 +2046,22 @@ mod tests {
         assert!(!upper.inclusive);
         assert!(selector.value_lower().is_none());
 
+        // An inclusive one reaches the next float: a decimal just above 30
+        // reads as `30.0` too.
+        let kind = Kind::from(Type::Float)
+            .with_interval(&Value::UnsignedInt(30), true, false)
+            .expect("numeric admits an interval");
+        let query = AttributeQueryAll::new(
+            Term::from(the!("person/age")),
+            Term::<Entity>::var("e"),
+            Term::var("v").with_kind(kind),
+            Term::var("cause"),
+        );
+        let selector = Selector::<Constrained>::try_from(&query)?;
+        let upper = selector.value_upper().expect("the bound is pushed");
+        assert_eq!(upper.value, Value::Float(30f64.next_up()));
+        assert!(upper.inclusive);
+
         // Both sides of a two-sided interval push together.
         let kind = Kind::from(Type::UnsignedInt)
             .with_interval(&Value::UnsignedInt(10), true, true)
@@ -1567,12 +2156,13 @@ mod tests {
             Primitive::STRING_LIKE,
             Refinement {
                 prefix: None,
-                conforms: BTreeSet::default(),
+                conforms: Conformance::default(),
                 name_shape: None,
                 views: Views::default(),
+                among: None,
                 interval: Some(Box::new(Interval {
-                    value_type: Type::String,
                     lower: Some(IntervalBound {
+                        value_type: Type::String,
                         encoded: encode_value_owned(&Value::String("Q".into())),
                         inclusive: true,
                     }),
@@ -1615,12 +2205,13 @@ mod tests {
             Primitive::from(Type::Symbol),
             Refinement {
                 prefix: None,
-                conforms: BTreeSet::default(),
+                conforms: Conformance::default(),
                 name_shape: None,
                 views: Views::default(),
+                among: None,
                 interval: Some(Box::new(Interval {
-                    value_type: Type::String,
                     lower: Some(IntervalBound {
+                        value_type: Type::String,
                         encoded: encode_value_owned(&Value::String("Q".into())),
                         inclusive: true,
                     }),
@@ -1746,16 +2337,17 @@ mod tests {
             .perform(&operator)
             .await?;
 
-        // A constant reads the rows through the lens of its type: an
-        // integer 4 observes the stored 4.3 as 4, a float 4.0 does not.
+        // A constant finds the rows of its number, whatever type holds
+        // it: neither the integer 4 nor the float 4.0 is the stored 4.3
+        // (#1145).
         for (attribute, constant, found) in [
             ("person/age", Value::UnsignedInt(41), 1),
             ("person/age", Value::SignedInt(41), 1),
             ("person/age", Value::Float(41.0), 1),
             ("person/age", Value::SignedInt(-41), 0),
             ("person/age", Value::Float(41.5), 0),
-            ("person/score", Value::UnsignedInt(4), 1),
-            ("person/score", Value::SignedInt(4), 1),
+            ("person/score", Value::UnsignedInt(4), 0),
+            ("person/score", Value::SignedInt(4), 0),
             ("person/score", Value::Float(4.3), 1),
             ("person/score", Value::Float(4.0), 0),
             ("person/score", Value::UnsignedInt(5), 0),
@@ -1796,13 +2388,14 @@ mod tests {
             ("person/age", Value::SignedInt(41), 1),
             ("person/age", Value::Float(41.0), 1),
             ("person/age", Value::Float(41.5), 0),
-            ("person/score", Value::SignedInt(4), 1),
+            ("person/score", Value::SignedInt(4), 0),
             ("person/score", Value::Float(4.3), 1),
             ("person/score", Value::Float(4.0), 0),
             ("person/score", Value::UnsignedInt(5), 0),
         ] {
             let the: Relation = attribute.parse()?;
             for of in [Term::<Entity>::var("e"), Term::from(person.clone())] {
+                let bound = of.is_constant();
                 let query = DynamicAttributeQuery::new(
                     Term::from(the.clone()),
                     of,
@@ -1812,7 +2405,11 @@ mod tests {
                 );
                 let source = TestEnv::new(&branch, &operator, RuleRegistry::new());
                 let results = query.perform(&source).try_vec().await?;
-                assert_eq!(results.len(), found, "{attribute} is {constant:?}");
+                assert_eq!(
+                    results.len(),
+                    found,
+                    "{attribute} is {constant:?}, entity bound: {bound}"
+                );
             }
         }
         Ok(())
@@ -2458,64 +3055,126 @@ mod tests {
         assert_eq!(results.len(), 2, "10 is below the bound");
         Ok(())
     }
-
-    /// A `cause` term reads every claim's cause as 32 zero bytes, what an
-    /// empty per-fact cause read as before facts lost it: a byte string
-    /// names it when its first 32 bytes are zero, as a cause was read from
-    /// one, and any other value is a type error.
-    #[dialog_common::test]
-    fn it_reads_every_cause_as_zero_bytes() -> anyhow::Result<()> {
-        assert!(names_the_cause(Value::Bytes(CAUSE.to_vec()))?);
-        assert!(names_the_cause(Value::Bytes(Vec::new()))?);
-        assert!(names_the_cause(Value::Bytes(
-            [vec![0; 32], vec![1]].concat()
-        ))?);
-        assert!(!names_the_cause(Value::Bytes(vec![1; 32]))?);
-        assert!(matches!(
-            names_the_cause(Value::String("cause".into())),
-            Err(CorpusTypeError::TypeMismatch(
-                ValueDataType::Bytes,
-                ValueDataType::String
-            ))
-        ));
-        Ok(())
-    }
 }
 
 /// The layer term of a scan, held boxed and only when it is not blank,
 /// and read and written on the wire as the term itself, blank included.
 mod boxed_layer {
     use crate::types::EntityType;
-    use crate::{Entity, Term};
-    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+    use crate::{Entity, Term, Value};
     use std::sync::LazyLock;
 
     /// The blank layer term a scan without `in:` reads as.
     pub(super) static BLANK: LazyLock<Term<Entity>> = LazyLock::new(Term::blank);
 
-    /// `layer` as a scan holds it: `None` for the blank term.
+    /// The blank `deduced:` term a read that does not ask reads as.
+    pub(super) static BLANK_DEDUCED: LazyLock<Term<bool>> = LazyLock::new(Term::blank);
+
+    /// The constant `deduced: false`, the term every scan of a concept's
+    /// stored claims carries.
+    static WRITTEN: LazyLock<Term<bool>> = LazyLock::new(|| Term::from(false));
+
+    /// The constant `deduced: true`.
+    static INFERRED: LazyLock<Term<bool>> = LazyLock::new(|| Term::from(true));
+
+    /// What a scan holds boxed: its layer, and its `deduced:` term when
+    /// that is [`Deduced::Named`] (the plain blank otherwise).
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+    pub(super) struct Extent {
+        pub(super) layer: Term<Entity>,
+        pub(super) deduced: Term<bool>,
+    }
+
+    /// A scan's `deduced:` term, as a byte: a constant by its value, so
+    /// the scans a concept reads its stored claims by (each `deduced:
+    /// false`) are built as cheaply as before the term existed, and any
+    /// other term in the scan's [`Extent`].
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    pub(super) enum Deduced {
+        /// The plain blank: a read that does not ask.
+        Blank,
+        /// `false`: written facts alone.
+        Written,
+        /// `true`: deduced facts alone.
+        Inferred,
+        /// A variable, or a blank of another shape than the plain one,
+        /// held in the scan's extent.
+        Named,
+    }
+
+    impl Deduced {
+        /// How a scan holds `deduced`.
+        pub(super) fn of(deduced: &Term<bool>) -> Self {
+            match deduced {
+                Term::Constant(Value::Boolean(false)) => Deduced::Written,
+                Term::Constant(Value::Boolean(true)) => Deduced::Inferred,
+                Term::Variable { name: Some(_), .. } => Deduced::Named,
+                _ if *deduced == *BLANK_DEDUCED => Deduced::Blank,
+                _ => Deduced::Named,
+            }
+        }
+
+        /// The term this stands for, reading a named one from `extent`.
+        pub(super) fn term(self, extent: Option<&Extent>) -> &Term<bool> {
+            match (self, extent) {
+                (Deduced::Written, _) => &WRITTEN,
+                (Deduced::Inferred, _) => &INFERRED,
+                (Deduced::Named, Some(extent)) => &extent.deduced,
+                _ => &BLANK_DEDUCED,
+            }
+        }
+    }
+
+    /// Whether `deduced` is the plain blank a read that does not ask
+    /// carries, which is not spelled.
+    pub(super) fn plain_blank(deduced: &&Term<bool>) -> bool {
+        **deduced == *BLANK_DEDUCED
+    }
+
+    /// `layer` and `deduced` as a scan holds them: boxed only when the
+    /// layer is not the blank or `deduced` is neither the plain blank nor
+    /// a constant.
+    pub(super) fn extent(
+        layer: Term<Entity>,
+        deduced: Term<bool>,
+    ) -> (Option<Box<Extent>>, Deduced) {
+        let tag = Deduced::of(&deduced);
+        let extent = match (held(layer), tag) {
+            (None, Deduced::Named) => Some(Box::new(Extent {
+                layer: BLANK.clone(),
+                deduced,
+            })),
+            (None, _) => None,
+            (Some(layer), Deduced::Named) => Some(Box::new(Extent { layer, deduced })),
+            (Some(layer), _) => Some(Box::new(Extent {
+                layer,
+                deduced: BLANK_DEDUCED.clone(),
+            })),
+        };
+        (extent, tag)
+    }
+
+    /// `layer` as a scan without a variable `deduced:` holds it: `None`
+    /// for the blank term.
+    pub(super) fn layered(layer: Term<Entity>) -> Option<Box<Extent>> {
+        held(layer).map(|layer| {
+            Box::new(Extent {
+                layer,
+                deduced: BLANK_DEDUCED.clone(),
+            })
+        })
+    }
+
+    /// `layer`, unless it is the blank term, which a scan does not hold.
     /// Asked each time a scan is resolved against a row, so it matches
     /// the blank term's shape rather than comparing with [`BLANK`].
-    pub(super) fn boxed(layer: Term<Entity>) -> Option<Box<Term<Entity>>> {
+    fn held(layer: Term<Entity>) -> Option<Term<Entity>> {
         match &layer {
             Term::Variable {
                 name: None,
                 descriptor,
             } if *descriptor == EntityType::default() => None,
-            _ => Some(Box::new(layer)),
+            _ => Some(layer),
         }
-    }
-
-    pub(super) fn serialize<S: Serializer>(
-        layer: &Option<Box<Term<Entity>>>,
-        serializer: S,
-    ) -> Result<S::Ok, S::Error> {
-        layer.as_deref().unwrap_or(&BLANK).serialize(serializer)
-    }
-
-    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
-        deserializer: D,
-    ) -> Result<Option<Box<Term<Entity>>>, D::Error> {
-        Term::<Entity>::deserialize(deserializer).map(boxed)
     }
 }

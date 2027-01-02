@@ -58,9 +58,37 @@ mod blocks;
 pub use blocks::*;
 
 use crate::{
-    Delta, DialogSearchTreeError, Distribution, Hashed, Key, Manifest, NodeBody, PersistentNode,
-    PersistentTree, Rank, Reading, Value,
+    Delta, DialogSearchTreeError, Distribution, Hashed, HitchhikerTree, Key, Manifest, NodeBody,
+    PersistentNode, PersistentTree, Rank, Reading, Value,
 };
+
+/// The root `tree` has with every buffered op flushed into its leaves: equal
+/// for two trees exactly when they hold the same entries, whatever either
+/// left in its buffers.
+pub async fn canonical<Env, Key, Value, D>(
+    tree: &PersistentTree<Key, Value, D>,
+    storage: &Env,
+) -> Result<Blake3Hash, DialogSearchTreeError>
+where
+    Env: Provider<Read<PersistentNode<Key, Value>>>
+        + Provider<Preload<PersistentNode<Key, Value>>>
+        + ConditionalSync,
+    Key: self::Key + ConditionalSync + 'static,
+    Value: self::Value + ConditionalSync + 'static,
+    Value: for<'b> Serialize<
+        Strategy<Serializer<AlignedVec, ArenaHandle<'b>, Share>, rkyv::rancor::Error>,
+    >,
+    Value::Archived: for<'b> CheckBytes<
+            Strategy<Validator<ArchiveValidator<'b>, SharedValidator>, rkyv::rancor::Error>,
+        > + Deserialize<Value, Strategy<Pool, rkyv::rancor::Error>>
+        + ConditionalSync,
+    D: Distribution,
+{
+    let tree = HitchhikerTree::open(tree)
+        .canonicalize(storage, &mut Delta::zero())
+        .await?;
+    Ok(tree.root().clone())
+}
 
 /// Traversal order for tree iteration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

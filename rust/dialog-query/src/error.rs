@@ -6,16 +6,21 @@ use std::error;
 use std::fmt;
 
 use crate::attribute::Keyed;
-use crate::corpus::{CorpusTypeError, DialogCorpusError, Type, Value};
+use crate::corpus::{CorpusTypeError, DialogCorpusError, Entity, Type, Value};
+use crate::definition::BuildError;
 pub use crate::environment::Environment;
+use crate::premise::Premise;
 pub use crate::proposition::Proposition;
 use crate::reduce::Aggregator;
 pub use crate::rule::Rule;
+use crate::rule::collected::CollectedError;
 pub use crate::rule::deductive::DeductiveRule;
+use crate::rule::unsettled::UnsettledError;
 use crate::selective::Selective;
 use crate::term::Term;
 use crate::type_system::Type as Kind;
 use crate::types::Any;
+use crate::unmade::ValueLimit;
 pub use thiserror::Error;
 
 /// Errors that occur before query execution: during rule compilation, schema
@@ -34,6 +39,69 @@ pub enum TypeError {
     /// `retract!` head.
     #[error("An inductive rule must have an `assert!` or `retract!` head")]
     MissingHead,
+
+    /// A rule writes nothing: its head is an empty set of writes.
+    #[error("A rule must write at least one fact")]
+    NoWrites,
+
+    /// A deductive rule retracts: a deduction holds while its match
+    /// holds and is never kept, so retracting one does nothing.
+    #[error("A deductive rule concludes facts and retracts none")]
+    RetractInDeduction,
+
+    /// A write folds its value where no write can: only a deductive
+    /// rule's assertion folds, by `count` or into a `list` ordered by a
+    /// position, of a relation that is no collection, in a layer it
+    /// names.
+    #[error("The write of {the} folds its value, which {reason}")]
+    WriteFold {
+        /// The relation written.
+        the: String,
+        /// Why the fold cannot be made.
+        reason: String,
+    },
+
+    /// A write's term is not one a write can hold: the entity a write
+    /// is about is a variable or an entity, and a key a variable or a
+    /// text.
+    #[error("The write of {the} holds {term} as its {slot}, which is no {expected}")]
+    WriteTerm {
+        /// The relation written.
+        the: String,
+        /// The slot: `of` or `key`.
+        slot: String,
+        /// What the slot holds.
+        term: String,
+        /// What it must be.
+        expected: String,
+    },
+
+    /// Two assertions of one head write one cell of cardinality one
+    /// (one relation, entity, key and layer) with values that are not
+    /// one term: one match would write two values where the cell holds
+    /// one.
+    #[error("The writes of {the} about {of} hold {is} and {other}, and the cell holds one value")]
+    ConflictingWrites {
+        /// The relation written.
+        the: String,
+        /// The entity term both writes are about.
+        of: String,
+        /// The value of one write.
+        is: String,
+        /// The value of the other.
+        other: String,
+    },
+
+    /// A write's key is missing or misplaced: a write into a keyed
+    /// collection names the key of its entry, and a write of one
+    /// relation names none.
+    #[error("The write of {the} {reason}")]
+    WriteKey {
+        /// The relation written.
+        the: String,
+        /// What is wrong.
+        reason: String,
+    },
 
     /// A binding has the wrong type.
     #[error("Expected binding \"{binding}\" with {expected} type, instead got {actual}")]
@@ -297,17 +365,16 @@ pub enum TypeError {
         rule: Box<Rule>,
     },
 
-    /// A rule negates its own conclusion concept: a negative
-    /// self-loop no stratification can order (the rule would derive
-    /// a row exactly when it doesn't). Cycles through negation that
-    /// span multiple rules are the global stratification pass's
-    /// job; this is the local, always detectable case.
-    #[error("Rule {rule} negates its own conclusion {concept}")]
-    SelfNegation {
-        /// The offending rule.
-        rule: Box<Rule>,
-        /// The conclusion concept's URI.
-        concept: String,
+    /// A premise under `unless` that is more than one: a read or a formula
+    /// that holds a pattern, or a read by a key it binds, runs as a read and
+    /// what takes its value apart, and a negation is of one premise.
+    #[error(
+        "{premise} is negated: a read or a formula holding a pattern, or a read by a key it \
+         binds, is more than one premise, and a negation is of one"
+    )]
+    NegatedPattern {
+        /// The premise, as the engine writes one.
+        premise: String,
     },
 
     /// Type inference over a rule's premises produced a
@@ -337,6 +404,43 @@ pub enum TypeError {
         formula: String,
     },
 
+    /// A rule reads what a run of a set pattern took of each member
+    /// anywhere but under a run of a set in what it concludes: see
+    /// [`CollectedError`].
+    #[error(transparent)]
+    Collected(#[from] CollectedError),
+
+    /// Two optional reads of a rule share a variable for the layer they read,
+    /// and no other premise binds it: see [`UnsettledError`].
+    #[error(transparent)]
+    Unsettled(#[from] UnsettledError),
+
+    /// An inductive rule has a premise that reads an attribute directly
+    /// through a relation that is not a constant relation: a variable,
+    /// or a constant of another type. A commit wakes an inductive rule
+    /// by the relations its premises read, which are written down when
+    /// the rule is installed, and such a read names none, so a write it
+    /// would match could never wake the rule.
+    #[error(
+        "An inductive rule cannot read {premise}: the relation a premise reads directly must \
+         be a constant, so that a write to it can wake the rule"
+    )]
+    UnnamedRelation {
+        /// The premise, as it is displayed.
+        premise: String,
+    },
+
+    /// A premise writes a map, a list or a set that is no value whatever its
+    /// variables are bound to: it is past a limit one value is held to.
+    #[error(
+        "A premise writes a value {limit}, which no value may be: whatever its variables are \
+         bound to, nothing would match it"
+    )]
+    Outgrown {
+        /// The limit.
+        limit: ValueLimit,
+    },
+
     /// A premise query selects a variable none of its premises binds.
     #[error("The premise query selects \"{variable}\", which none of its premises binds")]
     UnselectedVariable {
@@ -345,8 +449,12 @@ pub enum TypeError {
     },
 
     /// A concept's field is named `this`, the name its entity has in
-    /// every query and rule: the field and the entity would be one.
-    #[error("A concept field cannot be named \"{field}\": that is the name of the entity")]
+    /// every query and rule, or `<field>/key`, the name the key of its
+    /// collection field `<field>` has: the two would be one.
+    #[error(
+        "A concept field cannot be named \"{field}\": that is the name of the entity, or of a \
+         collection field's key"
+    )]
     ReservedField {
         /// The field.
         field: String,
@@ -361,6 +469,25 @@ pub enum TypeError {
         value: String,
         /// Why no body can carry it.
         reason: String,
+    },
+
+    /// A premise of a rule holds a constant that names nothing it could
+    /// read: a relation that is no symbol, an entity or a layer that is no
+    /// entity, or a cause that is no byte string. Reading by it fails,
+    /// which would fail every read of what the rule concludes and every
+    /// commit that wakes the rule.
+    #[error("A premise has {value} as its \"{slot}\", which is no {expected}")]
+    UnreadableConstant {
+        /// The slot, as the premise spells it: `the`, `of`, `in` or
+        /// `cause` of a direct read, `this` of a concept, or `in` for the
+        /// layer of one of its fields, whether the field names it or a
+        /// parameter of the premise does.
+        slot: String,
+        /// The constant, as a rule spells it.
+        value: String,
+        /// What the slot takes: a symbol, an entity, a byte string or a
+        /// boolean.
+        expected: String,
     },
 
     /// A rule application omits a required parameter.
@@ -447,16 +574,76 @@ pub enum TypeError {
     #[error("Application requires at least one non-blank parameter")]
     UnparameterizedApplication,
 
-    /// A rule's variables are too symmetric for its canonical spelling
-    /// to be found: telling them apart would try more than `bound`
-    /// spellings, and the best of the ones tried would depend on the
-    /// names the rule was written with, so the rule has no identity.
+    /// A type of numbers only, admitting no absence, whose integer bounds
+    /// no value of it lies within: a natural at most -1, or a number at
+    /// least 5 and at most 3. So is one bounded past the infinity at the
+    /// far end of a side, which no number lies beyond (`> inf`), and, when
+    /// no member is a float, at it (`>= inf`): no integer is infinite. An
+    /// infinity at the end of its own side (`<= inf`) bounds nothing, and
+    /// is no bound. Its interval is advisory, so it would admit
+    /// every value of its members. Only those bounds are read: a natural
+    /// more than 5 and less than 6, or float or text bounds out of order,
+    /// are not refused.
+    #[error("A type no value inhabits: no value of the type is {bounds}")]
+    EmptyInterval {
+        /// The bounds, as written.
+        bounds: String,
+    },
+
+    /// A premise reads facts by nothing: its relation, entity and value are
+    /// all blank, so no other premise can bind what to look up by, in any
+    /// order.
+    #[error("The premise {premise} can never run: nothing in it can be looked up by")]
+    UnconstrainedRead {
+        /// The premise, as the rule is analyzed.
+        premise: Box<Premise>,
+    },
+
+    /// A constraint needs a value where its premise holds a blank, which
+    /// binds none: a side of a comparison, `?a > _`, a blank in both sides of
+    /// an equality, `[_ 1] = _`, or the source of a `coalesce`. No other
+    /// premise can give it one, in any order.
     #[error(
-        "The rule's variables are too symmetric to name canonically: telling them apart \
-         takes more than {bound} spellings"
+        "The premise {premise} can never run: it needs a value for `{input}`, \
+         and a blank has none"
+    )]
+    BlankInput {
+        /// The premise, as the rule is analyzed.
+        premise: Box<Premise>,
+        /// The slot of the constraint the blank stands in.
+        input: &'static str,
+    },
+
+    /// A rule that no definition says, so there is nothing to store it as.
+    #[error("The rule that writes {rule} cannot be stored: {why}")]
+    NoDefinition {
+        /// The relations the rule writes.
+        rule: String,
+        /// What the rule says that no definition does.
+        why: Box<BuildError>,
+    },
+
+    /// A rule that has a definition, which has no canonical value, so there is
+    /// no name for the rule.
+    #[error("The rule has no name to be stored under: {reason}")]
+    Unnamed {
+        /// Why.
+        reason: String,
+    },
+
+    /// A rule's variables are too symmetric for its canonical spelling
+    /// to be found: variables that depend on each other look alike, and telling
+    /// them apart takes more than `bound` steps. They are counted so that
+    /// every writing of the rule takes the same number. A spelling from a
+    /// search cut short would depend on the names the rule was written with,
+    /// so the rule has no identity.
+    #[error(
+        "The rule's variables are too symmetric to name canonically: telling them apart takes \
+         more than {bound} steps. Give one of the variables that look alike a premise \
+         the others do not have, or split the rule in two"
     )]
     Unlabellable {
-        /// The most spellings the search tries.
+        /// The most steps one rule is given.
         bound: usize,
     },
 
@@ -861,6 +1048,21 @@ pub enum EvaluationError {
     #[error("Fact store: {0}")]
     Store(String),
 
+    /// The read takes a durable layer that stands at a tree the replica
+    /// cannot read: its newest claim names blocks that are not held and
+    /// cannot be fetched now, or that do not read
+    /// ([`DialogCorpusError::UnreadLayer`]). Says the layer, the tree
+    /// and the block.
+    #[error("Layer {layer} stands at the tree {tree}, which this replica cannot read: {reason}")]
+    UnreadLayer {
+        /// The durable layer read.
+        layer: Entity,
+        /// The tree the layer stands at.
+        tree: String,
+        /// What did not read, naming the block.
+        reason: String,
+    },
+
     /// A serialization or deserialization error.
     #[error("Serialization error: {message}")]
     Serialization {
@@ -931,17 +1133,49 @@ pub enum EvaluationError {
         target: String,
     },
 
-    /// A recursive concept's semi-naive fixpoint did not converge
-    /// within the round cap. A round derives at least one new row,
-    /// so purely fact-driven recursion terminates well under the
-    /// cap; hitting it means the rule set generates fresh values
-    /// every round (e.g. through a formula) and would spin forever.
+    /// A concept read inside its own read, again and again, by rules
+    /// reading one another round a cycle the program analysis did not
+    /// send to its fixpoint or set a rule of aside. The read fails
+    /// rather than descending without end. An acyclic program never
+    /// fails so, however deep its chains of rules are.
+    #[error(
+        "`{concept}` is read inside its own read, round a cycle of rules the analysis did not \
+         set aside"
+    )]
+    ReadsItself {
+        /// The concept read inside itself.
+        concept: String,
+        /// The concepts of the cycle, in the order the descent read
+        /// them, `concept`'s first: what an environment sets a rule of
+        /// aside over ([`SetAside`](crate::source::SetAside)).
+        cycle: Vec<crate::Entity>,
+    },
+
+    /// A recursion that makes new values, through a formula say, made or
+    /// joined more rows than a read may
+    /// ([`growth`](crate::concept::query::growth)), and which of its rules to
+    /// leave out cannot be told, as one that makes values is none the store
+    /// names. One that only passes on the values facts hold ends by itself,
+    /// and is never refused.
     #[error("Fixpoint for {concept} did not converge after {rounds} rounds")]
     FixpointDivergence {
         /// The queried recursive concept.
         concept: String,
         /// Rounds evaluated before giving up.
         rounds: usize,
+    },
+
+    /// A rule the query was given to read with, laid over it by the
+    /// caller (`query().with(rule)`), is no rule the store reads: one
+    /// concluding into a channel, say, whose facts last one invocation. A rule a peer synced is set aside and reported; one the
+    /// caller lays is refused, where the caller can act: at the first
+    /// select or poll, before anything is read and whatever is reached.
+    #[error("the rule {rule} laid over this query is refused: {reason}")]
+    RefusedRule {
+        /// The rule's entity.
+        rule: String,
+        /// Why it is no rule, as the store says it.
+        reason: String,
     },
 }
 
@@ -958,7 +1192,18 @@ impl From<serde_json::Error> for EvaluationError {
 
 impl From<DialogCorpusError> for EvaluationError {
     fn from(value: DialogCorpusError) -> Self {
-        EvaluationError::Store(format!("{value}"))
+        match value {
+            DialogCorpusError::UnreadLayer {
+                layer,
+                tree,
+                reason,
+            } => EvaluationError::UnreadLayer {
+                layer,
+                tree,
+                reason,
+            },
+            value => EvaluationError::Store(format!("{value}")),
+        }
     }
 }
 
@@ -1138,16 +1383,6 @@ pub enum AnalysisError {
     /// be vacuously false.
     #[error("negation over an optional (maybe) premise is always false")]
     NegatedOptional,
-    /// A rule negates its own conclusion concept: a negative
-    /// self-loop no stratification can order. The local, always
-    /// detectable case of recursion through negation; cycles
-    /// spanning multiple rules are the global stratification
-    /// pass's job.
-    #[error("rule negates its own conclusion {concept}")]
-    SelfNegation {
-        /// The conclusion concept's URI.
-        concept: String,
-    },
     /// A premise holds a formula or resolver the engine declares and
     /// another crate supplies, which no rule may hold. See
     /// [`TypeError::SuppliedInRule`].

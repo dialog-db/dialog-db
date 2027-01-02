@@ -1,11 +1,13 @@
+use crate::concept::query::growth::weight;
 use futures_util::stream::once;
 use std::sync::Arc;
-use std::sync::OnceLock;
-use std::{iter, mem};
+use std::sync::{LazyLock, OnceLock};
+use std::{iter, mem, ptr};
 
 use crate::Claim;
 use crate::corpus::Value;
 use crate::error::EvaluationError;
+use crate::matching::Asked;
 use crate::term::{Term, VariableName};
 use crate::type_system::Type as Kind;
 use crate::types::Any;
@@ -15,6 +17,10 @@ use super::Selection;
 
 #[cfg(feature = "trace-hydration")]
 pub mod hydration;
+mod run;
+#[cfg(feature = "count-rows")]
+pub use run::rows_built;
+pub(crate) use run::{Run, Unread, one_each};
 mod slot;
 pub use slot::JoinKey;
 pub(crate) use slot::Part;
@@ -156,6 +162,11 @@ pub struct Match {
     caller: Option<Arc<Match>>,
 }
 
+/// The name a row's standings hold what no variable of it cites under: the
+/// newest fact a nested scope's row was derived from, since that scope's
+/// variables are its own and two of them can share a name.
+static READ: LazyLock<Arc<str>> = LazyLock::new(|| Arc::from(""));
+
 /// The bindings and claims a row extends: frozen by [`Match::share`],
 /// and shared by every row derived from it after.
 #[derive(Debug, Default)]
@@ -172,6 +183,20 @@ struct Frame {
     /// shares, so that no row grows to carry it; a frame inherits it from
     /// the frame it extends.
     eager: bool,
+    /// Whether the rows extending this frame are those of a rule on a cycle
+    /// that makes values, which may never end: a value too large or nested
+    /// too deep then ends its recursion ([`growth::outgrown`]), where
+    /// elsewhere the row that would hold one is no row. Held as `eager` is.
+    ///
+    /// [`growth::outgrown`]: crate::concept::query::growth::outgrown
+    bounded: bool,
+    /// Whether this frame's bindings are numbers written out where a row
+    /// was seeded ([`Match::bind_written`]). Held on the frame, as `eager`
+    /// is, so that no binding grows to carry it.
+    written: bool,
+    /// Whether this frame or one it extends is [`written`](Self::written),
+    /// so a row of none asks nothing more.
+    writes: bool,
 }
 
 /// What a row brings to a cardinality-one election: the standing of
@@ -220,6 +245,48 @@ fn probe<'a, T>(entries: &'a [(Arc<str>, T)], key: &str) -> Option<&'a T> {
         .map(|(_, value)| value)
 }
 
+/// The standing of a variable several facts bound, by two a row holds: the
+/// newest, and the one drawn from the newest claim, mostly the same.
+#[derive(Clone, Copy)]
+pub(crate) struct Held<'a> {
+    pub(crate) newest: &'a Standing,
+    drawn: &'a Standing,
+}
+
+impl<'a> Held<'a> {
+    fn of(standing: &'a Standing) -> Self {
+        Held {
+            newest: standing,
+            drawn: standing,
+        }
+    }
+
+    /// The two of these and `other`.
+    fn or(self, other: &'a Standing) -> Self {
+        Held {
+            newest: if *other > *self.newest {
+                other
+            } else {
+                self.newest
+            },
+            drawn: if other.is_drawn_later(self.drawn) {
+                other
+            } else {
+                self.drawn
+            },
+        }
+    }
+
+    /// The one standing the two say.
+    fn standing(self) -> Standing {
+        let mut standing = self.newest.clone();
+        if !ptr::eq(self.newest, self.drawn) {
+            standing.raise(self.drawn);
+        }
+        standing
+    }
+}
+
 impl Match {
     /// Create new empty match.
     pub fn new() -> Self {
@@ -242,6 +309,37 @@ impl Match {
             frame: Some(Arc::clone(frame)),
             ..Self::default()
         }
+    }
+
+    /// [`eager`](Self::eager), for a rule whose values are bounded; see
+    /// `Frame::bounded`.
+    pub(crate) fn bounded() -> Self {
+        static BOUNDED: OnceLock<Arc<Frame>> = OnceLock::new();
+        let frame = BOUNDED.get_or_init(|| {
+            Arc::new(Frame {
+                eager: true,
+                bounded: true,
+                ..Frame::default()
+            })
+        });
+        Self {
+            frame: Some(Arc::clone(frame)),
+            ..Self::default()
+        }
+    }
+
+    /// Whether the values made on this row are bounded.
+    #[inline]
+    pub(crate) fn is_bounded(&self) -> bool {
+        self.frame.as_ref().is_some_and(|frame| frame.bounded)
+    }
+
+    /// The bytes of text and composites the row holds.
+    pub(crate) fn weight(&self) -> usize {
+        let held = self.all_bindings();
+        held.filter_map(|(_, slot)| slot.binding().as_value())
+            .map(weight)
+            .sum()
     }
 
     /// An empty row for a scope evaluated on behalf of `caller`: it reads
@@ -274,12 +372,17 @@ impl Match {
             return;
         }
         let eager = self.binds_eagerly();
+        let bounded = self.is_bounded();
+        let writes = self.writes();
         let frame = Frame {
             bindings: mem::take(&mut self.bindings),
             claims: mem::take(&mut self.claims),
             standings: mem::take(&mut self.standings),
             parent: self.frame.take(),
             eager,
+            bounded,
+            written: false,
+            writes,
         };
         self.frame = Some(Arc::new(frame));
     }
@@ -299,12 +402,22 @@ impl Match {
     }
 
     /// Every standing this row cites, its own first, then its frames'
-    /// innermost first. A name the row and a frame both cite is cited
-    /// once as the row sees it: the first occurrence.
-    fn standings(&self) -> impl Iterator<Item = &(Arc<str>, Standing)> {
-        self.standings
-            .iter()
-            .chain(self.frames().flat_map(|frame| frame.standings.iter()))
+    /// innermost first, handed to `each` one by one. A name the row and a
+    /// frame both cite stands as the newest of them
+    /// ([`standing_of`](Self::standing_of)). A plain loop, for what is asked of every row a nested scope answers, where
+    /// the iterator's own state costs more than the few standings do.
+    #[inline]
+    fn each_standing<'a>(&'a self, mut each: impl FnMut(&'a Arc<str>, &'a Standing)) {
+        for (name, standing) in &self.standings {
+            each(name, standing);
+        }
+        let mut next = self.frame.as_deref();
+        while let Some(frame) = next {
+            for (name, standing) in &frame.standings {
+                each(name, standing);
+            }
+            next = frame.parent.as_deref();
+        }
     }
 
     /// Every binding of this row, its own and its frames'. A name is
@@ -313,6 +426,21 @@ impl Match {
         self.bindings
             .iter()
             .chain(self.frames().flat_map(|frame| frame.bindings.iter()))
+    }
+
+    /// What this row binds, in the order of the names, where that is all
+    /// there is to it: `None` for a row that cites a fact, which another row
+    /// binding the same need not.
+    pub(crate) fn uncited(&self) -> Option<Vec<(&str, &Binding)>> {
+        if !self.all_claims().is_empty() {
+            return None;
+        }
+        let mut bindings: Vec<(&str, &Binding)> = self
+            .all_bindings()
+            .map(|(name, slot)| (name.as_ref(), slot.binding()))
+            .collect();
+        bindings.sort_by_key(|(name, _)| *name);
+        Some(bindings)
     }
 
     /// Every claim this row cites, innermost first. A name cited again
@@ -337,41 +465,96 @@ impl Match {
     /// consumed, which is how it competes in an attribute's election
     /// against stored rows. `None` for a row citing nothing.
     pub fn standing(&self) -> Option<Standing> {
-        self.standings()
-            .map(|(_, standing)| standing)
-            .max()
-            .cloned()
+        self.newest().cloned()
     }
 
-    /// Adopt every standing `other` cites for a variable this row cites
-    /// none for. Nothing is collected: each of `other`'s entries is
-    /// checked against this row as it stands, so the first entry for a
-    /// name wins, as it does when `other` is read.
-    fn adopt_standings(&mut self, other: &Match) {
-        for (name, standing) in other.standings() {
-            if self.standing_entry(name).is_none() {
-                self.standings.push((name.clone(), standing.clone()));
+    /// [`standing`](Self::standing), as the row holds it.
+    pub(crate) fn newest(&self) -> Option<&Standing> {
+        self.newest_among().map(|(newest, _)| newest)
+    }
+
+    /// [`newest`](Self::newest), and whether the row holds other standings.
+    #[inline]
+    fn newest_among(&self) -> Option<(&Standing, bool)> {
+        let mut newest: Option<&Standing> = None;
+        let mut held = 0;
+        self.each_standing(|_, standing| {
+            held += 1;
+            if newest.is_none_or(|held| held <= standing) {
+                newest = Some(standing);
+            }
+        });
+        newest.map(|newest| (newest, held > 1))
+    }
+
+    /// The standing of a value the row derives from `variable`: as new as
+    /// the newest fact the row cites, since each contributed to it, and
+    /// drawn from the fact that bound the variable, where one did. A value
+    /// computed from several is drawn from none, and stands as the newest
+    /// alone.
+    #[inline]
+    pub(crate) fn derived_standing(&self, variable: &str) -> Option<Standing> {
+        let (newest, others) = self.newest_among()?;
+        // Of a row citing one fact, as most do, that is the one that bound
+        // the variable too, where one did.
+        if !others && !newest.is_drawn_apart() {
+            return Some(newest.clone());
+        }
+        Some(match self.held_standing(variable) {
+            Some(own) if *own.newest < *newest => own.drawn.beside(newest),
+            Some(own) => own.standing(),
+            None => newest.clone().computed(),
+        })
+    }
+
+    /// Stand `variable`, which holds a value the row derives, as
+    /// [`derived_standing`](Self::derived_standing) says, and say it.
+    pub(crate) fn stand_derived(&mut self, variable: &Arc<str>) -> Option<Standing> {
+        let newest = self.newest()?;
+        match self.held_standing(variable) {
+            Some(own) if *own.newest < *newest => {
+                let standing = own.drawn.beside(newest);
+                self.cite_ranked(variable, &standing);
+                Some(standing)
+            }
+            // It stands so already.
+            Some(own) => Some(own.standing()),
+            // None is held under the name, so there is none to rank it by.
+            None => {
+                let standing = newest.clone().computed();
+                self.standings.push((variable.clone(), standing.clone()));
+                Some(standing)
             }
         }
     }
 
-    /// The standing cited for `variable`, as this row sees it.
-    fn standing_entry(&self, variable: &str) -> Option<&Standing> {
-        self.standings()
-            .find(|(name, _)| **name == *variable)
-            .map(|(_, standing)| standing)
-    }
-
-    /// Adopt every claim and standing `other` cites that this row does
-    /// not: a result leaving a nested scope keeps the facts it was
-    /// derived from, so the row it merges into stands as they do.
-    pub(crate) fn adopt_citations(&mut self, other: &Match) {
+    /// Adopt what `other`, a result leaving a nested scope, was derived
+    /// from: every claim it cites that this row does not, and
+    /// the newest standing, so the row it merges into stands as it does. It
+    /// is held under no variable, as the scope's are not this row's.
+    /// `cited` is a standing of `other` this row cites already.
+    pub(crate) fn adopt_citations(&mut self, other: &Match, cited: Option<&Standing>) {
         for (name, claim) in other.claims() {
             if !self.cites(name) {
                 self.claims.push((name.clone(), claim.clone()));
             }
         }
-        self.adopt_standings(other);
+        // The row's own are asked alone: one its frame holds as new costs
+        // an entry here, and what is asked of a row is the newest of all.
+        if let Some(newest) = other.newest()
+            && !cited.is_some_and(|cited| ptr::eq(cited, newest))
+        {
+            self.stand_as_new(newest);
+        }
+    }
+
+    /// Stand at least as new as `standing`, held under no variable where
+    /// none the row itself cites is as new.
+    #[inline]
+    pub(crate) fn stand_as_new(&mut self, standing: &Standing) {
+        if !self.standings.iter().any(|(_, held)| held >= standing) {
+            self.standings.push((READ.clone(), standing.clone()));
+        }
     }
 
     /// Record the standing of the fact cited for `term`.
@@ -384,20 +567,71 @@ impl Match {
         }
     }
 
-    /// Record that `variable` was bound from a fact of `standing`, so
-    /// a value derived from it stands as that fact does.
+    /// Record that a premise bound `variable` from a fact of `standing`, so
+    /// a value derived from it stands as that fact does. A variable several premises
+    /// bind stands as the newest of their facts, so its standing does not
+    /// depend on the order they are joined in.
+    #[inline(always)]
     pub(crate) fn cite_variable_standing(&mut self, variable: &Arc<str>, standing: Standing) {
-        match self.standings.iter_mut().find(|(held, _)| held == variable) {
-            Some((_, slot)) => *slot = standing,
-            None => self.standings.push((variable.clone(), standing)),
+        // A row that cites nothing yet, as each of a plain scan's: nothing
+        // to rank against, so nothing is looked up.
+        if self.standings.is_empty() && self.frame.is_none() {
+            self.standings.push((variable.clone(), standing));
+        } else {
+            self.cite_ranked(variable, &standing);
         }
+    }
+
+    /// [`cite_variable_standing`](Self::cite_variable_standing) of what
+    /// another row holds.
+    #[inline]
+    pub(crate) fn cite_held_standing(&mut self, variable: &Arc<str>, held: Held<'_>) {
+        if self.standings.is_empty() && self.frame.is_none() {
+            self.standings.push((variable.clone(), held.standing()));
+        } else if ptr::eq(held.newest, held.drawn) {
+            self.cite_ranked(variable, held.newest);
+        } else {
+            self.cite_ranked(variable, &held.standing());
+        }
+    }
+
+    /// [`cite_variable_standing`](Self::cite_variable_standing) on a row
+    /// that cites something already. Ranked against what the row itself
+    /// holds: what a frame holds, which other rows share, stays there and is
+    /// ranked where the standing is asked for
+    /// ([`standing_of`](Self::standing_of)), which few rows are.
+    fn cite_ranked(&mut self, variable: &Arc<str>, standing: &Standing) {
+        let own = self.standings.iter_mut().find(|(name, _)| name == variable);
+        let Some((_, held)) = own else {
+            self.standings.push((variable.clone(), standing.clone()));
+            return;
+        };
+        held.raise(standing);
     }
 
     /// The standing of the fact that bound `variable`, when a scan did:
     /// what a value derived from it stands as. `None` when nothing
     /// cited a fact for it, as for a value a formula computed.
     pub fn standing_of(&self, variable: &str) -> Option<Standing> {
-        self.standing_entry(variable).cloned()
+        self.held_standing(variable).map(Held::standing)
+    }
+
+    /// [`standing_of`](Self::standing_of), as the row and its frames hold it.
+    #[inline]
+    pub(crate) fn held_standing(&self, variable: &str) -> Option<Held<'_>> {
+        // A list holds a name once.
+        let mut found = probe(&self.standings, variable).map(Held::of);
+        let mut next = self.frame.as_deref();
+        while let Some(frame) = next {
+            if let Some(held) = probe(&frame.standings, variable) {
+                found = Some(match found {
+                    Some(found) => found.or(held),
+                    None => Held::of(held),
+                });
+            }
+            next = frame.parent.as_deref();
+        }
+        found
     }
 
     /// The binding for `name` along this row's ancestry.
@@ -522,8 +756,11 @@ impl Match {
     /// This is the row-combining step of a set-at-a-time join: two rows
     /// produced independently (rather than one fed into the other) are
     /// joined by unifying their bindings. A shared variable bound to the
-    /// same `Present` value in both, or `Absent` in both, unifies; a
-    /// `Present`/`Absent` clash or two different `Present` values is a
+    /// same `Present` value in both, or `Absent` in both, unifies, and so
+    /// does one number held as two number types (the natural 3 and the
+    /// integer 3), which keeps the narrower, as [`Self::bind_variable`]
+    /// does when one row feeds the other; a `Present`/`Absent` clash or
+    /// two different `Present` values is a
     /// non-match, which yields `None` rather than an error, since a
     /// failed unification is ordinary data-dependent filtering, not a
     /// contract violation.
@@ -535,21 +772,43 @@ impl Match {
         // A row joined with one whose consumer reads every value is read
         // as that one is.
         if other.binds_eagerly() && !self.binds_eagerly() {
+            let writes = self.writes();
             self.frame = Some(Arc::new(Frame {
                 parent: self.frame.take(),
                 eager: true,
+                writes,
                 ..Frame::default()
             }));
         }
         self.bindings.reserve(other.bindings.len());
+        // A number written out where `other` was seeded is still one here.
+        if other.writes() {
+            let written: Vec<_> = other
+                .all_bindings()
+                .filter(|(name, _)| other.written(name) && self.find_slot(name).is_none())
+                .filter_map(|(name, slot)| Some((name.clone(), slot.binding().as_value()?.clone())))
+                .collect();
+            self.bind_written(written);
+        }
         for (name, slot) in other.all_bindings() {
-            match self.find_slot(name) {
-                None => self.bindings.push((name.clone(), slot.clone())),
+            let narrower = match self.find_slot(name) {
+                None => {
+                    self.bindings.push((name.clone(), slot.clone()));
+                    continue;
+                }
                 Some(existing)
                     if existing
                         .agrees(slot)
-                        .unwrap_or_else(|| existing.binding() == slot.binding()) => {}
-                Some(_) => return None,
+                        .unwrap_or_else(|| existing.binding() == slot.binding()) =>
+                {
+                    continue;
+                }
+                Some(existing) => one_number(existing.binding(), slot.binding())?,
+            };
+            if let Some(value) = narrower
+                && !self.written(name)
+            {
+                self.rebind_narrower(name.clone(), value);
             }
         }
         for (name, claim) in other.claims() {
@@ -557,7 +816,8 @@ impl Match {
                 self.claims.push((name.clone(), claim.clone()));
             }
         }
-        self.adopt_standings(other);
+        // Two rows of one scope: a variable both bind stands as the newer.
+        other.each_standing(|name, standing| self.cite_ranked(name, standing));
         if self.caller.is_none() {
             self.caller = other.caller.clone();
         }
@@ -587,6 +847,13 @@ impl Match {
     /// it is not absent.
     pub fn absent(&self, name: &str) -> bool {
         matches!(self.find_slot(name), Some(Slot::Bound(Binding::Absent)))
+    }
+
+    /// Whether the variable `name` is bound to a `Present` value, or
+    /// `None` where it is not bound: read from the slot, as
+    /// [`Self::absent`] reads it.
+    pub(crate) fn presence(&self, name: &str) -> Option<bool> {
+        self.find_slot(name).map(Slot::is_present)
     }
 
     /// The `Present` value bound to `name`, if any. Used by the merge
@@ -633,6 +900,9 @@ impl Match {
     /// - existing `Absent` conflicts with an incoming `Present`.
     ///
     /// Constants and blanks are no-ops.
+    // Always inlined: a scan binds every row through it, and it stopped
+    // being inlined once the decimal reads (#1050) grew what it calls.
+    #[inline(always)]
     pub fn bind(&mut self, term: &Term<Any>, value: Value) -> Result<(), EvaluationError> {
         match term {
             Term::Variable {
@@ -668,6 +938,17 @@ impl Match {
         value: Value,
     ) -> Result<(), EvaluationError> {
         let key = name.as_ref();
+        // A number written out is met by the number stored, whatever type
+        // the variable reads through, and stays as it was written.
+        if self.written(key)
+            && let Some(Binding::Present(written)) = self.find(key)
+        {
+            return if Asked::Written(written).met_by(&value) {
+                Ok(())
+            } else {
+                Err(already(key, &value, written))
+            };
+        }
         // A typed variable reads the value through its kind, as a scan
         // reads a stored fact (`Type::view`): a natural 40 binds an
         // integer variable as the integer 40, whatever path brought it
@@ -695,32 +976,20 @@ impl Match {
         };
         if let Some(existing) = self.find(key) {
             match existing {
-                // Two numbers agree when either reads as the other through
-                // the lens of the other's type (see `Value::reads_as`),
-                // whichever was bound first: a variable bound to the
-                // integer 4 takes the stored 4, 4.0 and 4.3, as a scan for
-                // the constant 4 admits them, and one bound to the stored
-                // 4.3 takes the constant 4. The first binding is kept,
-                // unless the second is the same number in a narrower type:
-                // then the variable holds the narrowest, whichever premise
-                // bound it first.
-                Binding::Present(existing_value) => {
-                    if *existing_value != value
-                        && !value.reads_as(existing_value)
-                        && !existing_value.reads_as(&value)
-                    {
-                        Err(EvaluationError::Assignment {
-                            reason: format!(
-                                "Can not set {:?} to {:?} because it is already set to {:?}.",
-                                key, value, existing_value
-                            ),
-                        })
-                    } else {
-                        if value.narrower(existing_value) && value.same_number(existing_value) {
-                            self.rebind_narrower(name.into_name(), value);
-                        }
-                        Ok(())
+                // `value` is the number the variable's type reads, met by
+                // the one another read bound where they are one number, in
+                // whatever types (#1145). The first binding is kept, unless
+                // the second is the same number in a narrower type: then
+                // the variable holds the narrowest, whichever premise bound
+                // it first.
+                Binding::Present(existing) => {
+                    if !Asked::Bound(existing, None).met_by(&value) {
+                        return Err(already(key, &value, existing));
                     }
+                    if value.narrower(existing) {
+                        self.rebind_narrower(name.into_name(), value);
+                    }
+                    Ok(())
                 }
                 Binding::Absent => Err(EvaluationError::Assignment {
                     reason: format!(
@@ -867,10 +1136,31 @@ impl Match {
         from: &Match,
         name: &str,
     ) -> Result<Option<bool>, EvaluationError> {
-        let Some(slot) = from.find_slot(name) else {
-            return Ok(None);
-        };
-        Ok(Some(match slot {
+        match from.find_slot(name) {
+            Some(slot) => self.bind_held(term, slot).map(Some),
+            None => Ok(None),
+        }
+    }
+
+    /// [`Self::bind_slot_of`] to the variable `param`, which is named only
+    /// where `from` binds `name`: most parameters of a scope are ones its
+    /// caller asks for and binds nothing to.
+    pub(crate) fn bind_param(
+        &mut self,
+        param: &str,
+        from: &Match,
+        name: &str,
+    ) -> Result<(), EvaluationError> {
+        if let Some(slot) = from.find_slot(name) {
+            self.bind_held(&Term::var(param), slot)?;
+        }
+        Ok(())
+    }
+
+    /// Bind `term` to what `slot` holds: whether that is a value.
+    #[inline]
+    fn bind_held(&mut self, term: &Term<Any>, slot: &Slot) -> Result<bool, EvaluationError> {
+        Ok(match slot {
             Slot::Scanned { row, part } => match term {
                 Term::Variable {
                     name: Some(variable),
@@ -888,7 +1178,60 @@ impl Match {
                 self.bind_absent(term)?;
                 false
             }
-        }))
+        })
+    }
+
+    /// Bind each of `numbers`, numbers written out where this row is
+    /// seeded (a caller's constants for a concept's parameters, each
+    /// name once and none the row binds), and hold them in a frame of
+    /// their own marked written ([`Frame::written`]), beneath the row's
+    /// own bindings: each is compared by the number it is wherever a read
+    /// meets it, never through the read's type (#1145).
+    pub(crate) fn bind_written(&mut self, numbers: impl IntoIterator<Item = (Arc<str>, Value)>) {
+        let bindings: Vec<_> = numbers
+            .into_iter()
+            .map(|(name, value)| (name, Slot::Bound(Binding::Present(value))))
+            .collect();
+        if bindings.is_empty() {
+            return;
+        }
+        let eager = self.binds_eagerly();
+        let bounded = self.is_bounded();
+        self.frame = Some(Arc::new(Frame {
+            bindings,
+            parent: self.frame.take(),
+            eager,
+            bounded,
+            written: true,
+            writes: true,
+            ..Frame::default()
+        }));
+    }
+
+    /// Whether a frame this row extends holds a written number
+    /// ([`Frame::writes`]).
+    #[inline]
+    pub(crate) fn writes(&self) -> bool {
+        self.frame.as_ref().is_some_and(|frame| frame.writes)
+    }
+
+    /// Whether `name` is bound to a number written out
+    /// ([`Self::bind_written`]). A row with no written number along its
+    /// frames answers without looking `name` up.
+    #[inline]
+    pub(crate) fn written(&self, name: &str) -> bool {
+        self.writes() && self.holds_written(name)
+    }
+
+    /// [`Self::written`] of a row some frame of which holds a written number.
+    #[inline(never)]
+    fn holds_written(&self, name: &str) -> bool {
+        if probe(&self.bindings, name).is_some() {
+            return false;
+        }
+        self.frames()
+            .find(|frame| probe(&frame.bindings, name).is_some())
+            .is_some_and(|frame| frame.written)
     }
 
     /// The value bound to the variable `name`, read in place: `None` when
@@ -933,10 +1276,124 @@ impl Match {
     }
 }
 
+/// The error of binding `value` to the variable `name`, which holds
+/// `existing`, another value.
+#[cold]
+fn already(name: &str, value: &Value, existing: &Value) -> EvaluationError {
+    EvaluationError::Assignment {
+        reason: format!(
+            "Can not set {name:?} to {value:?} because it is already set to {existing:?}."
+        ),
+    }
+}
+
+/// Whether `held` and `incoming`, two bindings of one variable that are
+/// not the same value, are one number held as two number types (the
+/// natural 3 and the integer 3, `0` and `-0.0`): `None` when they are
+/// not, else whether `incoming` is the narrower, which the variable then
+/// holds ([`Match::combine`], as [`Match::bind_variable`] keeps it).
+fn one_number(held: &Binding, incoming: &Binding) -> Option<Option<Value>> {
+    match (held, incoming) {
+        (Binding::Present(held), Binding::Present(incoming))
+            if held.data_type().is_number()
+                && incoming.data_type().is_number()
+                && incoming.same_number(held) =>
+        {
+            Some(incoming.narrower(held).then(|| incoming.clone()))
+        }
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::corpus::Value;
+    use dialog_corpus::history::Edition;
+
+    /// Two rows joined set-at-a-time (a merge join's) agree on a variable
+    /// bound to one number in two types, as a row fed into the next
+    /// premise does, and the joined row holds the narrower; two numbers
+    /// that are not one do not join.
+    #[dialog_common::test]
+    fn a_combine_of_one_number_in_two_types_joins_on_the_narrowest() {
+        let term: Term<Any> = Term::var("n");
+        let row = |value: Value| {
+            let mut row = Match::new();
+            row.bind(&term, value).expect("binds");
+            row
+        };
+        for (first, second, joined) in [
+            (
+                Value::SignedInt(3),
+                Value::UnsignedInt(3),
+                Value::UnsignedInt(3),
+            ),
+            (
+                Value::UnsignedInt(3),
+                Value::SignedInt(3),
+                Value::UnsignedInt(3),
+            ),
+            (Value::Float(3.0), Value::SignedInt(3), Value::SignedInt(3)),
+            (Value::SignedInt(0), Value::Float(-0.0), Value::SignedInt(0)),
+        ] {
+            let combined = row(first.clone())
+                .combine(&row(second.clone()))
+                .unwrap_or_else(|| panic!("{first:?} joins {second:?}"));
+            assert_eq!(
+                combined
+                    .lookup(&term)
+                    .expect("bound")
+                    .content()
+                    .expect("present"),
+                joined,
+                "{first:?} with {second:?}"
+            );
+        }
+        for (first, second) in [
+            (Value::SignedInt(-5), Value::UnsignedInt(5)),
+            (Value::SignedInt(3), Value::Float(3.5)),
+            (Value::SignedInt(i128::MAX), Value::UnsignedInt(1 << 127)),
+            (Value::UnsignedInt(3), Value::String("3".into())),
+        ] {
+            assert!(
+                row(first.clone()).combine(&row(second.clone())).is_none(),
+                "{first:?} does not join {second:?}"
+            );
+        }
+    }
+
+    /// A variable two premises bind stands as the newer of their facts,
+    /// whichever is joined last, one row at a time or two rows at once, on
+    /// the row or on a frame it shares. A nested scope's variable of the name is not one of them,
+    /// though the row stands as new as what the scope read.
+    #[dialog_common::test]
+    fn a_variable_two_premises_bind_stands_as_the_newer() {
+        let name: Arc<str> = Arc::from("x");
+        let old = Standing::new(Some((Edition::from(1), [1; 32])));
+        let new = Standing::new(Some((Edition::from(2), [0; 32])));
+        let citing = |standing: &Standing| {
+            let mut row = Match::new();
+            row.cite_variable_standing(&name, standing.clone());
+            row
+        };
+        for (first, second) in [(&old, &new), (&new, &old)] {
+            let mut row = citing(first);
+            row.cite_variable_standing(&name, second.clone());
+            let mut framed = citing(first);
+            framed.share();
+            framed.cite_variable_standing(&name, second.clone());
+            let combined = citing(first).combine(&citing(second)).expect("joins");
+            for row in [row, framed, combined] {
+                assert_eq!(row.standing_of(&name).as_ref(), Some(&new));
+            }
+        }
+
+        let mut caller = citing(&old);
+        caller.adopt_citations(&citing(&new), None);
+        assert_eq!(caller.standing_of(&name).as_ref(), Some(&old));
+        assert_eq!(caller.standing().as_ref(), Some(&new));
+    }
 
     /// A variable bound to one number in two types, in either order,
     /// holds the narrowest of them, so a join answers one
@@ -966,12 +1423,14 @@ mod tests {
                 "{first:?} then {second:?}"
             );
         }
-        // A rebind the lens agrees with but that is another number keeps
-        // the first binding.
+        // A rebind to another number does not agree, whatever types hold
+        // the two (#1145), and keeps the first binding.
         let mut row = Match::new();
         row.bind(&term, Value::SignedInt(4)).expect("binds");
-        row.bind(&term, Value::Float(4.3))
-            .expect("agrees through the lens");
+        assert!(matches!(
+            row.bind(&term, Value::Float(4.3)),
+            Err(EvaluationError::Assignment { .. })
+        ));
         assert_eq!(
             row.lookup(&term)
                 .expect("bound")

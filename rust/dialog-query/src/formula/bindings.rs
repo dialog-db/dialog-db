@@ -8,9 +8,10 @@
 use crate::corpus::CorpusTypeError;
 use crate::error::EvaluationError;
 use crate::formula::query::FormulaQuery;
-use crate::selection::Match;
+use crate::selection::{Binding, Match};
 use crate::term::Term;
 use crate::{Parameters, Value};
+
 use std::sync::Arc;
 
 /// Parameter-to-value bindings for formula evaluation.
@@ -100,9 +101,7 @@ impl Bindings {
         // For constant parameters, verify the computed value matches the constant.
         // Match::bind treats constants as no-ops, so we must check here.
         if let Term::Constant(expected) = param {
-            if expected != value
-                && (expected.data_type() == value.data_type() || !expected.same_number(value))
-            {
+            if !expected.same_number(value) {
                 return Err(EvaluationError::Conflict {
                     parameter: key.into(),
                     actual: Box::new(Term::Constant(value.clone())),
@@ -110,6 +109,25 @@ impl Bindings {
                 });
             }
             return Ok(());
+        }
+
+        // A number the row holds already is compared with the value made
+        // as a number written out is, one number by `Value::same_number`:
+        // a value a formula makes is no stored value a type reads, so it
+        // is not read through the lens of the held number's type (the
+        // natural `5` would take `5.5` so), and a formula that must hold
+        // and the same formula under `unless` ask one question of it.
+        // Only a number made is asked of: a lookup copies the held value.
+        if value.data_type().is_number()
+            && let Ok(Binding::Present(held)) = self.source.lookup(param)
+            && held.data_type().is_number()
+            && !held.same_number(value)
+        {
+            return Err(EvaluationError::Conflict {
+                parameter: key.into(),
+                actual: Box::new(param.clone()),
+                expected: Box::new(Term::Constant(value.clone())),
+            });
         }
 
         self.source

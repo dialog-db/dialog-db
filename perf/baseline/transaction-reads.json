@@ -15,19 +15,19 @@
     "span.buffer_records": 2,
     "span.commit": 1,
     "span.resolve_bundle": 1,
-    "span.resolve_rules": 1,
+    "span.resolve_rules": 2,
     "span.seal_batch": 1,
     "span.settle": 1,
     "span.settle_cell": 300,
     "span.write_instructions": 1
   },
-  "instructions": 225001079,
-  "instructions_outside_allocator": 187096001,
+  "instructions": 221203215,
+  "instructions_outside_allocator": 184360221,
   "allocations": {
-    "alloc.bytes": 66021089,
-    "alloc.calls": 141189,
-    "free.calls": 140811,
-    "realloc.calls": 6170,
-    "realloc.from.bytes": 4303263
+    "alloc.bytes": 65400102,
+    "alloc.calls": 140275,
+    "free.calls": 139887,
+    "realloc.calls": 6154,
+    "realloc.from.bytes": 4221471
   }
 }

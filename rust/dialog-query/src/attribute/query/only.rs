@@ -1,5 +1,6 @@
+use super::Pipelined;
 use super::all::{AttributeQueryAll, Placed, Placement};
-use super::pipelined;
+use super::ends::{Ends, ends};
 use crate::Claim;
 use crate::Value;
 use crate::attribute::Relation;
@@ -7,6 +8,7 @@ use crate::corpus::{Constrained, CorpusRelation, Selector, Type as ValueDataType
 use crate::environment::Environment;
 #[cfg(feature = "trace-hydration")]
 use crate::hydration;
+use crate::proposition::slots::Slot;
 use crate::query::Application;
 use crate::query::Output;
 use crate::schema::{Cardinality, estimate_cost};
@@ -16,13 +18,19 @@ use crate::type_system::Type as Kind;
 use crate::types::{Any, Record};
 use crate::{Entity, EvaluationError, Parameters, Schema, Term, try_stream};
 use dialog_capability::Provider;
+use dialog_common::ConditionalSend;
 use dialog_corpus::history::Edition;
 use dialog_corpus::{DialogCorpusError, Fact, FactView, LayerIndex, Layered, Select, SelectIn};
+use futures_util::future::ready;
+use futures_util::stream::{iter, once, select};
+use futures_util::{Stream, StreamExt as _};
 use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::fmt::Display;
 use std::fmt::{Formatter, Result as FmtResult};
+use std::mem::take;
 use std::pin::Pin;
+use std::pin::pin;
 
 /// An election winner: the fact and the standing it was stored with.
 type Winner = (Fact, Option<(Edition, [u8; 32])>);
@@ -91,9 +99,10 @@ fn challenged(
     let claim = candidate.prove(source)?;
     let attribute = CorpusRelation::try_from(Value::from(claim.the().clone()))?;
     let selector = Selector::new().the(attribute).of(claim.of().clone());
-    // A read that binds each row's layer elects within the layer: the
-    // challengers are the layer's own, read from the candidate's `in`
-    // binding. Any other read elects across the layers as one cell.
+    // A read of one layer, and one that binds each row's, elects within
+    // the layer: the challengers are the layer's own, the one the read
+    // names or the candidate's `in` binding. Any other read elects across
+    // the layers as one cell.
     Ok(match layer {
         Some(term) => {
             let layer = candidate.lookup(&Term::<Any>::from(term))?.content()?;
@@ -103,98 +112,17 @@ fn challenged(
     })
 }
 
-/// A row the sliding window elects among: a bare row, every row then
-/// lying in the one layer the scan reads, or a row with the index of
-/// the layer it was read from, which then bounds its cell, so the same
-/// cell on two layers is two rows.
-trait Windowed: Sized {
-    /// The row.
-    fn view(&self) -> &FactView;
-
-    /// Whether `other` lies in this row's cell. Compares the raw key
-    /// bytes, so nothing materializes while the window slides within a
-    /// cell.
-    #[inline(always)]
-    fn shares_cell(&self, other: &Self) -> Result<bool, DialogCorpusError> {
-        Ok(self.view().the_bytes()? == other.view().the_bytes()?
-            && self.view().of_bytes()? == other.view().of_bytes()?)
-    }
-
-    /// The row of the cell that stands, of this one and `challenger`,
-    /// under `ranking` when the read picks by one, comparing values as
-    /// `lens` reads them.
-    fn elect(
-        self,
-        challenger: Self,
-        ranking: Option<&Ranking>,
-        lens: Option<&Kind>,
-    ) -> Result<Self, DialogCorpusError>;
-
-    /// The row and the index of its layer, when it carries one.
-    fn into_parts(self) -> (FactView, Option<LayerIndex>);
-}
-
-impl Windowed for FactView {
-    #[inline(always)]
-    fn view(&self) -> &FactView {
-        self
-    }
-
-    #[inline(always)]
-    fn elect(
-        self,
-        challenger: Self,
-        ranking: Option<&Ranking>,
-        lens: Option<&Kind>,
-    ) -> Result<Self, DialogCorpusError> {
-        elect(ranking, lens, self, challenger)
-    }
-
-    #[inline(always)]
-    fn into_parts(self) -> (FactView, Option<LayerIndex>) {
-        (self, None)
-    }
-}
-
-impl Windowed for (FactView, LayerIndex) {
-    #[inline(always)]
-    fn view(&self) -> &FactView {
-        &self.0
-    }
-
-    #[inline(always)]
-    fn shares_cell(&self, other: &Self) -> Result<bool, DialogCorpusError> {
-        Ok(self.1 == other.1 && self.0.shares_cell(&other.0)?)
-    }
-
-    #[inline(always)]
-    fn elect(
-        self,
-        challenger: Self,
-        ranking: Option<&Ranking>,
-        lens: Option<&Kind>,
-    ) -> Result<Self, DialogCorpusError> {
-        Ok((elect(ranking, lens, self.0, challenger.0)?, self.1))
-    }
-
-    #[inline(always)]
-    fn into_parts(self) -> (FactView, Option<LayerIndex>) {
-        (self.0, Some(self.1))
-    }
-}
-
 /// Slide `window` over `row`: the window holds the standing row of the
 /// current cell, and yields it when a row of another cell closes the
 /// cell. The window's row is the one elected among the cell's rows.
-/// Inlined, as the window was before it was written once for both
-/// kinds of row: called per row, with the row moved in.
+/// Inlined: called per row, with the row moved in.
 #[inline(always)]
-fn slide<R: Windowed>(
-    window: &mut Option<R>,
-    row: R,
+fn slide(
+    window: &mut Option<FactView>,
+    row: FactView,
     ranking: Option<&Ranking>,
     is: &Term<Any>,
-) -> Result<Option<R>, DialogCorpusError> {
+) -> Result<Option<FactView>, DialogCorpusError> {
     if let Some(current) = window
         && current.shares_cell(&row)?
     {
@@ -215,29 +143,29 @@ fn slide<R: Windowed>(
 /// whatever type, stands and is read through the type as the cell
 /// closes (see [`admitted`]), which passes over an unread one.
 #[inline(always)]
-fn contend<R: Windowed>(
-    current: R,
-    challenger: R,
+fn contend(
+    current: FactView,
+    challenger: FactView,
     ranking: Option<&Ranking>,
     is: &Term<Any>,
-) -> Result<R, DialogCorpusError> {
-    if unread(challenger.view()) {
+) -> Result<FactView, DialogCorpusError> {
+    if unread(&challenger) {
         return Ok(current);
     }
-    if unread(current.view()) {
+    if unread(&current) {
         return Ok(challenger);
     }
-    let lens = is.kind();
+    let lens = super::all::read_kind(is);
     let lens = lens.as_ref();
     if lens.is_some() {
-        if !reads(lens, challenger.view()) {
+        if !reads(lens, &challenger) {
             return Ok(current);
         }
-        if !reads(lens, current.view()) {
+        if !reads(lens, &current) {
             return Ok(challenger);
         }
     }
-    current.elect(challenger, ranking, lens)
+    elect(ranking, lens, current, challenger)
 }
 
 /// Whether `row` is a claim this replica cannot read yet, passing it over (see
@@ -260,7 +188,8 @@ fn unread(row: &FactView) -> bool {
 /// is read off the key, so a row of a type the lens lists is admitted
 /// without decoding it, and a number is admitted without decoding it by
 /// a lens that reads every number (`float:`, `number:`). Any other row,
-/// a number under `natural:`, `integer:` or a sized type among them,
+/// a number under `natural:`, `integer:` or a sized type among them, and
+/// a composite under a lens that reads one kind of them and not another,
 /// decodes its value to ask the lens, and one whose value does not
 /// decode is admitted, to contend as it does with no type.
 #[inline(always)]
@@ -273,7 +202,7 @@ fn reads(lens: Option<&Kind>, row: &FactView) -> bool {
             if primitive.contains(ValueDataType::Float) {
                 return true;
             }
-        } else if primitive.contains(stored) {
+        } else if primitive.includes(stored.into()) {
             return true;
         }
     }
@@ -289,9 +218,8 @@ fn reads(lens: Option<&Kind>, row: &FactView) -> bool {
 }
 
 /// `base` extended by `winner`, a cell's elected row read from `layer`
-/// (`None` is the primary), when `selector` admits it and its value
-/// reads as `constraint`, the scan's constant value, if any. Only the
-/// winner pays for materialization. A winner whose stored bytes fail
+/// (`None` is the primary), when `selector` admits it. Only the winner
+/// pays for materialization. A winner whose stored bytes fail
 /// validation (`CorruptEntry`) is a corrupt tree entry: its cell yields
 /// nothing rather than failing the query. Inlined, as it was before it
 /// was written once for every yield: called per cell, with the winner
@@ -302,63 +230,81 @@ fn admitted(
     placement: &mut Option<Placement>,
     base: &Match,
     winner: FactView,
-    constraint: Option<&Value>,
+    layer: Option<&Entity>,
+) -> Result<Option<Match>, EvaluationError> {
+    // The layer the winner lies in, as `AttributeQueryAll::extend` takes
+    // it: the read's, or the one a row of another layer says.
+    let stamp = match layer {
+        Some(layer) => Some(layer.clone()),
+        None => winner.layer().cloned(),
+    };
+    let layer = stamp.as_ref();
+    let placement = placement.get_or_insert_with(|| selector.placement());
+    admitted_placed(selector, placement, base, winner, layer)
+}
+
+/// [`admitted`] by `placement`.
+#[inline(always)]
+fn admitted_placed(
+    selector: &AttributeQueryAll,
+    placement: &Placement,
+    base: &Match,
+    winner: FactView,
     layer: Option<&Entity>,
 ) -> Result<Option<Match>, EvaluationError> {
     // A winner the scan's kinds admit as stored is bound in place (see
-    // `AttributeQueryAll::place`); one checked against a constant value
-    // is materialized to compare it.
-    let winner = match constraint {
-        None => {
-            // Decided on the first winner, not per scan: a scan probed
-            // once per row of the step before it often elects nothing.
-            let placement = placement.get_or_insert_with(|| selector.placement());
-            match selector.place(placement, base, winner)? {
-                Placed::InPlace(row, standing, viewed) => {
-                    let mut extension = base.clone();
-                    selector.merge_scanned(
-                        placement,
-                        &mut extension,
-                        row,
-                        standing,
-                        viewed,
-                        layer,
-                    )?;
-                    return Ok(Some(extension));
-                }
-                Placed::Corrupt => return Ok(None),
-                Placed::Eager(winner) => winner,
-            }
+    // `AttributeQueryAll::place`). Decided on the first winner, not per
+    // scan: a scan probed once per row of the step before it often elects
+    // nothing.
+    let winner = match selector.place(placement, base, winner)? {
+        Placed::InPlace(row, standing, viewed) => {
+            let mut extension = base.clone();
+            let merged =
+                selector.merge_scanned(placement, &mut extension, row, standing, viewed, layer);
+            return Ok(super::all::agreed(merged)?.then_some(extension));
         }
-        Some(_) => {
-            #[cfg(feature = "trace-hydration")]
-            hydration::here("eager: value pinned to a constant");
-            winner
+        Placed::Corrupt => return Ok(None),
+        Placed::Eager(winner) => winner,
+    };
+    match materialize_winner(winner)? {
+        Some((winner, standing)) => {
+            admitted_whole(selector, placement, base, winner, standing, layer)
         }
-    };
-    let Some((winner, standing)) = materialize_winner(winner)?
-        .and_then(|(winner, standing)| selector.admit(winner).map(|winner| (winner, standing)))
-    else {
-        return Ok(None);
-    };
-    // A constant value admits the winner a reader of the constant's
-    // type observes as it (see `Value::reads_as`), as the scan's own
-    // exact bound does.
-    if !constraint.is_none_or(|constraint| winner.is.reads_as(constraint)) {
-        return Ok(None);
+        None => Ok(None),
     }
+}
+
+/// [`admitted`] of a winner that is materialized.
+#[inline(always)]
+fn admitted_whole(
+    selector: &AttributeQueryAll,
+    placement: &Placement,
+    base: &Match,
+    winner: Fact,
+    standing: Option<(Edition, [u8; 32])>,
+    layer: Option<&Entity>,
+) -> Result<Option<Match>, EvaluationError> {
+    let Some(winner) = selector.admit_placed(placement, winner) else {
+        return Ok(None);
+    };
     let mut extension = base.clone();
-    selector.merge(&mut extension, winner, standing, layer)?;
-    Ok(Some(extension))
+    let merged = selector.merge(&mut extension, winner, standing, layer);
+    Ok(super::all::agreed(merged)?.then_some(extension))
 }
 
 /// `base` extended by the winner of each cell of `input`, each row read
-/// with its layer and the cell bounded by it: the sliding window of a
-/// read binding each row's layer, `in` a variable, which elects within
-/// the layer. `constraint` is the scan's constant value, if any.
+/// with its layer and the cell bounded by it: the read binding each row's
+/// layer, `in` a variable, which elects within the layer. `resolved`
+/// is the scan with what `base` binds, and holds the value it asks for, if
+/// any.
+///
+/// The rows run in the order of the cells and, within one, of the values,
+/// so the claims two layers hold of a cell interleave: the cell is held
+/// with the standing row of every layer until a row of another cell
+/// closes it for all of them.
 ///
 /// A stream of its own, boxed by the caller, so that the layers, the
-/// window and the row with its index are this stream's state and not
+/// cell and the row with its index are this stream's state and not
 /// the plain read's: `evaluate`'s generator is built per scan and holds
 /// its locals for every row of its input, and a generator holds every
 /// branch's locals at once, so the layered read's sat in the plain
@@ -367,9 +313,9 @@ fn admitted(
 fn elect_layered<'a, 'b, Env>(
     env: &'a Env,
     selector: &'b AttributeQueryAll,
+    resolved: &'b AttributeQueryAll,
     base: &'b Match,
     input: Selector<Constrained>,
-    constraint: Option<&'b Value>,
     ranking: Option<&'b Ranking>,
 ) -> impl Selection + 'b
 where
@@ -377,29 +323,301 @@ where
     'a: 'b,
 {
     let is = selector.is();
+    let electing = selector.reading(resolved, base);
     try_stream! {
         let Layered { layers, rows } = Provider::<SelectIn<'_>>::execute(env, input).await?;
-        let mut window: Option<(FactView, LayerIndex)> = None;
+        let mut cell: Vec<(LayerIndex, FactView)> = Vec::new();
         let mut placement: Option<Placement> = None;
         for await row in rows {
-            let Some(closed) = slide(&mut window, row?, ranking, is)? else {
-                continue;
-            };
-            let (winner, at) = closed.into_parts();
-            let layer = at.map(|at| &layers[usize::from(at)]);
-            if let Some(extension) = admitted(selector, &mut placement, base, winner, constraint, layer)? {
-                yield extension;
+            let (row, layer) = row?;
+            let mut closed = Vec::new();
+            if let Some((_, held)) = cell.first()
+                && !held.shares_cell(&row)?
+            {
+                closed = take(&mut cell);
+            }
+            match cell.iter().position(|(at, _)| *at == layer) {
+                Some(at) => {
+                    let (_, standing) = cell.remove(at);
+                    cell.insert(at, (layer, contend(standing, row, ranking, is)?));
+                }
+                None => cell.push((layer, row)),
+            }
+            for (at, winner) in closed {
+                let layer = Some(&layers[usize::from(at)]);
+                if let Some(extension) = elected(selector, resolved, electing, &mut placement, base, winner, layer)? {
+                    yield extension;
+                }
             }
         }
-        if let Some(closed) = window.take() {
-            let (winner, at) = closed.into_parts();
-            let layer = at.map(|at| &layers[usize::from(at)]);
-            if let Some(extension) = admitted(selector, &mut placement, base, winner, constraint, layer)? {
+        for (at, winner) in cell {
+            let layer = Some(&layers[usize::from(at)]);
+            if let Some(extension) = elected(selector, resolved, electing, &mut placement, base, winner, layer)? {
                 yield extension;
             }
         }
     }
 }
+
+/// The rows of `resolved`, `selector` with what `base` binds, that a cell's
+/// winner is then checked against. A number another read bound is read anew,
+/// by `selector`'s type; any other value is found as it is. Boxed here, so
+/// the stream that asks holds neither scan.
+fn seek<'a, Env>(
+    env: &'a Env,
+    selector: &AttributeQueryAll,
+    resolved: AttributeQueryAll,
+    base: &Match,
+) -> Pin<Box<dyn Selection + 'a>>
+where
+    Env: crate::Scope<'a>,
+{
+    let number = matches!(
+        resolved.is(),
+        Term::Constant(value) if value.data_type().is_number()
+    );
+    let finding = if number {
+        selector.reading(&resolved, base).clone()
+    } else {
+        resolved
+    };
+    Box::pin(finding.evaluate(env, base.clone().seed()))
+}
+
+/// [`admitted`] of a cell's winner that is met by the value `scan` over
+/// `base` asks for, if any: `resolved` is the scan with what `base` binds,
+/// and `electing` the one of the two that reads its rows
+/// ([`AttributeQueryAll::reading`]). The winner is taken whole: one the
+/// stream that elects had borrowed would be held across its yield.
+#[inline(always)]
+fn elected(
+    scan: &AttributeQueryAll,
+    resolved: &AttributeQueryAll,
+    electing: &AttributeQueryAll,
+    placement: &mut Option<Placement>,
+    base: &Match,
+    winner: FactView,
+    layer: Option<&Entity>,
+) -> Result<Option<Match>, EvaluationError> {
+    if resolved.is().is_constant() {
+        return elected_meeting(scan, resolved, electing, placement, base, winner, layer);
+    }
+    admitted(electing, placement, base, winner, layer)
+}
+
+/// [`elected`] of a scan whose value is bound: the winner is materialized to
+/// be met by what is stored, before the scan's type reads it to be bound.
+/// Out of line, so that a scan of any value moves its winners as if nothing
+/// were checked.
+#[inline(never)]
+fn elected_meeting(
+    scan: &AttributeQueryAll,
+    resolved: &AttributeQueryAll,
+    electing: &AttributeQueryAll,
+    placement: &mut Option<Placement>,
+    base: &Match,
+    winner: FactView,
+    layer: Option<&Entity>,
+) -> Result<Option<Match>, EvaluationError> {
+    let layer = layer.cloned().or_else(|| winner.layer().cloned());
+    let Some((winner, standing)) = materialize_winner(winner)? else {
+        return Ok(None);
+    };
+    let kind = scan.is().kind();
+    if super::all::asked(scan.is(), resolved.is(), kind.as_ref(), base)
+        .is_some_and(|asked| !asked.met_by(&winner.is))
+    {
+        return Ok(None);
+    }
+    let placement = placement.get_or_insert_with(|| electing.placement());
+    admitted_whole(electing, placement, base, winner, standing, layer.as_ref())
+}
+
+/// How many claims of an entity are read before the claims of the value asked
+/// for are read beside them ([`seek_member`]). An entity that has fewer is
+/// read as if there were no other way.
+const FEW: usize = 64;
+
+/// One claim read by [`seek_member`], or the end of a way to the answer.
+enum Sought {
+    /// A claim of the entity.
+    Held(FactView),
+    /// Every claim of the entity was read.
+    HeldAll,
+    /// A claim of the value, by whatever entity.
+    Holder,
+    /// A cell of the entity in which the value was claimed, elected.
+    Cell(FactView),
+    /// Every such cell was read.
+    CellsAll,
+}
+
+/// The cells of one entity that a given entity stands in, under an attribute
+/// that is not known: which key a list holds a message under.
+///
+/// There are two ways to them. The claims of the entity, which are many where
+/// the list is long; and the claims of the value, which are many where many
+/// others hold it. Which is the longer is not known before both are read. So
+/// the entity's are read, and once they are more than [`FEW`], the value's
+/// beside them, a claim of each in turn, until one way is at its end. That
+/// reads at most twice what the shorter way does, and [`FEW`]. The first way
+/// is never held up for the second, so no answer waits for more round trips.
+///
+/// A claim of the value names a cell and does not say that the value stands
+/// in it. The cell is read and elected as the first way elects it.
+fn seek_member<'a, 'b, Env>(
+    env: &'a Env,
+    scan: &'b AttributeQueryAll,
+    resolved: &'b AttributeQueryAll,
+    base: &'b Match,
+    held: Selector<Constrained>,
+    ranking: Option<&'b Ranking>,
+    placement: &'b mut Option<Placement>,
+) -> impl Selection + 'b
+where
+    'a: 'b,
+    Env: crate::Scope<'a>,
+{
+    try_stream! {
+        let electing = scan.reading(resolved, base);
+        let pinned = resolved.pinned_layer();
+        let mut window: Option<FactView> = None;
+        // The attributes answered, so that the second way says none twice.
+        let mut answered: HashSet<CorpusRelation> = HashSet::new();
+
+        let mut held = Provider::<Select<'_>>::execute(env, held).await?;
+        for _ in 0..FEW {
+            let Some(fact) = held.next().await else {
+                let last = window
+                    .take()
+                    .map(|winner| elected(scan, resolved, electing, placement, base, winner, pinned))
+                    .transpose()?
+                    .flatten();
+                if let Some(row) = last {
+                    yield row;
+                }
+                return;
+            };
+            let Some(winner) = slide(&mut window, fact?, ranking, scan.is())? else {
+                continue;
+            };
+            let relation = winner.relation()?;
+            if let Some(row) = elected(scan, resolved, electing, placement, base, winner, pinned)? {
+                answered.insert(relation);
+                yield row;
+            }
+        }
+
+        let held = held
+            .map(|fact| Ok::<_, EvaluationError>(Sought::Held(fact?)))
+            .chain(once(ready(Ok(Sought::HeldAll))));
+        let cells = member_cells(env, resolved, ranking, scan.is())
+            .chain(once(ready(Ok(Sought::CellsAll))));
+        let mut sought = pin!(select(held, cells));
+        let mut cells = Vec::new();
+        while let Some(step) = sought.next().await {
+            match step? {
+                Sought::Holder => {}
+                Sought::Cell(winner) => cells.push(winner),
+                Sought::Held(fact) => {
+                    let Some(winner) = slide(&mut window, fact, ranking, scan.is())? else {
+                        continue;
+                    };
+                    let relation = winner.relation()?;
+                    if let Some(row) = elected(scan, resolved, electing, placement, base, winner, pinned)? {
+                        answered.insert(relation);
+                        yield row;
+                    }
+                }
+                Sought::HeldAll => {
+                    let last = window
+                        .take()
+                        .map(|winner| elected(scan, resolved, electing, placement, base, winner, pinned))
+                        .transpose()?
+                        .flatten();
+                    if let Some(row) = last {
+                        yield row;
+                    }
+                    return;
+                }
+                Sought::CellsAll => {
+                    for winner in take(&mut cells) {
+                        if answered.contains(&winner.relation()?) {
+                            continue;
+                        }
+                        if let Some(row) = elected(scan, resolved, electing, placement, base, winner, pinned)? {
+                            yield row;
+                        }
+                    }
+                    return;
+                }
+            }
+        }
+    }
+}
+
+/// The cells of the entity of `resolved` in which its value is claimed, each
+/// elected among all its claims: found by the claims of the value.
+fn member_cells<'a, 'b, Env>(
+    env: &'a Env,
+    resolved: &'b AttributeQueryAll,
+    ranking: Option<&'b Ranking>,
+    is: &'b Term<Any>,
+) -> impl Stream<Item = Result<Sought, EvaluationError>> + ConditionalSend + 'b
+where
+    'a: 'b,
+    Env: crate::Scope<'a>,
+{
+    let scan = |the: Term<Relation>, of: Term<Entity>, is: Term<Any>| {
+        AttributeQueryAll::lookup(the, of, is, resolved.cause().clone())
+            .with_layer(resolved.layer().clone())
+    };
+    try_stream! {
+        let Some(Value::Entity(entity)) = resolved.of().as_constant() else {
+            return;
+        };
+        let holders = scan(resolved.the().clone(), Term::blank(), resolved.is().clone());
+        let mut holders = Provider::<Select<'_>>::execute(env, (&holders).try_into()?).await?;
+        let mut found: Vec<CorpusRelation> = Vec::new();
+        while let Some(holder) = holders.next().await {
+            let holder = holder?;
+            if holder.of_str()? == entity.as_str() {
+                let relation = holder.relation()?;
+                if !found.contains(&relation) {
+                    found.push(relation);
+                }
+            }
+            yield Sought::Holder;
+        }
+        let mut cells = Vec::new();
+        for relation in found {
+            let cell = scan(
+                Term::Constant(Value::Symbol(relation)),
+                resolved.of().clone(),
+                Term::blank(),
+            );
+            cells.push(Selector::try_from(&cell)?);
+        }
+        let mut cells = pin!(iter(cells)
+            .map(|cell| async move {
+                let mut claims = Provider::<Select<'_>>::execute(env, cell).await?;
+                let mut window = None;
+                while let Some(claim) = claims.next().await {
+                    slide(&mut window, claim?, ranking, is)?;
+                }
+                Ok::<_, EvaluationError>(window)
+            })
+            .buffered(CELLS_AT_ONCE));
+        while let Some(winner) = cells.next().await {
+            if let Some(winner) = winner? {
+                yield Sought::Cell(winner);
+            }
+        }
+    }
+}
+
+/// How many cells [`member_cells`] reads at once.
+const CELLS_AT_ONCE: usize = 16;
 
 /// Winner verification.
 ///
@@ -429,20 +647,14 @@ where
         // a value the type does not read is no fact of the field, as
         // the scan's own `admit` passes it over when the value is not
         // bound (see `AttributeQueryAll::admit`).
-        if let Some(kind) = selector.is().kind()
+        if let Some(kind) = super::all::read_kind(selector.is())
             && !kind.reads(&value)
         {
             return;
         }
-        // Every claim's cause is the same bytes, the winner's included:
-        // the candidate passes when its cause names them.
-        let cause_term = selector.cause();
-        let cause = cause_term.is_blank()
-            || super::all::names_the_cause(candidate.lookup(&Term::from(cause_term))?.content()?)?;
-
         let challengers = Provider::<Select<'_>>::execute(
             env,
-            challenged(selector.source(), &candidate, selector.bound_layer())?,
+            challenged(selector.source(), &candidate, selector.elected_layer())?,
         )
         .await?;
 
@@ -460,12 +672,10 @@ where
 
         // Only the surviving winner decodes its value; the losing
         // challengers never materialized anything. The candidate's value
-        // may be the query's constant, which the winner matches through
-        // the lens of the constant's type (see `Value::reads_as`), as the
-        // scan that found the candidate did.
+        // was met by the number asked for as it is stored, so the winner is
+        // too when it is that number, in whatever type.
         if let Some(winner) = winner
-            && winner.value()?.reads_as(&value)
-            && cause
+            && winner.value()?.same_number(&value)
         {
             yield candidate;
         }
@@ -479,9 +689,8 @@ where
 /// stand outside the range: a cell can hold 160 and 5 with 5 the winner, and
 /// a scan of `[150, 170)` finds only 160. The cell elects as every
 /// cardinality-one read does ([`contend`]), and the winner, read through the
-/// field's type, must be the value the candidate bound. The lens of a
-/// constant is not in play: `reads_as` reads a winner of 5.9 as the natural
-/// 5 for a candidate that found a natural 5, and that candidate lost. The
+/// field's type, must be the value the candidate bound: a winner of 5.9
+/// is not the natural 5 a candidate found, and that candidate lost. The
 /// winner goes on the row, as a read of the cell gives it, so the two claims
 /// of a cell that the type reads alike (160 and 160.5 under `natural:`) give
 /// one row, which the caller keeps once per cell.
@@ -499,7 +708,7 @@ where
         let claim = candidate.prove(selector.source())?;
         let challengers = Provider::<Select<'_>>::execute(
             env,
-            challenged(selector.source(), &candidate, selector.bound_layer())?,
+            challenged(selector.source(), &candidate, selector.elected_layer())?,
         )
         .await?;
         let mut winner: Option<FactView> = None;
@@ -513,6 +722,17 @@ where
         let Some(winner) = winner else {
             return;
         };
+        // The cell was read in one layer, bare: a read binding each row's
+        // layer has it from the candidate, whose layer it is.
+        let bound = selector.bound_layer().and_then(Term::name);
+        let stamp = match (selector.pinned_layer(), bound) {
+            (Some(layer), _) => Some(layer.clone()),
+            (None, Some(name)) => match candidate.value_of(name) {
+                Some(Value::Entity(layer)) => Some(layer.clone()),
+                _ => None,
+            },
+            (None, None) => winner.layer().cloned(),
+        };
         let Some((winner, standing)) = materialize_winner(winner)? else {
             return;
         };
@@ -522,15 +742,10 @@ where
         if winner.is != *claim.is() {
             return;
         }
-        let cause_term = selector.cause();
-        if !cause_term.is_blank()
-            && !super::all::names_the_cause(candidate.lookup(&Term::from(cause_term))?.content()?)?
-        {
-            return;
-        }
         let mut row = base;
-        selector.merge(&mut row, winner, standing, selector.pinned_layer())?;
-        yield row;
+        if super::all::agreed(selector.merge(&mut row, winner, standing, stamp.as_ref()))? {
+            yield row;
+        }
     }
 }
 
@@ -550,6 +765,12 @@ pub struct AttributeQueryOnly {
 }
 
 impl AttributeQueryOnly {
+    /// The slots of this read that take values of one type (see
+    /// [`slots`](crate::proposition::slots)).
+    pub(crate) fn each_slot<'a>(&'a self, visit: &mut dyn FnMut(Slot<'a>)) {
+        self.query.each_slot(visit)
+    }
+
     /// Whether `other` reads what this query reads, bound as it binds
     /// and choosing alike (see [`AttributeQueryAll::reads_as`]).
     pub(crate) fn reads_as(&self, other: &Self) -> bool {
@@ -593,6 +814,14 @@ impl AttributeQueryOnly {
         self.query.is_ranged()
     }
 
+    /// This query with `is` for the value it reads.
+    pub(crate) fn with_value(self, is: Term<Any>) -> Self {
+        Self {
+            query: self.query.with_value(is),
+            ranking: self.ranking,
+        }
+    }
+
     /// Return a copy with the `is` term's type narrowed to `kind`.
     /// See [`AttributeQueryAll::with_type`].
     pub(crate) fn with_type(self, kind: Kind) -> Self {
@@ -602,10 +831,31 @@ impl AttributeQueryOnly {
         }
     }
 
+    /// See [`AttributeQueryAll::bound_is`].
+    pub(crate) fn bound_is(&self) -> Term<Any> {
+        self.query.bound_is()
+    }
+
+    /// See [`AttributeQueryAll::holding_stored`].
+    pub(crate) fn holding_stored(self) -> Self {
+        Self {
+            query: self.query.holding_stored(),
+            ranking: self.ranking,
+        }
+    }
+
     /// See [`AttributeQueryAll::with_subject_kinds`].
     pub(crate) fn with_subject_kinds(self, the: Option<Kind>, of: Option<Kind>) -> Self {
         Self {
             query: self.query.with_subject_kinds(the, of),
+            ranking: self.ranking,
+        }
+    }
+
+    /// See [`AttributeQueryAll::of_entity`].
+    pub(crate) fn of_entity(self, of: Term<Entity>) -> Self {
+        Self {
+            query: self.query.of_entity(of),
             ranking: self.ranking,
         }
     }
@@ -640,6 +890,31 @@ impl AttributeQueryOnly {
             query: self.query.with_layer(layer),
             ranking: self.ranking,
         }
+    }
+
+    /// This read asking whether its rows were deduced (`deduced:`). See
+    /// [`AttributeQueryAll::with_deduced`].
+    pub fn with_deduced(self, deduced: Term<bool>) -> Self {
+        Self {
+            query: self.query.with_deduced(deduced),
+            ranking: self.ranking,
+        }
+    }
+
+    /// The `deduced:` term. See [`AttributeQueryAll::deduced`].
+    pub fn deduced(&self) -> &Term<bool> {
+        self.query.deduced()
+    }
+
+    /// The read of every claim this read elects one of.
+    pub(crate) fn every(&self) -> &AttributeQueryAll {
+        &self.query
+    }
+
+    /// `query`, electing one claim of each cell: the newest, or by
+    /// `ranking`.
+    pub(crate) fn electing(query: AttributeQueryAll, ranking: Option<Ranking>) -> Self {
+        Self { query, ranking }
     }
 
     /// Get the source term (internal claim handle).
@@ -684,6 +959,8 @@ impl AttributeQueryOnly {
     /// - **Sliding window**: entity known (EAV), or attribute known without
     ///   value (AEV). Results are grouped by `(attribute, entity)` so we
     ///   pick the winner in a single pass.
+    ///   Where the value is an entity and the attribute is not known, the
+    ///   claims of the value are read beside them (see [`seek_member`]).
     /// - **Challenge**: value known without entity ({is}, {the, is}, {of, is}
     ///   without entity), or a range on the value with the entity free. Each
     ///   candidate is verified by a secondary `(attribute, entity)` lookup
@@ -699,37 +976,70 @@ impl AttributeQueryOnly {
     where
         Env: crate::Scope<'a>,
     {
+        self.evaluate_as(env, selection, false)
+    }
+
+    /// The scan this read makes for `base`, to be asked for ahead of its turn.
+    /// `None` where it makes none, or one not worth asking for.
+    ///
+    /// It mirrors the sliding-window path's blanked scan exactly, and of the
+    /// challenge path the scan that finds its candidates: that path pipelines
+    /// its secondary lookups itself, but only among the candidates of one
+    /// row, and a value each row gives has few of them.
+    pub(crate) fn probe(&self, base: &Match) -> Option<Selector<Constrained>> {
+        Self::probe_electing(&self.query, base)
+    }
+
+    /// [`probe`](Self::probe) of a read that elects among what `query` scans.
+    /// `query`'s own probe is another one: it asks for the value a row binds,
+    /// and an election reads every value of the cell.
+    fn probe_electing(query: &AttributeQueryAll, base: &Match) -> Option<Selector<Constrained>> {
+        if query.absent_blocked(base) {
+            return None;
+        }
+        let resolved = query.resolve(base);
+        let entity_known = resolved.of().is_constant();
+        let attribute_known = resolved.the().is_constant();
+        let value_known = resolved.is().is_constant();
+        let ranged = resolved.is_ranged() && !value_known;
+        if entity_known || (attribute_known && !value_known && !ranged) {
+            let scan = AttributeQueryAll::lookup(
+                resolved.the().clone(),
+                resolved.of().clone(),
+                Term::blank(),
+                resolved.cause().clone(),
+            )
+            .with_layer(resolved.layer().clone());
+            (&scan).try_into().ok()
+        } else if attribute_known && value_known {
+            query.selecting(&resolved, base).ok()
+        } else {
+            None
+        }
+    }
+
+    /// [`evaluate`](Self::evaluate), of rows that may be left before the last
+    /// where they are `partial`
+    /// ([`Descent::in_part`](crate::concept::query::nesting::Descent::in_part)).
+    pub(crate) fn evaluate_as<'a, Env, M: Selection + 'a>(
+        self,
+        env: &'a Env,
+        selection: M,
+        partial: bool,
+    ) -> Pin<Box<dyn Selection + 'a>>
+    where
+        Env: crate::Scope<'a>,
+    {
         let selector = self.query;
         let ranking = self.ranking;
         // Pipeline the probes: while this loop awaits one row's scan, the
         // scans the next rows will issue are offered as preload hints, so
         // a cold replica replicates them concurrently instead of paying
-        // one round trip per row (see `super::pipelined`). The hint
-        // mirrors the sliding-window path's blanked scan exactly; the
-        // challenge path pipelines its secondary lookups itself, below.
+        // one round trip per row (see `super::pipelined`).
         let hinted = selector.clone();
-        let selection = Box::pin(pipelined(selection, env, move |base| {
-            if hinted.absent_blocked(base) {
-                return None;
-            }
-            let resolved = hinted.resolve(base);
-            let entity_known = resolved.of().is_constant();
-            let attribute_known = resolved.the().is_constant();
-            let value_known = resolved.is().is_constant();
-            let ranged = resolved.is_ranged() && !value_known;
-            if entity_known || (attribute_known && !value_known && !ranged) {
-                let scan = AttributeQueryAll::lookup(
-                    resolved.the().clone(),
-                    resolved.of().clone(),
-                    Term::blank(),
-                    resolved.cause().clone(),
-                )
-                .with_layer(resolved.layer().clone());
-                (&scan).try_into().ok()
-            } else {
-                None
-            }
-        }));
+        let mut selection = Pipelined::new(selection, env, move |base: &Match| {
+            Self::probe_electing(&hinted, base)
+        });
         // The stream is boxed where it is built, and so is its input:
         // the generator holds its input and the pinned copy it iterates,
         // so an unboxed input sat in its state twice, and returning the
@@ -739,32 +1049,39 @@ impl AttributeQueryOnly {
         // per row of the step before it often yields nothing at all.
         let mut placement: Option<Placement> = None;
         Box::pin(try_stream! {
-            for await each in selection {
-                let mut base = each?;
+            while let Some(mut base) = selection.next().await? {
                 // Every row this one extends into shares its bindings.
                 base.share();
 
                 // An Absent-bound parameter matches nothing at the
                 // scalar layer: filter the row without scanning.
-                if selector.absent_blocked(&base) {
+                if selector.absent_blocked(&base) || selector.refuses_written(&base) {
                     continue;
                 }
 
                 // Resolve variables from the incoming match so that bindings
                 // from earlier premises are visible to the strategy decision.
                 let resolved = selector.resolve(&base);
+                if resolved.matches_none() {
+                    continue;
+                }
 
                 let entity_known = resolved.of().is_constant();
                 let attribute_known = resolved.the().is_constant();
                 let value_known = resolved.is().is_constant();
                 // A read binding each row's layer elects within the layer, in a
                 // stream of its own, and reads no range.
-                let ranged = resolved.is_ranged() && !value_known && !resolved.binds_layer();
+                let ranged = resolved.is_ranged()
+                    && !value_known
+                    && !resolved.binds_layer();
 
-                if entity_known || (attribute_known && !value_known && !ranged) {
-                    // Sliding window path.
-                    let value_constraint = resolved.is().as_constant().cloned();
+                // The rows of a cell lie together where the scan holds the
+                // entity, or the attribute and no part of its values. A
+                // range of attributes that holds one alone is such a scan.
+                let windowed = entity_known
+                    || (!value_known && !ranged && (attribute_known || resolved.reads_one_attribute()));
 
+                if windowed {
                     let scan = AttributeQueryAll::lookup(
                         resolved.the().clone(),
                         resolved.of().clone(),
@@ -772,7 +1089,15 @@ impl AttributeQueryOnly {
                         resolved.cause().clone(),
                     )
                     .with_layer(resolved.layer().clone());
+                    // Asked for with a selector of its own: one held over this
+                    // wait would be room in every scan that asks for nothing.
+                    let mut asked = Ends::default();
+                    if resolved.reads_one_attribute() {
+                        asked = ends(env, (&scan).try_into()?, partial).await;
+                    }
                     let input: Selector<Constrained> = (&scan).try_into()?;
+                    // Sliding window path.
+                    let electing = selector.reading(&resolved, &base);
 
                     // A read still binding each row's layer, `in` a
                     // variable the row leaves unbound, reads each row
@@ -782,33 +1107,47 @@ impl AttributeQueryOnly {
                     // the layers as one cell, and reads its rows bare:
                     // with `in` a constant the selector reads that
                     // layer alone.
-                    if scan.binds_layer() {
-                        let layered = Box::pin(elect_layered(
+                    if resolved.finds_a_member() && !scan.binds_layer() {
+                        let mut found = Box::pin(seek_member(
                             env,
                             &selector,
+                            &resolved,
                             &base,
                             input,
-                            value_constraint.as_ref(),
+                            ranking.as_ref(),
+                            &mut placement,
+                        ));
+                        while let Some(extension) = selection.during(found.next()).await {
+                            yield extension?;
+                        }
+                    } else if scan.binds_layer() {
+                        let mut layered = Box::pin(elect_layered(
+                            env,
+                            &selector,
+                            &resolved,
+                            &base,
+                            input,
                             ranking.as_ref(),
                         ));
-                        for await extension in layered {
+                        while let Some(extension) = selection.during(asked.beside(layered.next())).await {
                             yield extension?;
                         }
                     } else {
                         let pinned = scan.pinned_layer();
-                        let stream = Provider::<Select<'_>>::execute(env, input).await?;
+                        let opening = Provider::<Select<'_>>::execute(env, input);
+                        let mut stream = selection.during(asked.beside(opening)).await?;
                         let mut window: Option<FactView> = None;
-                        for await fact in stream {
+                        while let Some(fact) = selection.during(asked.beside(stream.next())).await {
                             let Some(winner) = slide(&mut window, fact?, ranking.as_ref(), selector.is())? else {
                                 continue;
                             };
-                            if let Some(extension) = admitted(&selector, &mut placement, &base, winner, value_constraint.as_ref(), pinned)? {
+                            if let Some(extension) = elected(&selector, &resolved, electing, &mut placement, &base, winner, pinned)? {
                                 yield extension;
                             }
                         }
                         let last = window
                             .take()
-                            .map(|winner| admitted(&selector, &mut placement, &base, winner, value_constraint.as_ref(), pinned))
+                            .map(|winner| elected(&selector, &resolved, electing, &mut placement, &base, winner, pinned))
                             .transpose()?
                             .flatten();
                         if let Some(extension) = last {
@@ -816,8 +1155,12 @@ impl AttributeQueryOnly {
                         }
                     }
                 } else {
+                    // A value the scan's type reads several numbers as is
+                    // found by the range of them, each read and met as this
+                    // scan binds it, and the cell's winner is checked the same.
+                    let ranged = ranged || selector.reads_range(&resolved, &base);
                     // Secondary lookup path (Box::pin to avoid stack overflow).
-                    let candidates = Box::pin(resolved.evaluate(env, base.clone().seed()));
+                    let candidates = seek(env, &selector, resolved, &base);
                     // Pipeline the challenges as the probes are: each
                     // candidate's `(attribute, entity)` lookup is offered
                     // as a hint while an earlier candidate's is awaited.
@@ -828,35 +1171,50 @@ impl AttributeQueryOnly {
                     // premise probing the same entities only ever hints
                     // into the leaf the challenge is already fetching.
                     let source = selector.source().clone();
-                    let bound_layer = selector.bound_layer().cloned();
-                    let candidates = Box::pin(pipelined(candidates, env, move |candidate| {
-                        challenged(&source, candidate, bound_layer.as_ref()).ok()
-                    }));
+                    let elected_layer = selector.elected_layer().cloned();
+                    let mut candidates = Pipelined::new(candidates, env, move |candidate: &Match| {
+                        challenged(&source, candidate, elected_layer.as_ref()).ok()
+                    });
                     // Each cell gives one row, and a range can find a cell twice.
-                    let mut answered: HashSet<(Relation, Entity)> = HashSet::new();
-                    for await candidate in candidates {
-                        let candidate = candidate?;
+                    let mut answered: HashSet<(Relation, Entity, Option<Box<Value>>)> = HashSet::new();
+                    loop {
+                        let found = {
+                            let next = pin!(candidates.next());
+                            selection.during(next).await?
+                        };
+                        let Some(candidate) = found else {
+                            break;
+                        };
                         if ranged {
                             let claim = candidate.prove(selector.source())?;
-                            let cell = (claim.the().clone(), claim.of().clone());
+                            // A read binding each row's layer has a cell in each.
+                            let layer = selector
+                                .bound_layer()
+                                .and_then(Term::name)
+                                .and_then(|name| candidate.value_of(name).cloned().map(Box::new));
+                            let cell = (claim.the().clone(), claim.of().clone(), layer);
                             if answered.contains(&cell) {
                                 continue;
                             }
-                            let verified = Box::pin(challenge_range(
+                            let mut verified = Box::pin(challenge_range(
                                 env,
                                 selector.clone(),
                                 ranking.clone(),
                                 base.clone(),
                                 candidate,
                             ));
-                            for await row in verified {
+                            while let Some(row) =
+                                selection.during(candidates.during(verified.next())).await
+                            {
                                 answered.insert(cell.clone());
                                 yield row?;
                             }
                             continue;
                         }
-                        let verified = Box::pin(challenge(env, selector.clone(), ranking.clone(), candidate));
-                        for await v in verified {
+                        let mut verified = Box::pin(challenge(env, selector.clone(), ranking.clone(), candidate));
+                        while let Some(v) =
+                            selection.during(candidates.during(verified.next())).await
+                        {
                             yield v?;
                         }
                     }
@@ -892,6 +1250,10 @@ impl Application for AttributeQueryOnly {
     fn bindings(&self, claim: &Claim) -> Option<Match> {
         self.query.bindings(claim)
     }
+
+    fn binds(&self) -> Option<Vec<&str>> {
+        self.query.binds()
+    }
 }
 
 impl TryFrom<&AttributeQueryOnly> for Selector<Constrained> {
@@ -914,6 +1276,7 @@ mod tests {
     wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
     use super::*;
+    use crate::attribute::AttributeStatement;
     use crate::query::Output;
     use crate::session::RuleRegistry;
     use crate::source::test::TestEnv;
@@ -973,8 +1336,7 @@ mod tests {
         let Some(winner) = window else {
             return Ok(None);
         };
-        let Some(extension) = admitted(&selector, &mut None, &Match::new(), winner, None, None)?
-        else {
+        let Some(extension) = admitted(&selector, &mut None, &Match::new(), winner, None)? else {
             return Ok(None);
         };
         Ok(Some(extension.lookup(&is)?.content()?))
@@ -1665,6 +2027,97 @@ mod tests {
         Ok(())
     }
 
+    /// Asked under which attributes an entity holds another, the answer is
+    /// that of a read of all the entity's claims, whichever way ends first:
+    /// over entities of few claims and of many, members that few hold and
+    /// that many do, and cells where the member lost to another claim.
+    #[dialog_common::test]
+    async fn it_finds_a_member_as_a_read_of_every_claim_does() -> anyhow::Result<()> {
+        let (operator, profile) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &profile).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let mut random = 0x9e37_79b9_u64;
+        let mut below = |bound: u64| {
+            random ^= random << 13;
+            random ^= random >> 7;
+            random ^= random << 17;
+            random % bound
+        };
+        let few = FEW as u64;
+        let sizes = [1, few - 1, few, few + 1, 2 * few + 5, 5 * few];
+        let holder = |at: usize| format!("list:{at}").parse::<Entity>();
+        let member = |at: u64| format!("item:{at}").parse::<Entity>();
+        // Two commits, each a claim of its own in the cells that both name,
+        // of which the read elects one, and a third that takes some back.
+        let mut told = Vec::new();
+        for round in 0..2 {
+            let mut transaction = branch.transaction();
+            for (at, size) in sizes.into_iter().enumerate() {
+                for key in 0..size {
+                    if round == 1 && below(4) != 0 {
+                        continue;
+                    }
+                    // Item 0 is all over the lists, and most others are rare.
+                    let item = [0, 1 + below(3), 4 + below(400)][below(3) as usize];
+                    let entry = AttributeStatement {
+                        the: format!("list.entry/k{key:04}").parse()?,
+                        of: holder(at)?,
+                        is: Value::Entity(member(item)?),
+                        cardinality: Some(Cardinality::Many),
+                    };
+                    told.push(entry.clone());
+                    transaction = transaction.assert(entry);
+                }
+            }
+            transaction.commit().publish().perform(&operator).await?;
+        }
+        let mut transaction = branch.transaction();
+        for entry in told.drain(..).filter(|_| below(5) == 0) {
+            transaction = transaction.retract(entry);
+        }
+        transaction.commit().publish().perform(&operator).await?;
+
+        let source = TestEnv::new(&branch, &operator, RuleRegistry::new());
+        let read = |of: Entity, is: Term<Any>| {
+            AttributeQueryOnly::new(Term::var("the"), Term::from(of), is, Term::blank())
+                .perform(&source)
+                .try_vec()
+        };
+        let (mut found, mut lost) = (0, 0);
+        for (at, size) in sizes.into_iter().enumerate() {
+            let every = read(holder(at)?, Term::var("is")).await?;
+            let left = every.len() as u64;
+            assert!(left <= size && left >= size / 2, "{left} of {size}");
+            for item in (0..12).chain([4 + below(400), 4 + below(400), 999]) {
+                let item = Value::Entity(member(item)?);
+                let expected: Vec<_> = every
+                    .iter()
+                    .filter(|claim| *claim.is() == item)
+                    .map(|claim| claim.the().clone())
+                    .collect();
+                let answered: Vec<_> = read(holder(at)?, Term::Constant(item.clone()))
+                    .await?
+                    .iter()
+                    .map(|claim| claim.the().clone())
+                    .collect();
+                assert_eq!(answered, expected, "{item:?} in list {at}");
+                let claims = AttributeQueryAll::new(
+                    Term::var("the"),
+                    Term::from(holder(at)?),
+                    Term::Constant(item),
+                    Term::blank(),
+                )
+                .perform(&source)
+                .try_vec()
+                .await?;
+                found += answered.len();
+                lost += claims.len() - answered.len();
+            }
+        }
+        assert!(found > 100 && lost > 20, "{found} found, {lost} lost");
+        Ok(())
+    }
+
     /// When entity is a variable that gets bound by an earlier premise in
     /// the selection, the per-match dispatch should resolve it and use the
     /// sliding window path rather than the challenge path.
@@ -1704,6 +2157,82 @@ mod tests {
             "Should use sliding window and yield one winner when entity is pre-bound"
         );
 
+        Ok(())
+    }
+
+    /// A key records that a value is a composite, not whether it is a map, a
+    /// tuple or a list. A read typed by one of them finds that one alone:
+    /// every value of it for `many`, and the newest among those for `one`,
+    /// though a newer value of another kind stands in the same cell.
+    #[dialog_common::test]
+    async fn it_reads_one_kind_of_composite_by_the_type_of_its_term() -> anyhow::Result<()> {
+        use crate::attribute::query::AttributeQuery;
+        use crate::corpus::{Composite, Type as ValueType};
+        use crate::planner::Planner;
+        use crate::{AttributeStatement, Cardinality, Environment, Premise, Proposition};
+        let (operator, profile) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &profile).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let doc = Entity::new()?;
+        let items = || [Value::UnsignedInt(1), Value::UnsignedInt(2)];
+        let map = Value::Composite(Composite::map([(
+            Value::String("a".into()),
+            Value::UnsignedInt(1),
+        )])?);
+        let tuple = Value::Composite(Composite::tuple(items())?);
+        let list = Value::Composite(Composite::list(items())?);
+        for value in [&map, &tuple, &list] {
+            branch
+                .transaction()
+                .assert(AttributeStatement {
+                    the: the!("doc/body"),
+                    of: doc.clone(),
+                    is: value.clone(),
+                    cardinality: Some(Cardinality::Many),
+                })
+                .commit()
+                .publish()
+                .perform(&operator)
+                .await?;
+        }
+        let any = Kind::from(ValueType::Composite);
+        let cases = [
+            (Kind::from(ValueType::Map), vec![&map], &map),
+            (Kind::from(ValueType::Tuple), vec![&tuple], &tuple),
+            (Kind::from(ValueType::List), vec![&list], &list),
+            (any, vec![&map, &tuple, &list], &list),
+        ];
+        for (kind, held, newest) in cases {
+            for (cardinality, expected) in
+                [(Cardinality::Many, held), (Cardinality::One, vec![newest])]
+            {
+                for of in [Term::from(doc.clone()), Term::var("doc")] {
+                    let label = format!("{kind} {cardinality:?} {of:?}");
+                    let query = AttributeQuery::new(
+                        Term::from(the!("doc/body")),
+                        of,
+                        Term::<Any>::typed_var("body", kind.clone()),
+                        Term::blank(),
+                        Some(cardinality),
+                    );
+                    let source = TestEnv::new(&branch, &operator, RuleRegistry::new());
+                    let plan = Planner::from(vec![Premise::Assert(Proposition::Attribute(
+                        Box::new(query),
+                    ))])
+                    .plan(&Environment::new())?;
+                    let rows =
+                        Selection::try_vec(plan.evaluate(Match::new().seed(), &source)).await?;
+                    let mut found = Vec::new();
+                    for row in &rows {
+                        found.push(row.lookup(&Term::<Any>::var("body"))?.content()?);
+                    }
+                    assert_eq!(found.len(), expected.len(), "{label}: {found:?}");
+                    for value in &expected {
+                        assert!(found.contains(value), "{label}: {found:?}");
+                    }
+                }
+            }
+        }
         Ok(())
     }
 

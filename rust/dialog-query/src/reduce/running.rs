@@ -5,6 +5,9 @@
 //! row changed. A [`Running`] value is what the group's folds keep
 //! instead, so that a row added or taken away is a step:
 //!
+//! - The combinations the fold is over ([`Reduce::over`]), where it names
+//!   any and holds a `count` or a `sum`, and how many rows hold each: a row
+//!   whose combination another row holds too moves neither.
 //! - `count`: the number of present inputs, one more or one less.
 //! - `count-distinct`: each present value's identity
 //!   ([`Value::identity_key`]) and how many rows hold it. The count moves
@@ -30,12 +33,14 @@
 //! What a running value gives is otherwise the row
 //! [`Reduce::fold_rows`] gives for the same rows: every fold above is a
 //! function of the multiset of its present inputs, and each keeps
-//! exactly what that function needs.
+//! exactly what that function needs. The one thing it leaves out is what a
+//! computed value stands as: the rows a standing fold keeps carry no
+//! standing, and nothing elects among what it gives.
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::collections::hash_map::Entry;
 
-use super::{Aggregator, Input, Reduce, ReduceEntry, encode, order, prefers};
+use super::{Aggregator, Input, Reduce, ReduceEntry, Tied, order, prefers};
 use crate::corpus::Value;
 use crate::error::EvaluationError;
 use crate::selection::{Binding, Match};
@@ -52,6 +57,9 @@ pub struct Running {
     key: Option<Vec<Option<Value>>>,
     /// How many rows the value folds.
     rows: usize,
+    /// How many of them hold each combination the fold is over
+    /// ([`Reduce::over`]).
+    held: HashMap<Vec<u8>, usize>,
     /// What each entry keeps, in the order of the entries.
     entries: Vec<Accumulator>,
 }
@@ -70,7 +78,7 @@ enum Accumulator {
     /// `min` or `max`: the chosen input with its bytes, and how many rows
     /// hold exactly it.
     Extreme {
-        chosen: Option<(Input, Vec<u8>)>,
+        chosen: Option<(Input, Tied)>,
         held: usize,
     },
 }
@@ -124,12 +132,14 @@ impl Running {
                 | Aggregator::Avg
                 | Aggregator::Last
                 | Aggregator::Top
-                | Aggregator::Distinct => None,
+                | Aggregator::Distinct
+                | Aggregator::List => None,
             })
             .collect::<Option<Vec<_>>>()?;
         Some(Self {
             key: None,
             rows: 0,
+            held: HashMap::new(),
             entries,
         })
     }
@@ -176,15 +186,36 @@ impl Running {
                 None => return false,
             },
         };
-        for (entry, accumulator) in reduce.entries.iter().zip(&mut self.entries) {
-            let input = match row.lookup(&entry.input) {
-                Ok(Binding::Present(value)) => {
-                    let standing = entry
-                        .input
-                        .name()
-                        .and_then(|variable| row.standing_of(variable));
-                    (value, standing)
+        // A row whose combination another row holds too moves no `count` and no
+        // `sum`.
+        let repeated = match Reduce::combination(reduce.over.as_deref(), row) {
+            Err(_) => return false,
+            Ok(None) => false,
+            Ok(Some(combination)) => match step {
+                Step::Add => {
+                    let held = self.held.entry(combination).or_insert(0);
+                    *held += 1;
+                    *held > 1
                 }
+                Step::Remove => match self.held.entry(combination) {
+                    Entry::Vacant(_) => return false,
+                    Entry::Occupied(mut held) if *held.get() > 1 => {
+                        *held.get_mut() -= 1;
+                        true
+                    }
+                    Entry::Occupied(held) => {
+                        held.remove();
+                        false
+                    }
+                },
+            },
+        };
+        for (entry, accumulator) in reduce.entries.iter().zip(&mut self.entries) {
+            if repeated && entry.weighs() {
+                continue;
+            }
+            let input = match row.lookup(&entry.input) {
+                Ok(Binding::Present(value)) => Input::of(entry, value, row),
                 // An absent input is skipped by every fold.
                 Ok(Binding::Absent) => continue,
                 Err(_) => return false,
@@ -232,20 +263,16 @@ impl Running {
                     };
                     row.bind(&out, value)?
                 }
-                Accumulator::Extreme { chosen, .. } => match chosen {
-                    Some(((value, standing), _)) => {
-                        row.bind(&out, value.clone())?;
-                        // A chosen value stands as the fact it was bound
-                        // from, as a fold of the rows cites it.
-                        if let Some(standing) = standing {
-                            row.cite_variable_standing(
-                                &Arc::from(entry.field.as_str()),
-                                standing.clone(),
-                            );
-                        }
+                Accumulator::Extreme { chosen, .. } => {
+                    let chosen = match chosen {
+                        Some((chosen, _)) => entry.fitted(chosen.clone())?,
+                        None => None,
+                    };
+                    match chosen {
+                        Some(chosen) => chosen.bind(&entry.field, &mut row)?,
+                        None => row.bind_absent(&out)?,
                     }
-                    None => row.bind_absent(&out)?,
-                },
+                }
             }
         }
         Ok(Some(row))
@@ -271,7 +298,7 @@ impl Accumulator {
                 true
             }
             Accumulator::Distinct(values) => {
-                let bytes = input.0.identity_key();
+                let bytes = input.value.identity_key();
                 match step {
                     Step::Add => *values.entry(bytes).or_insert(0) += 1,
                     Step::Remove => match values.get_mut(&bytes) {
@@ -285,7 +312,7 @@ impl Accumulator {
                 true
             }
             Accumulator::Sum { positive, negative } => {
-                let value = match input.0 {
+                let value = match input.value {
                     Value::UnsignedInt(value) => match i128::try_from(value) {
                         Ok(value) => value,
                         Err(_) => return false,
@@ -307,10 +334,8 @@ impl Accumulator {
                 }
             }
             Accumulator::Extreme { chosen, held } => {
-                let Ok(bytes) = encode(&input.0) else {
-                    return false;
-                };
-                let Some(((value, standing), chosen_bytes)) = chosen.as_ref() else {
+                let bytes = Tied::of(&input.value);
+                let Some((held_input, chosen_bytes)) = chosen.as_ref() else {
                     return match step {
                         Step::Add => {
                             *chosen = Some((input, bytes));
@@ -323,19 +348,23 @@ impl Accumulator {
                 // Every value kept orders against the chosen one, so the
                 // group's values are all of one variant and a fold of its
                 // rows refuses none of them.
-                if order(&input.0, value).is_none() {
+                if order(&input.value, &held_input.value).is_none() {
                     return false;
                 }
-                let candidate = (&input.0, input.1.as_ref());
-                let incumbent = (value, standing.as_ref());
-                let ahead = prefers(entry, candidate, incumbent);
-                let behind = prefers(entry, incumbent, candidate);
+                let candidate = (&input.value, input.standing.as_ref());
+                let incumbent = (&held_input.value, held_input.standing.as_ref());
+                let ahead = prefers(entry, None, candidate, incumbent);
+                let behind = prefers(entry, None, incumbent, candidate);
                 // What a fold of the rows keeps between the two: its
                 // choice over every row is the greatest under one total
-                // order (the value, its standing, then its bytes), so
-                // taking rows one at a time chooses the same.
-                let same = !ahead && !behind && bytes == *chosen_bytes;
-                let wins = ahead || (!behind && bytes < *chosen_bytes);
+                // order (the value, its standing, its bytes, then how new
+                // its row is), so taking rows one at a time chooses the
+                // same.
+                let tied = chosen_bytes
+                    .cmp(&bytes)
+                    .then_with(|| input.newer.cmp(&held_input.newer));
+                let same = !ahead && !behind && tied.is_eq();
+                let wins = ahead || (!behind && tied.is_gt());
                 match step {
                     Step::Add if same => *held += 1,
                     Step::Add if wins => {
@@ -442,6 +471,12 @@ mod tests {
                 Some(Value::UnsignedInt(u128::MAX)),
                 Some(Value::Float(0.5)),
                 Some(Value::UnsignedInt(1)),
+            ],
+            vec![
+                Some(Value::UnsignedInt(10u128.pow(30))),
+                Some(Value::UnsignedInt(u128::from(u64::MAX) + 1)),
+                Some(Value::SignedInt(-i128::from(u64::MAX) - 2)),
+                Some(Value::UnsignedInt(12)),
             ],
         ];
         let aggregators = [

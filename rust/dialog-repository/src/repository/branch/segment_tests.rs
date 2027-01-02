@@ -700,23 +700,10 @@ async fn number_claim(branch: &Branch, operator: &Operator, this: &str, is: Valu
 }
 
 /// A kind that rounds can carry a value across a bound, because the range applies
-/// to the stored number and the comparison sees what the kind reads. `float:32`
-/// reads 0.1 above 0.1000000001, and `float:` reads the natural 2^53 + 1 as 2^53.
-/// Each row stays, as with no range.
+/// to the stored number and the comparison sees what the kind reads: `float:`
+/// reads the natural 2^53 + 1 as 2^53. The row stays, as with no range.
 #[dialog_common::test]
 async fn it_keeps_a_row_that_a_kind_rounds_across_a_bound() -> Result<()> {
-    let (branch, operator) = opened(0, 0).await?;
-    number_claim(&branch, &operator, "message:a", Value::Float(0.1)).await?;
-    let all = number_rows(&branch, &operator, number_rule(Some("float:32"), &[])?).await?;
-    let ranged = number_rows(
-        &branch,
-        &operator,
-        number_rule(Some("float:32"), &[(">=", json!(0.1000000001))])?,
-    )
-    .await?;
-    assert_eq!(all.len(), 1);
-    assert_eq!(ranged, all);
-
     let (branch, operator) = opened(0, 0).await?;
     number_claim(
         &branch,
@@ -1261,13 +1248,13 @@ async fn number_read(
 }
 
 /// A kind that can round or narrow a number takes no range, so a read of
-/// `float:32`, `float:` or `natural:16` with a comparison scans the field as
+/// `float:` or `natural:16` with a comparison scans the field as
 /// a read with none does, and answers the rows the comparison keeps. A plain
 /// `natural:` takes the range and reads fewer.
 #[dialog_common::test]
 async fn it_reads_a_kind_that_rounds_without_a_range() -> Result<()> {
     let (branch, operator) = opened(1, 60).await?;
-    for kind in ["float:32", "float:", "natural:16"] {
+    for kind in ["float:", "natural:16"] {
         let (all, all_read) = number_read(&branch, &operator, kind, &[]).await?;
         let (ranged, ranged_read) = number_read(
             &branch,
@@ -1306,7 +1293,7 @@ async fn it_answers_a_number_held_as_two_types_as_a_full_read_does() -> Result<(
     number_claim(&branch, &operator, "message:a", Value::UnsignedInt(160)).await?;
     number_claim(&branch, &operator, "message:b", Value::UnsignedInt(161)).await?;
     number_claim(&branch, &operator, "message:b", Value::Float(161.0)).await?;
-    for kind in [None, Some("number:"), Some("float:")] {
+    for kind in [None, Some("float:")] {
         let all = number_rows(&branch, &operator, number_rule(kind, &[])?).await?;
         let ranged = number_rows(
             &branch,
@@ -1481,12 +1468,13 @@ async fn it_reads_the_range_of_a_window_over_a_field_of_one_type() -> Result<()>
 }
 
 /// An integer field compared with a non-negative literal answers its window and
-/// reads every row of both fields, as a read with no range does. The literal
-/// types as natural, so its kind and the field's have no meet, and the scan keeps
-/// its own kind. A signed range alone would be wrong: an `integer:` field also
-/// reads values stored under other number types (see
+/// reads every row of the field it compares, as a read with no range does, and
+/// the other field of the window's rows alone. The literal types as natural, so
+/// its kind and the field's have no meet, and the scan keeps its own kind. A
+/// signed range alone would be wrong: an `integer:` field also reads values
+/// stored under other number types (see
 /// `it_reads_each_band_of_a_tree_that_is_not_migrated`). Narrowing it needs a
-/// range across number types, a follow-up; that change turns the 400 here into
+/// range across number types, a follow-up; that change turns the 250 here into
 /// 150.
 #[dialog_common::test]
 async fn it_reads_every_row_of_an_integer_field_compared_with_a_natural_literal() -> Result<()> {
@@ -1497,12 +1485,13 @@ async fn it_reads_every_row_of_an_integer_field_compared_with_a_natural_literal(
         Bounds::Constant(json!(100), json!(150)),
     )
     .await?;
-    assert_eq!(window, (messages(100..150), 400));
+    assert_eq!(window, (messages(100..150), 250));
     Ok(())
 }
 
-/// A float field answers its window and reads every row of both fields: a range
-/// is not pushed under `float:`, which can read a stored number as another.
+/// A float field answers its window and reads every row of the field it
+/// compares: a range is not pushed under `float:`, which can read a stored
+/// number as another.
 #[dialog_common::test]
 async fn it_reads_every_row_of_a_float_field_in_a_window() -> Result<()> {
     let window = window_read(
@@ -1512,20 +1501,20 @@ async fn it_reads_every_row_of_a_float_field_in_a_window() -> Result<()> {
         Bounds::Constant(json!(100.5), json!(150.5)),
     )
     .await?;
-    assert_eq!(window, (messages(101..151), 400));
+    assert_eq!(window, (messages(101..151), 250));
     Ok(())
 }
 
 /// A window whose bounds a rule reads from the facts of a window entity, as a
 /// display that moves one window by a command does, answers its rows and reads
-/// every row of the list, the two bounds included: 1,026 of 512 messages and
-/// 20,002 of 10,000. Only a comparison with a constant side proves an interval,
+/// every row it compares, the two bounds included, and the other field of the
+/// window's rows alone: 564 of 512 messages and 10,052 of 10,000. Only a comparison with a constant side proves an interval,
 /// so a bound an earlier premise binds narrows nothing yet. The same windows with
 /// constant bounds read 150 at either size, which is what a follow-up that
 /// narrows by a bound bound earlier has to reach, plus the two bounds.
 #[dialog_common::test]
 async fn it_reads_every_row_of_a_window_whose_bounds_a_fact_holds() -> Result<()> {
-    for (size, all) in [(512i64, 1_026), (10_000, 20_002)] {
+    for (size, all) in [(512i64, 564), (10_000, 10_052)] {
         let lower = size / 2;
         let joined = window_read(
             "natural:",

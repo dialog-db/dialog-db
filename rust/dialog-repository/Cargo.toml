@@ -55,9 +55,12 @@ tokio = { workspace = true, features = ["sync", "macros", "io-util"] }
 url = { workspace = true, features = ["serde"] }
 
 [dev-dependencies]
+dialog-query = { workspace = true, features = ["definition-text", "set-limits"] }
+dialog-capability = { workspace = true, features = ["test-features"] }
 dialog-corpus = { workspace = true, features = ["helpers"] }
 dialog-peer = { workspace = true, features = ["helpers"] }
 dialog-peer-iroh = { workspace = true }
+dialog-csv = { workspace = true }
 dialog-ucan-core = { workspace = true, features = ["helpers"] }
 dialog-remote-fs = { workspace = true }
 dialog-remote-s3 = { workspace = true, features = ["helpers"] }
@@ -97,6 +100,8 @@ tokio = { workspace = true, features = [
     "macros",
     "rt",
     "rt-multi-thread",
+    "test-util",
+    "time",
 ] }
 
 [[bench]]

@@ -120,33 +120,27 @@ impl AsRef<[u8]> for VerifierCredentialExport {
 /// Whether these bytes are a signer export for some supported algorithm.
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 fn is_signer_export(bytes: &[u8]) -> bool {
-    if bytes.len() == SIGNER_EXPORT_SIZE
+    let ed25519 = bytes.len() == SIGNER_EXPORT_SIZE
         && bytes.starts_with(PRIVATE_TAG)
-        && bytes[PUBLIC_KEY_OFFSET..].starts_with(PUBLIC_TAG)
-    {
-        return true;
-    }
+        && bytes[PUBLIC_KEY_OFFSET..].starts_with(PUBLIC_TAG);
     #[cfg(feature = "es256")]
-    if bytes.len() == ES256_SIGNER_EXPORT_SIZE
+    let es256 = bytes.len() == ES256_SIGNER_EXPORT_SIZE
         && bytes.starts_with(ES256_PRIVATE_TAG)
-        && bytes[ES256_PUBLIC_KEY_OFFSET..].starts_with(ES256_PUBLIC_TAG)
-    {
-        return true;
-    }
-    false
+        && bytes[ES256_PUBLIC_KEY_OFFSET..].starts_with(ES256_PUBLIC_TAG);
+    #[cfg(not(feature = "es256"))]
+    let es256 = false;
+    ed25519 || es256
 }
 
 /// Whether these bytes are a verifier export for some supported algorithm.
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 fn is_verifier_export(bytes: &[u8]) -> bool {
-    if bytes.len() == VERIFIER_EXPORT_SIZE && bytes.starts_with(PUBLIC_TAG) {
-        return true;
-    }
+    let ed25519 = bytes.len() == VERIFIER_EXPORT_SIZE && bytes.starts_with(PUBLIC_TAG);
     #[cfg(feature = "es256")]
-    if bytes.len() == ES256_VERIFIER_EXPORT_SIZE && bytes.starts_with(ES256_PUBLIC_TAG) {
-        return true;
-    }
-    false
+    let es256 = bytes.len() == ES256_VERIFIER_EXPORT_SIZE && bytes.starts_with(ES256_PUBLIC_TAG);
+    #[cfg(not(feature = "es256"))]
+    let es256 = false;
+    ed25519 || es256
 }
 
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]

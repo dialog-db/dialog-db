@@ -118,10 +118,8 @@ enum Outcome {
 /// by an `==` premise. Numbers of different values are not equal, and a
 /// number of one type equals itself as it did.
 ///
-/// One variable joined across two reads of different number types is
-/// refused when the rule compiles, as it is today: whether inference
-/// lets two number types meet on one variable is a separate decision,
-/// and this pins the refusal until it is made.
+/// One variable joined across two reads of different number types
+/// answers the same: number types meet as the numbers both hold (#1078).
 #[dialog_common::test]
 async fn numbers_of_one_value_are_equal_whatever_type_reads_them() -> anyhow::Result<()> {
     let natural = Value::UnsignedInt;
@@ -163,12 +161,6 @@ async fn numbers_of_one_value_are_equal_whatever_type_reads_them() -> anyhow::Re
     for (case, a, b, a_as, b_as, expected) in cases {
         for join in [false, true] {
             let got = equal(a.clone(), b.clone(), a_as, b_as, join).await?;
-            if join && a_as != b_as {
-                if !matches!(got, Outcome::Refused(_)) {
-                    wrong.push(format!("{case}, joined: expected refused, got {got:?}"));
-                }
-                continue;
-            }
             if got != expected {
                 let how = if join { "joined" } else { "==" };
                 wrong.push(format!("{case}, {how}: expected {expected:?}, got {got:?}"));
@@ -222,5 +214,77 @@ async fn a_formula_output_equals_a_constant_of_one_value() -> anyhow::Result<()>
     .try_vec()
     .await?;
     assert_eq!(rows.len(), 1, "2.5 + 3.5 is 6");
+    Ok(())
+}
+
+/// A value read as two number types is a number both hold, matched by
+/// exact value (#1078): a natural joins an integer where the integer is
+/// that natural, a whole float joins the integer and the natural it is,
+/// and a fraction or a negative joins nothing it is not. The rule answers
+/// alike whichever read comes first, joined on one variable or tied by
+/// `==`, where the join was refused when the rule compiled before.
+#[dialog_common::test]
+async fn a_join_of_two_number_types_matches_by_exact_value() -> anyhow::Result<()> {
+    use Value::{Float, SignedInt, UnsignedInt};
+    let natural = Some("natural:");
+    let integer = Some("integer:");
+    let float = Some("float:");
+    let cases = [
+        (
+            UnsignedInt(3),
+            natural,
+            SignedInt(3),
+            integer,
+            Outcome::Match,
+        ),
+        (
+            UnsignedInt(0),
+            natural,
+            SignedInt(0),
+            integer,
+            Outcome::Match,
+        ),
+        (
+            UnsignedInt(3),
+            natural,
+            SignedInt(-3),
+            integer,
+            Outcome::NoMatch,
+        ),
+        (
+            UnsignedInt(u128::MAX),
+            natural,
+            SignedInt(i128::MAX),
+            integer,
+            Outcome::NoMatch,
+        ),
+        (SignedInt(3), integer, Float(3.0), float, Outcome::Match),
+        (SignedInt(-3), integer, Float(-3.0), float, Outcome::Match),
+        (SignedInt(3), integer, Float(3.5), float, Outcome::NoMatch),
+        (SignedInt(-3), integer, Float(-3.5), float, Outcome::NoMatch),
+        (SignedInt(-3), integer, Float(-2.5), float, Outcome::NoMatch),
+        (UnsignedInt(3), natural, Float(3.0), float, Outcome::Match),
+        (UnsignedInt(0), natural, Float(-0.0), float, Outcome::Match),
+        (UnsignedInt(3), natural, Float(3.5), float, Outcome::NoMatch),
+        (UnsignedInt(2), natural, Float(2.5), float, Outcome::NoMatch),
+    ];
+    let mut wrong = Vec::new();
+    for (a, a_as, b, b_as, expected) in cases {
+        for ((a, a_as), (b, b_as)) in [
+            ((a.clone(), a_as), (b.clone(), b_as)),
+            ((b.clone(), b_as), (a.clone(), a_as)),
+        ] {
+            for join in [false, true] {
+                let got = equal(a.clone(), b.clone(), a_as, b_as, join).await?;
+                if got != expected {
+                    let how = if join { "joined" } else { "==" };
+                    wrong.push(format!(
+                        "{a:?} as {a_as:?} with {b:?} as {b_as:?}, {how}: expected {expected:?}, got {got:?}"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
     Ok(())
 }

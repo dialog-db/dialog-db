@@ -338,6 +338,9 @@ fn strip_terminator(segment: &[u8]) -> &[u8] {
 /// numerics and `0x00`-terminated for strings/bytes. So the slot may sit in a
 /// non-terminal key position (the VAE ordering). A spilled value's trailing
 /// hash is NOT written here; [`build_key`] appends it at the key's end.
+// Always inlined: `build_key` writes one per key, and it stopped being
+// inlined once the type byte was no longer the enum's own (#1050).
+#[inline(always)]
 fn write_value_slot(parts: &KeyParts, out: &mut Vec<u8>) {
     out.push(parts.value_type.into());
     out.extend_from_slice(parts.value.slot_bytes());
@@ -424,7 +427,7 @@ pub fn build_key(parts: &KeyParts) -> Vec<u8> {
 /// the [`ordvalue`](crate::model::ordvalue) decoders without allocating.
 /// (A spilled value's slot holds its encoded prefix, delimited identically.)
 #[inline(always)]
-fn value_payload_len(type_byte: u8, bytes: &[u8], at: usize) -> Option<usize> {
+pub(crate) fn value_payload_len(type_byte: u8, bytes: &[u8], at: usize) -> Option<usize> {
     // Every type byte past the number band's is a composite's, delimited as
     // a byte string is, or corruption. It is told out of line, so a scalar
     // type byte takes the path it took before composites. An unknown

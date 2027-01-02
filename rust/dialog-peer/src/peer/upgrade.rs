@@ -172,6 +172,7 @@ mod tests {
     use crate::{OpenCredential, Peer, PeerError};
     use dialog_effects::storage::Location;
     use dialog_repository::Repository;
+    use dialog_repository::secrets::PERSONA;
     use dialog_storage::provider::storage::VolatileSpace;
     use dialog_varsig::Principal as _;
 
@@ -277,7 +278,7 @@ mod tests {
     /// application makes in order: the key into the credential store
     /// (the peer's DID does not change), the repository's cells into
     /// facts (when the repository opens), and the application's own
-    /// records by the steps it registers (here: an account the peer acts
+    /// records by the steps it registers (here: a persona the peer acts
     /// for, which the old layout had no notion of).
     ///
     /// The cells are written from the bytes that release wrote, not by
@@ -352,7 +353,7 @@ mod tests {
             "the home still holds its signing key"
         );
 
-        // 3. The application's own step: this peer has an account now.
+        // 3. The application's own step: this peer has a persona now.
         let onboarded = Arc::new(AtomicUsize::new(0));
         let onboard = {
             let onboarded = Arc::clone(&onboarded);
@@ -362,20 +363,20 @@ mod tests {
                     let custodian = test_custodian(peer)
                         .await
                         .map_err(|error| PeerError::Upgrade(error.to_string()))?;
-                    let account = peer
+                    let persona = peer
                         .state()
-                        .vault("account")
+                        .vault(PERSONA)
                         .open()
                         .via(&custodian)
                         .perform(peer)
                         .await
                         .map_err(|error| PeerError::Upgrade(error.to_string()))?;
-                    account
+                    persona
                         .add(custodian.did())
                         .perform(peer)
                         .await
                         .map_err(|error| PeerError::Upgrade(error.to_string()))?;
-                    account
+                    persona
                         .delegate(peer.did())
                         .perform(peer)
                         .await
@@ -397,7 +398,7 @@ mod tests {
         assert_eq!(peer.version().await?, 1);
         assert!(
             peer.authority().await.is_ok(),
-            "the peer acts for no account"
+            "the peer acts for no persona"
         );
 
         // 2. The repository's cells became facts when it opened.

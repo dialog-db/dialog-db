@@ -43,6 +43,11 @@ impl Edition {
     /// The edition of a genesis revision (one with an empty cause)
     pub const GENESIS: Edition = Edition(0);
 
+    /// Past every edition a commit mints, which stay below
+    /// [`EDITION_CEILING`]: where a fact no commit holds stands when it is
+    /// newer than every committed one. No revision carries it.
+    pub const LATEST: Edition = Edition(u64::MAX);
+
     /// Create an [`Edition`] from its numeric value
     pub fn new(value: u64) -> Self {
         Self(value)

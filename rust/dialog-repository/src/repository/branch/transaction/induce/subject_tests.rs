@@ -9,8 +9,8 @@
 //! What a rule fires for when a deductive rule derives what it reads
 //! from what a commit writes. A row seeds the fact it is, so a rule
 //! premised on an attribute a deductive rule concludes from something
-//! touched is fired in full, the attribute written or not. Each of
-//! those tests checks the firings against full evaluations of the rule
+//! touched is fired where that changed, the attribute written or not. Each
+//! of those tests checks the firings against queries for what the rule reads
 //! before and after the commit (see [`Observed`]).
 
 #[cfg(target_arch = "wasm32")]
@@ -24,6 +24,7 @@ use dialog_corpus::{Cardinality, Changes, Entity, Instruction, Relation, Selecto
 use dialog_credentials::Credential;
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, Session};
+use dialog_query::query::{Output as _, PremiseQuery, PremiseRow};
 use dialog_query::{DeductiveRule, InductiveRule};
 use dialog_storage::provider::storage::VolatileSpace;
 use futures_util::StreamExt as _;
@@ -129,7 +130,9 @@ fn lines(changes: &Changes) -> Vec<String> {
         .into_instructions()
         .into_iter()
         .filter_map(|instruction| match instruction {
-            Instruction::Assert(fact, _) => Some(format!("{} {} {:?}", fact.the, fact.of, fact.is)),
+            Instruction::Assert(fact, _) | Instruction::AssertThrough(fact, _) => {
+                Some(format!("{} {} {:?}", fact.the, fact.of, fact.is))
+            }
             Instruction::Retract(_) => None,
         })
         .collect();
@@ -152,15 +155,14 @@ async fn commit(world: &World, changes: Changes) -> Result<Vec<String>> {
     Ok(emitted)
 }
 
-/// Commit `ground`, then install `rules` with `transient` marked
-/// commands.
+/// Install `rules` with `transient` marked commands, then commit `ground`:
+/// over `ground`, which goes on matching them, they would be refused.
 async fn install(
     world: &World,
     rules: Vec<InductiveRule>,
     transient: &[Entity],
     ground: Changes,
 ) -> Result<()> {
-    commit(world, ground).await?;
     let mut transaction = world.branch.transaction();
     for concept in transient {
         transaction = transaction.assert(Transient(concept.clone()));
@@ -174,6 +176,7 @@ async fn install(
         .perform(&world.operator)
         .await?;
     world.branch.refresh(&world.operator).await?;
+    commit(world, ground).await?;
     Ok(())
 }
 
@@ -212,10 +215,6 @@ async fn fired_when_a_kind_changes(named: bool) -> Result<Vec<String>> {
     let mut changes = Changes::new();
     write(&mut changes, "evt/kind", "evt:2", text("click"));
     commit(&world, changes).await
-}
-
-fn alice_seen() -> String {
-    format!("cmd.seen/kind user:alice {:?}", text("click"))
 }
 
 fn bob_seen() -> String {
@@ -327,7 +326,7 @@ async fn counted() -> Result<(Vec<Value>, Vec<Value>)> {
 }
 
 /// A command issued for an untouched entity is acted on like any
-/// other. Installing the rules counts each user's event once. `bob`'s
+/// other. Writing the events counts each user's once. `bob`'s
 /// click then counts `bob` again, and `alice` stays at one.
 #[dialog_common::test]
 async fn it_issues_no_command_for_an_untouched_entity() -> Result<()> {
@@ -369,11 +368,11 @@ async fn it_fires_alike_for_one_field_written_and_for_two() -> Result<()> {
     Ok(())
 }
 
-/// What is not seeded is not narrowed. A rule fired in full, here
-/// because a fact its `unless` read is retracted, is evaluated over
-/// everything, and fires for every user its body matches.
+/// What is not seeded is narrowed all the same. A rule evaluated in full,
+/// here because a fact its `unless` read is retracted, fires for the user its
+/// body matches now and did not before, and for no other.
 #[dialog_common::test]
-async fn it_still_fires_in_full_for_every_match() -> Result<()> {
+async fn it_fires_for_what_a_lifted_unless_lets_match() -> Result<()> {
     let world = world().await?;
     let rule = rule(
         kind_head("cmd.seen/kind"),
@@ -396,11 +395,8 @@ async fn it_still_fires_in_full_for_every_match() -> Result<()> {
     );
     assert_eq!(
         commit(&world, unmute).await?,
-        vec![
-            alice_seen(),
-            format!("cmd.seen/kind user:bob {:?}", text("view")),
-        ],
-        "a retraction under `unless` fires the rule in full"
+        vec![format!("cmd.seen/kind user:bob {:?}", text("view"))],
+        "alice's event matched before, and the rule fired for it then"
     );
     Ok(())
 }
@@ -444,9 +440,9 @@ fn watch(head: &str, read: &str, many: bool, named: bool) -> Result<(InductiveRu
     Ok((rule, concept))
 }
 
-/// What a rule over events fired for in a commit, and what full
-/// evaluations of the same rule find before and after that commit,
-/// each a sorted `user value` line a firing.
+/// What a rule over events fired for in a commit, and the matches a query
+/// for what it reads finds before and after that commit, each a sorted
+/// `user value` line a match.
 #[derive(Debug)]
 struct Observed {
     fired: Vec<String>,
@@ -455,8 +451,7 @@ struct Observed {
 }
 
 impl Observed {
-    /// The firings a full evaluation finds after the commit and not
-    /// before: the matches the commit made.
+    /// The matches the commit made: those found after it and not before.
     fn made(&self) -> Vec<String> {
         self.after
             .iter()
@@ -465,23 +460,33 @@ impl Observed {
             .collect()
     }
 
-    /// The differential check: the rule fired for every match the
-    /// commit made, and only for matches a full evaluation after it
-    /// finds.
+    /// The differential check: the rule fired for every match the commit
+    /// made, and for no other.
     fn check(&self) {
-        for line in self.made() {
-            assert!(
-                self.fired.contains(&line),
-                "the commit made the match {line} and the rule did not fire for it: {self:?}"
-            );
-        }
-        for line in &self.fired {
-            assert!(
-                self.after.contains(line),
-                "the rule fired for {line}, which a full evaluation does not find: {self:?}"
-            );
-        }
+        assert_eq!(self.fired, self.made(), "{self:?}");
     }
+}
+
+/// The lines of what `rule`'s premises find on the branch, a query's answer.
+async fn matched(world: &World, rule: &InductiveRule) -> Result<Vec<String>> {
+    let premises = rule.analysis().premises.clone();
+    let rows: Vec<PremiseRow> = world
+        .branch
+        .query()
+        .select(PremiseQuery::new(premises, ["this", "kind"])?)
+        .perform(&world.operator)
+        .try_vec()
+        .await?;
+    let mut lines: Vec<String> = rows
+        .iter()
+        .filter_map(|row| match (row.get("this"), row.get("kind")) {
+            (Some(Value::Entity(user)), Some(kind)) => Some(format!("{user} {kind:?}")),
+            _ => None,
+        })
+        .collect();
+    lines.sort();
+    lines.dedup();
+    Ok(lines)
 }
 
 /// The lines of `emitted` under `head`, without it.
@@ -498,8 +503,8 @@ fn fired(user: &str, kind: &str) -> String {
     format!("user:{user} {:?}", text(kind))
 }
 
-/// A scenario: `ground` is committed, then `deductive` beside a rule
-/// [`watch`]ing `read`, then `written`. With `install_with_write`, the
+/// A scenario: `deductive` is installed beside a rule [`watch`]ing `read`,
+/// then `ground` is committed, then `written`. With `install_with_write`, the
 /// deductive rules are installed by the commit that writes `written`
 /// instead.
 struct Scenario {
@@ -515,14 +520,12 @@ struct Scenario {
 /// commit of what it writes.
 async fn observe(scenario: Scenario, named: bool) -> Result<Observed> {
     let world = world().await?;
-    commit(&world, scenario.ground).await?;
-
     let (rule, concept) = watch("cmd.seen/kind", scenario.read, scenario.many, named)?;
     let mut transaction = world
         .branch
         .transaction()
         .assert(Transient(concept))
-        .assert(rule);
+        .assert(rule.clone());
     if !scenario.install_with_write {
         for deduce in &scenario.deductive {
             transaction = transaction.assert(deduce.clone());
@@ -535,19 +538,10 @@ async fn observe(scenario: Scenario, named: bool) -> Result<Observed> {
         .await?;
     world.branch.refresh(&world.operator).await?;
 
-    // A rule installed by a commit is evaluated in full over what the
-    // commit leaves: one installed alone before the write, and one
-    // installed by the write.
-    let (before, concept) = watch("cmd.before/kind", scenario.read, scenario.many, named)?;
-    let mut install = Changes::new();
-    install.assert(Transient(concept));
-    install.assert(before);
-    let before = under(&commit(&world, install).await?, "cmd.before/kind");
+    commit(&world, scenario.ground).await?;
 
-    let (after, concept) = watch("cmd.after/kind", scenario.read, scenario.many, named)?;
+    let before = matched(&world, &rule).await?;
     let mut changes = scenario.written;
-    changes.assert(Transient(concept));
-    changes.assert(after);
     if scenario.install_with_write {
         for deduce in scenario.deductive {
             changes.assert(deduce);
@@ -557,7 +551,7 @@ async fn observe(scenario: Scenario, named: bool) -> Result<Observed> {
     let observed = Observed {
         fired: under(&emitted, "cmd.seen/kind"),
         before,
-        after: under(&emitted, "cmd.after/kind"),
+        after: matched(&world, &rule).await?,
     };
     observed.check();
     Ok(observed)
@@ -609,9 +603,8 @@ fn alice_scrolls() -> Changes {
 /// A row seeds the entity it is about, and a deductive rule derives
 /// from it for another: `carol`'s event mirrors `alice`'s, so when
 /// `alice`'s kind is written, `carol`'s changes too. The rule is fired
-/// in full and finds `carol`. A full firing finds every match, so `bob`,
-/// whose event matches as it did before, is fired for as well: the
-/// cost of finding `carol`.
+/// where the kind it reads changed and finds `carol`. It is not fired for
+/// `bob`, whose event matches as it did before.
 #[dialog_common::test]
 async fn it_fires_for_an_entity_a_written_attribute_is_derived_for() -> Result<()> {
     for named in [false, true] {
@@ -632,28 +625,15 @@ async fn it_fires_for_an_entity_a_written_attribute_is_derived_for() -> Result<(
             vec![fired("alice", "scroll"), fired("carol", "scroll")],
             "named {named}: the write makes alice's match and carol's derived one"
         );
-        assert_eq!(
-            observed.fired,
-            vec![
-                fired("alice", "scroll"),
-                fired("bob", "view"),
-                fired("carol", "scroll"),
-            ],
-            "named {named}: fired in full"
-        );
     }
     Ok(())
 }
 
-/// A deductive rule that derives an event's kind from that same
-/// event's kind, and derives nothing new. The written attribute is
-/// still concluded from something touched, so the rule over it is
-/// fired in full: for `bob`, written, and for `alice`, matching as
-/// before. Only a full firing is sound for every rule whose
-/// conclusion is concluded from something touched, so this one, which
-/// a seed would have served, is not told apart from the others.
+/// A deductive rule that derives an event's kind from that same event's
+/// kind, and derives nothing new: the rule over it fires for `bob`, written,
+/// and not for `alice`, matching as before.
 #[dialog_common::test]
-async fn it_fires_in_full_when_the_derivation_restates_the_entity_written() -> Result<()> {
+async fn it_fires_where_written_when_the_derivation_restates_the_entity() -> Result<()> {
     let restate = deductive(json!({
         "deduce": kind_head("evt/kind"),
         "when": [
@@ -682,10 +662,6 @@ async fn it_fires_in_full_when_the_derivation_restates_the_entity_written() -> R
     )
     .await?;
     assert_eq!(observed.made(), vec![fired("bob", "click")]);
-    assert_eq!(
-        observed.fired,
-        vec![fired("alice", "click"), fired("bob", "click")]
-    );
     Ok(())
 }
 
@@ -739,7 +715,7 @@ async fn it_fires_for_a_value_derived_at_the_entity_written() -> Result<()> {
 /// A deductive rule that derives an event's kind from its tag, in a
 /// commit that writes `alice`'s kind and `bob`'s tag. The tag's row
 /// seeds nothing of a rule that reads only kinds, so `bob`'s derived
-/// kind is found only in full.
+/// kind is found only where the relations it is derived from changed.
 #[dialog_common::test]
 async fn it_fires_for_an_attribute_derived_from_another_written_beside_it() -> Result<()> {
     let tagged = deductive(json!({
@@ -813,14 +789,6 @@ async fn it_fires_for_an_entity_reached_through_a_chain_of_rules() -> Result<()>
         observed.made(),
         vec![fired("alice", "scroll"), fired("carol", "scroll")]
     );
-    assert_eq!(
-        observed.fired,
-        vec![
-            fired("alice", "scroll"),
-            fired("bob", "view"),
-            fired("carol", "scroll"),
-        ]
-    );
     Ok(())
 }
 
@@ -871,16 +839,6 @@ async fn it_fires_through_a_rule_with_premises_on_several_entities() -> Result<(
         observed.made(),
         vec![fired("alice", "scroll"), fired("carol", "scroll")]
     );
-    assert_eq!(
-        observed.fired,
-        vec![
-            fired("alice", "click"),
-            fired("alice", "scroll"),
-            fired("carol", "click"),
-            fired("carol", "own"),
-            fired("carol", "scroll"),
-        ]
-    );
     Ok(())
 }
 
@@ -905,23 +863,14 @@ async fn it_fires_for_what_a_rule_installed_with_the_write_derives() -> Result<(
         observed.made(),
         vec![fired("alice", "scroll"), fired("carol", "scroll")]
     );
-    assert_eq!(
-        observed.fired,
-        vec![
-            fired("alice", "scroll"),
-            fired("bob", "view"),
-            fired("carol", "scroll"),
-        ]
-    );
     Ok(())
 }
 
 /// A retraction touches its attribute as an assertion does: retracting
-/// `alice`'s tag retracts `carol`'s inherited one, and the rule is
-/// fired in full over what is left. The commit makes no match, and the
-/// firings are those a full evaluation finds.
+/// `alice`'s tag retracts `carol`'s inherited one. The commit makes no match,
+/// and the rule fires for none of those that are left.
 #[dialog_common::test]
-async fn it_fires_in_full_when_a_derived_attribute_is_retracted() -> Result<()> {
+async fn it_fires_for_nothing_when_a_derived_attribute_is_retracted() -> Result<()> {
     let tags = || json!({ "with": { "kind": text_field("evt/tags", true) } });
     let inherit = deductive(json!({
         "deduce": tags(),
@@ -961,7 +910,6 @@ async fn it_fires_in_full_when_a_derived_attribute_is_retracted() -> Result<()> 
     )
     .await?;
     assert_eq!(observed.made(), Vec::<String>::new());
-    assert_eq!(observed.fired, vec![fired("bob", "view")]);
     Ok(())
 }
 
@@ -973,9 +921,6 @@ async fn it_fires_in_full_when_a_derived_attribute_is_retracted() -> Result<()> 
 async fn it_leaves_an_untouched_entity_when_no_rule_derives_what_is_written() -> Result<()> {
     let world = world().await?;
     let record = rule(kind_head("user/kind"), vec![event(false)], vec![])?;
-    let mut ground = mirrored();
-    write(&mut ground, "evt/kind", "evt:3", text("drag"));
-    commit(&world, ground).await?;
     world
         .branch
         .transaction()
@@ -986,6 +931,9 @@ async fn it_leaves_an_untouched_entity_when_no_rule_derives_what_is_written() ->
         .perform(&world.operator)
         .await?;
     world.branch.refresh(&world.operator).await?;
+    let mut ground = mirrored();
+    write(&mut ground, "evt/kind", "evt:3", text("drag"));
+    commit(&world, ground).await?;
 
     let mut by_hand = Changes::new();
     write(&mut by_hand, "user/kind", "user:alice", text("by hand"));

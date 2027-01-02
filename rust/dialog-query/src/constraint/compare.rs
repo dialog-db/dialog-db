@@ -118,6 +118,13 @@ macro_rules! define_comparison {
                 Self { of, with }
             }
 
+            /// Whether the comparison holds of `of` and `with`, the
+            /// values its two sides take: what
+            /// [`evaluate`](Self::evaluate) judges a row by.
+            pub fn holds_of(&self, of: &Value, with: &Value) -> bool {
+                Self::holds(of, self.of.is_constant(), with, self.with.is_constant())
+            }
+
             /// Schema: both sides are *hard* requirements (the
             /// predicate consumes bound values; the planner orders
             /// it after the premises binding them), bounded
@@ -176,6 +183,25 @@ macro_rules! define_comparison {
                 schema
             }
 
+            /// Whether `of` stands in this relation to `with`, as
+            /// [`Self::evaluate`] decides it of a row whose sides are
+            /// these two values. A side that is a literal of the
+            /// premise, a constant rather than a value read from data,
+            /// says so with `of_is_literal` or `with_is_literal`: a
+            /// numeric literal adapts to the type of the other side
+            /// where it can. A pair that cannot be ordered, a value
+            /// that is not comparable, a number against a value of
+            /// another type, or a NaN, stands in no relation.
+            pub fn holds(
+                of: &Value,
+                of_is_literal: bool,
+                with: &Value,
+                with_is_literal: bool,
+            ) -> bool {
+                ordering(of, of_is_literal, with, with_is_literal)
+                    .is_some_and(|order| matches!(order, $($accepts)|+))
+            }
+
             /// Estimate cost. Constant — a row-local ordering.
             pub fn estimate(&self, _env: &Environment) -> Option<usize> {
                 Some(COMPARE_COST)
@@ -204,10 +230,7 @@ macro_rules! define_comparison {
                         let base = candidate?;
                         match (base.lookup(&of), base.lookup(&with)) {
                             (Ok(Binding::Present(left)), Ok(Binding::Present(right))) => {
-                                if let Some(order) =
-                                    ordering(&left, of_is_literal, &right, with_is_literal)
-                                    && matches!(order, $($accepts)|+)
-                                {
+                                if Self::holds(&left, of_is_literal, &right, with_is_literal) {
                                     yield base;
                                 }
                             }
@@ -472,7 +495,14 @@ mod tests {
             .interval
             .clone()
             .expect("interval recorded");
-        assert_eq!(interval.value_type, ValueType::String);
+        assert_eq!(
+            [&interval.lower, &interval.upper]
+                .into_iter()
+                .flatten()
+                .map(|bound| bound.value_type)
+                .collect::<Vec<_>>(),
+            [ValueType::String]
+        );
         let lower = interval.lower.expect("lower bound");
         assert!(lower.inclusive);
         assert_eq!(
@@ -500,6 +530,28 @@ mod tests {
         let results: Vec<Match> = premise.evaluate(row.seed()).try_collect().await?;
         assert_eq!(results.len(), 0, "Absent matches nothing scalar");
         Ok(())
+    }
+
+    /// No comparison holds of a pair with a NaN, of data or a literal,
+    /// whatever the other side is.
+    #[dialog_common::test]
+    fn it_holds_of_no_pair_with_a_nan() {
+        let nan = Value::Float(f64::NAN);
+        for other in [
+            Value::Float(f64::NAN),
+            Value::Float(1.0),
+            Value::UnsignedInt(1),
+            Value::SignedInt(-1),
+        ] {
+            for literal in [false, true] {
+                for (of, with) in [(&nan, &other), (&other, &nan)] {
+                    assert!(!LessThan::holds(of, literal, with, false));
+                    assert!(!AtMost::holds(of, false, with, literal));
+                    assert!(!GreaterThan::holds(of, literal, with, false));
+                    assert!(!AtLeast::holds(of, false, with, literal));
+                }
+            }
+        }
     }
 
     /// An unbound side is a planner-contract violation.
@@ -543,7 +595,14 @@ mod tests {
             .interval
             .clone()
             .expect("interval recorded");
-        assert_eq!(interval.value_type, ValueType::UnsignedInt);
+        assert_eq!(
+            [&interval.lower, &interval.upper]
+                .into_iter()
+                .flatten()
+                .map(|bound| bound.value_type)
+                .collect::<Vec<_>>(),
+            [ValueType::UnsignedInt]
+        );
         let lower = interval.lower.expect("lower bound");
         assert!(lower.inclusive, ">= is inclusive");
         assert!(interval.upper.is_none());
@@ -582,7 +641,14 @@ mod tests {
             .interval
             .clone()
             .expect("interval recorded");
-        assert_eq!(interval.value_type, ValueType::Float);
+        assert_eq!(
+            [&interval.lower, &interval.upper]
+                .into_iter()
+                .flatten()
+                .map(|bound| bound.value_type)
+                .collect::<Vec<_>>(),
+            [ValueType::Float]
+        );
         assert!(interval.lower.is_none());
         assert!(interval.upper.expect("upper bound").inclusive);
         Ok(())
@@ -599,6 +665,34 @@ mod tests {
                 env.get(var).expect("inferred").refinement().is_none(),
                 "{var} carries no interval from a variable-variable comparison"
             );
+        }
+        Ok(())
+    }
+
+    /// What a check says of two types is what a row is judged by: some order
+    /// holds of a value of each exactly where the types are ordered.
+    #[dialog_common::test]
+    fn it_orders_the_values_of_the_types_it_says_it_orders() -> anyhow::Result<()> {
+        let values = [
+            Value::UnsignedInt(1),
+            Value::SignedInt(-1),
+            Value::Float(0.5),
+            "0.1".parse().map(Value::Decimal)?,
+            Value::String("a".into()),
+            Value::Boolean(true),
+            Value::Bytes(vec![1]),
+            Value::Entity("a:1".parse()?),
+            Value::Symbol("a/b".parse()?),
+        ];
+        for of in &values {
+            for with in &values {
+                let (one, other) = (of.data_type().into(), with.data_type().into());
+                assert_eq!(
+                    Primitive::is_ordered_with(one, other),
+                    ordering(of, false, with, false).is_some(),
+                    "{of:?} {with:?}"
+                );
+            }
         }
         Ok(())
     }

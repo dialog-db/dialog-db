@@ -1322,6 +1322,7 @@ version = "0.5.0"
 dependencies = [
  "async-trait",
  "base58",
+ "bijoux",
  "blake3",
  "convert_case 0.6.0",
  "dialog-common",
@@ -1427,9 +1428,12 @@ dependencies = [
  "ed25519-dalek 2.2.0",
  "futures-util",
  "getrandom 0.2.16",
+ "hashbrown 0.16.1",
+ "ipld-core",
  "leb128",
  "memchr",
  "merkle-reference",
+ "num-bigint",
  "parking_lot",
  "rand 0.8.5",
  "rand_chacha 0.3.1",
@@ -1484,7 +1488,6 @@ version = "0.5.0"
 dependencies = [
  "anyhow",
  "async-trait",
- "base58",
  "csv-async",
  "dialog-common",
  "dialog-corpus",
@@ -1582,6 +1585,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "dialog-html"
+version = "0.5.0"
+dependencies = [
+ "anyhow",
+ "blake3",
+ "dialog-common",
+ "dialog-corpus",
+ "dialog-notation",
+ "dialog-peer",
+ "dialog-query",
+ "dialog-repository",
+ "dialog-storage",
+ "js-sys",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.18",
+ "tokio",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "wasm-bindgen-test",
+ "web-sys",
+]
+
+[[package]]
 name = "dialog-identity"
 version = "0.5.0"
 dependencies = [
@@ -1659,6 +1686,42 @@ dependencies = [
 ]
 
 [[package]]
+name = "dialog-notation"
+version = "0.5.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "base58",
+ "dialog-capability",
+ "dialog-common",
+ "dialog-corpus",
+ "dialog-credentials",
+ "dialog-csv",
+ "dialog-effects",
+ "dialog-html",
+ "dialog-notation",
+ "dialog-peer",
+ "dialog-query",
+ "dialog-remote-fs",
+ "dialog-remote-s3",
+ "dialog-repository",
+ "dialog-search-tree",
+ "dialog-storage",
+ "dialog-varsig",
+ "futures-util",
+ "ipld-core",
+ "merkle-reference",
+ "ruzstd",
+ "serde",
+ "serde_ipld_dagcbor",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.18",
+ "tokio",
+ "wasm-bindgen-test",
+]
+
+[[package]]
 name = "dialog-number"
 version = "0.5.0"
 dependencies = [
@@ -1689,6 +1752,7 @@ dependencies = [
  "dialog-identity",
  "dialog-network",
  "dialog-query",
+ "dialog-remote-fs",
  "dialog-remote-s3",
  "dialog-remote-ucan",
  "dialog-remote-ucan-s3",
@@ -1807,6 +1871,7 @@ dependencies = [
  "futures-util",
  "ipld-core",
  "merkle-reference",
+ "pin-project-lite",
  "serde",
  "serde_ignored",
  "serde_ipld_dagcbor",
@@ -1834,14 +1899,17 @@ dependencies = [
  "dialog-effects",
  "dialog-network",
  "dialog-peer",
+ "dialog-remote-fs",
  "dialog-repository",
  "dialog-storage",
  "dialog-ucan",
  "dialog-varsig",
  "futures-util",
  "getrandom 0.2.16",
+ "ruzstd",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror 2.0.18",
  "tokio",
  "wasm-bindgen-test",
@@ -1860,7 +1928,9 @@ dependencies = [
  "chrono",
  "dialog-capability",
  "dialog-common",
+ "dialog-corpus",
  "dialog-effects",
+ "dialog-search-tree",
  "dialog-varsig",
  "futures-util",
  "getrandom 0.2.16",
@@ -1885,6 +1955,8 @@ dependencies = [
  "tower",
  "tower-http",
  "url",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
  "wasm-bindgen-test",
 ]
 
@@ -1980,6 +2052,7 @@ dependencies = [
  "dialog-common",
  "dialog-corpus",
  "dialog-credentials",
+ "dialog-csv",
  "dialog-did-web",
  "dialog-effects",
  "dialog-identity",
@@ -2017,6 +2090,29 @@ dependencies = [
  "url",
  "wasm-bindgen",
  "wasm-bindgen-futures",
+ "wasm-bindgen-test",
+]
+
+[[package]]
+name = "dialog-router"
+version = "0.5.0"
+dependencies = [
+ "anyhow",
+ "dialog-common",
+ "dialog-corpus",
+ "dialog-credentials",
+ "dialog-effects",
+ "dialog-html",
+ "dialog-notation",
+ "dialog-peer",
+ "dialog-query",
+ "dialog-remote-fs",
+ "dialog-repository",
+ "dialog-storage",
+ "dialog-varsig",
+ "futures-util",
+ "thiserror 2.0.18",
+ "tokio",
  "wasm-bindgen-test",
 ]
 
@@ -2068,6 +2164,7 @@ dependencies = [
  "dialog-corpus",
  "dialog-credentials",
  "dialog-effects",
+ "dialog-notation",
  "dialog-peer",
  "dialog-query",
  "dialog-remote-fs",
@@ -2079,6 +2176,7 @@ dependencies = [
  "futures-util",
  "serde",
  "serde_json",
+ "tempfile",
  "tokio",
 ]
 

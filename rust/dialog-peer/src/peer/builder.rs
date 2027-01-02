@@ -15,7 +15,7 @@ use dialog_effects::memory::Resolve;
 use dialog_effects::storage::{self as storage_fx, Directory, Location, LocationExt as _};
 use dialog_identity::access::{Access as Accessor, Claim};
 use dialog_network::Network;
-use dialog_repository::{BranchReference, HeldCaches};
+use dialog_repository::{BranchReference, HeldCaches, ResolveError};
 use dialog_storage::provider::storage::Storage;
 use dialog_ucan::{Scope, Ucan, UcanCertificate};
 use dialog_ucan_core::subject::Subject as UcanSubject;
@@ -411,9 +411,12 @@ impl<K, St, M> PeerBuilder<K, St, M> {
         self
     }
 
-    /// The directory space names resolve against, until the registry
-    /// resolves them by fact. Defaults to the [`at`](Self::at) location's
-    /// directory, else the current directory.
+    /// The directory this peer keeps its spaces in. Defaults to the
+    /// [`at`](Self::at) location's directory, else the current directory.
+    ///
+    /// A space is created here, and a recorded one is loaded from here when
+    /// the directory holds it, and from where it was recorded otherwise. So
+    /// a directory that was moved or copied is given by the path it has now.
     pub fn base(mut self, directory: Directory) -> Self {
         self.directory = Some(directory);
         self
@@ -661,9 +664,7 @@ impl<S: PeerSpace, M: Mode> PeerBuilder<PeerKey, Storage<S>, M> {
     /// someone asserted in its state.
     pub async fn build(self) -> Result<Peer<S, M>, PeerError> {
         let Some(reference) = self.state else {
-            return Err(PeerError::State(
-                "no state branch: give the peer one with `space`".to_string(),
-            ));
+            return Err(PeerError::NoState);
         };
         let home = reference.of().clone();
         let credential = self.key.resolve().await?;
@@ -706,12 +707,21 @@ impl<S: PeerSpace, M: Mode> PeerBuilder<PeerKey, Storage<S>, M> {
                     let identity: Verifier = home.to_string().parse().map_err(|_| {
                         PeerError::Home(format!("the home {home} names no public key"))
                     })?;
-                    at.create(Credential::from(identity))
+                    let created = at
+                        .clone()
+                        .create(Credential::from(identity))
                         .perform(&self.storage)
-                        .await
-                        .map_err(|error| PeerError::Open(error.to_string()))?
+                        .await;
+                    match created {
+                        // Another start of this peer, in another process or
+                        // tab, was quicker: the home is the one it made.
+                        Err(storage_fx::StorageError::AlreadyExists(_)) => {
+                            at.load().perform(&self.storage).await
+                        }
+                        created => created,
+                    }?
                 }
-                Err(error) => return Err(PeerError::Open(error.to_string())),
+                Err(error) => return Err(error.into()),
             };
             if mounted.did() != home {
                 return Err(PeerError::Home(format!(
@@ -841,8 +851,7 @@ impl<S: PeerSpace, M: Mode> PeerBuilder<PeerKey, Storage<S>, M> {
                 storage: &self.storage,
                 holdings: &holdings,
             })
-            .await
-            .map_err(|error| PeerError::State(error.to_string()))?;
+            .await?;
 
         let holder = self.holder.unwrap_or_else(|| {
             if M::HOLDS_KEYS {
@@ -933,7 +942,7 @@ pub enum PeerError {
     Key(String),
     /// Mounting the home space failed.
     #[error("Open error: {0}")]
-    Open(String),
+    Open(#[from] storage_fx::StorageError),
     /// The space at the given location is not the home repository.
     #[error("Home error: {0}")]
     Home(String),
@@ -943,7 +952,7 @@ pub enum PeerError {
     /// A grant has no expiration and was not marked unbounded.
     #[error("Grant error: {0}")]
     Unbounded(String),
-    /// Minting a grant or opening the state branch failed.
+    /// Minting a grant failed.
     #[error("Delegation error: {0}")]
     Delegation(String),
 
@@ -955,9 +964,16 @@ pub enum PeerError {
     #[error("Storage error: {0}")]
     Storage(String),
 
-    /// The peer was given no state branch, or it could not be opened.
+    /// The peer was given no state branch.
+    #[error("State error: no state branch: give the peer one with `space`")]
+    NoState,
+
+    /// The state branch could not be opened. Where a newer release wrote it,
+    /// this is [`ResolveError::NewerFormat`] or
+    /// [`ResolveError::UnknownField`], and only an update of the application
+    /// reads it.
     #[error("State error: {0}")]
-    State(String),
+    State(#[from] ResolveError),
 
     /// A step bringing the peer's records up to date failed, or its
     /// version could not be read or recorded.
@@ -971,12 +987,15 @@ mod tests {
     wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
     use super::*;
-    use crate::helpers::{test_grant, test_peer, test_state, test_storage, unique_name};
+    use crate::helpers::{open_peer, test_grant, test_peer, test_state, test_storage, unique_name};
     use anyhow::Result;
+    use dialog_capability::identity::{Fields, READS_UP_TO};
+    use dialog_effects::authority::Attest;
     use dialog_storage::provider::storage::VolatileSpace;
     use dialog_ucan_core::Delegation;
     use dialog_ucan_core::subject::Subject as UcanSubject;
     use dialog_varsig::AnySignature;
+    use std::error::Error as _;
 
     /// The context the certificate tests derive their session key for.
     const CONTEXT: &[u8] = b"certificate";
@@ -1098,6 +1117,50 @@ mod tests {
             panic!("a certificate not valid yet is refused");
         };
         assert!(matches!(refused, PeerError::Certificate(_)), "{refused:?}");
+        Ok(())
+    }
+
+    /// A state branch a newer release wrote is refused by the error that says
+    /// so, itself and as the source of the peer's, so whoever opens the peer
+    /// tells it from a store that cannot be read. The head is left as it is.
+    #[dialog_common::test]
+    async fn it_keeps_the_type_of_a_state_branch_it_does_not_read() -> Result<()> {
+        type Case = (Vec<u8>, fn(&ResolveError) -> bool);
+        let past = Fields::at_level(READS_UP_TO + 1).as_bytes().to_vec();
+        let cases: [Case; 2] = [
+            (
+                past,
+                |error| matches!(error, ResolveError::NewerFormat { level, .. } if *level == READS_UP_TO + 1),
+            ),
+            // Code, length and value: an odd code is critical, and no
+            // release knows this one.
+            (vec![0x7f, 1, 7], |error| {
+                matches!(error, ResolveError::UnknownField { code: 0x7f })
+            }),
+        ];
+        for (fields, expected) in cases {
+            let storage = test_storage().await;
+            let location = Location::profile(unique_name("newer"));
+            let peer = open_peer(storage.clone(), location.clone()).await?;
+            let cell = test_state(&peer.did()).revision();
+            cell.resolve().perform(&peer).await?;
+            let mut head = cell.content().expect("a head");
+            head.format = Fields::from_bytes(fields);
+            head.signature = Attest::new(head.payload()).perform(&peer).await?;
+            cell.publish(head.clone()).perform(&peer).await?;
+
+            let Err(refused) = open_peer(storage, location).await else {
+                panic!("a state branch it does not read is refused");
+            };
+            assert!(
+                matches!(&refused, PeerError::State(error) if expected(error)),
+                "{refused:?}"
+            );
+            let source = refused.source().and_then(|source| source.downcast_ref());
+            assert!(source.is_some_and(expected), "{source:?}");
+            cell.resolve().perform(&peer).await?;
+            assert_eq!(cell.content(), Some(head), "the head is left as it was");
+        }
         Ok(())
     }
 }

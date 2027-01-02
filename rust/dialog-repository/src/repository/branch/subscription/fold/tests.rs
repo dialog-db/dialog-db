@@ -7,8 +7,8 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::NestedFoldSubscription;
+use crate::Branch;
 use crate::helpers::test_repo;
-use crate::{Branch, LayerDeclaration, LayerType};
 use dialog_corpus::{Changes, Composite, Entity, Statement as _, Value};
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_query::attribute::Relation;
@@ -323,7 +323,8 @@ fn by_group<'a>(
         .collect()
 }
 
-/// The cards a notebook holds, in the order its `distinct` lists them.
+/// The cards a notebook holds, in the order the set its `distinct`
+/// gives holds them.
 fn cards(row: &FoldConclusion) -> anyhow::Result<Vec<Value>> {
     match row.get("cards") {
         Some(Value::Composite(cards)) => Ok(cards.items().collect()),
@@ -331,13 +332,14 @@ fn cards(row: &FoldConclusion) -> anyhow::Result<Vec<Value>> {
     }
 }
 
-/// The card of `todo` with `tags`, as a notebook's projection builds it.
+/// The card of `todo` with `tags`, as a notebook's projection builds
+/// it: its tags the set a `distinct` gives.
 fn card(todo: &Entity, tags: Vec<Value>) -> anyhow::Result<Value> {
     Ok(Value::Composite(Composite::map([
         (Value::String("id".into()), Value::Entity(todo.clone())),
         (
             Value::String("tags".into()),
-            Value::Composite(Composite::list(tags)?),
+            Value::Composite(Composite::set(tags)?),
         ),
     ])?))
 }
@@ -362,7 +364,7 @@ fn notebook_with(notebook: &Entity, todo: &Entity, tag: &str) -> Changes {
 
 /// A standing fold over a stack reads every layer of the stack: a tag
 /// written into the implied `session:` layer and one written into a
-/// memory layer the schema declares are counted with the primary's. The
+/// session layer named by the write are counted with the primary's. The
 /// same fold standing over the branch reads the primary alone, and a
 /// write into the stack's layers moves nothing it reads. So do both
 /// forms of a nested fold, whose inner fold reads as its outer one does.
@@ -376,7 +378,6 @@ async fn it_folds_through_the_layers_of_a_stack_and_not_of_a_branch() -> anyhow:
     let layered: Entity = "id:layered".parse()?;
     branch
         .transaction()
-        .assert(LayerDeclaration::new(declared.clone(), LayerType::Session))
         .assert(the!("todo/title").of(todo.clone()).is("Todo".to_string()))
         .assert(the!("todo/tag").of(todo.clone()).is("primary".to_string()))
         .assert(notebook_with(&primary, &todo, "primary"))
@@ -1814,5 +1815,254 @@ async fn it_folds_only_the_group_a_change_moves() -> anyhow::Result<()> {
         BTreeMap::from([(entity(77), Value::UnsignedInt(1))])
     );
     assert_eq!(subscription.recomputes(), 2);
+    Ok(())
+}
+
+/// A count and a sum standing over a stack before a session layer
+/// exists take the first write, the one that creates the layer, once,
+/// and each later write once: after each, the count is one more, and
+/// the sum is what a select of the same fold reads. A second layer
+/// created later is taken the same way.
+#[dialog_common::test]
+async fn a_standing_fold_takes_the_write_creating_a_layer_once() -> anyhow::Result<()> {
+    let (operator, branch) = opened().await?;
+    let todo: Entity = "id:todo".parse()?;
+    branch
+        .transaction()
+        .assert(the!("todo/title").of(todo.clone()).is("Todo".to_string()))
+        .assert(the!("todo/tag").of(todo.clone()).is("primary".to_string()))
+        .assert(the!("todo/size").of(todo.clone()).is(1i64))
+        .commit()
+        .publish()
+        .perform(&operator)
+        .await?;
+    branch.refresh(&operator).await?;
+    let stack = branch.stack().perform(&operator).await?;
+    let summed = || folded(Term::from(the!("todo/size")), Aggregator::Sum);
+    let mut count = stack.fold_subscription(counted());
+    let mut sum = stack.fold_subscription(summed());
+    count.poll(&operator).await?;
+    sum.poll(&operator).await?;
+    let fresh: Entity = "session:fresh".parse()?;
+    let other: Entity = "session:other".parse()?;
+    let steps: [(&str, i64, &Entity); 3] =
+        [("a", 10, &fresh), ("b", 100, &fresh), ("c", 1000, &other)];
+    let mut before = counts(sum.results());
+    for (n, (tag, size, layer)) in steps.into_iter().enumerate() {
+        stack
+            .assert(
+                the!("todo/tag")
+                    .of(todo.clone())
+                    .is(tag.to_string())
+                    .at(layer.clone()),
+            )
+            .assert(
+                the!("todo/size")
+                    .of(todo.clone())
+                    .is(size)
+                    .at(layer.clone()),
+            )
+            .perform(&operator)
+            .await?;
+        count.poll(&operator).await?;
+        sum.poll(&operator).await?;
+        assert_eq!(
+            counts(count.results()),
+            BTreeMap::from([(todo.clone(), Value::UnsignedInt((n as u32 + 2).into()))]),
+            "count after {tag}"
+        );
+        let selected = stack
+            .query()
+            .select(summed())
+            .perform(&operator)
+            .try_vec()
+            .await?;
+        let now = counts(sum.results());
+        assert_eq!(now, counts(&selected), "sum after {tag}");
+        assert_ne!(now, before, "the sum moved after {tag}");
+        before = now;
+    }
+    Ok(())
+}
+
+/// `the` of `of`, `is` a variable or a blank, whatever number it holds.
+fn paid(the: &str, kind: &str, of: &str, is: Option<&str>) -> anyhow::Result<Premise> {
+    let is = match is {
+        Some(name) => serde_json::json!({ "?": { "name": name } }),
+        None => serde_json::json!({ "?": {} }),
+    };
+    let proposition: Proposition = serde_json::from_value(serde_json::json!({
+        "assert": { "with": { "value": { "the": the, "as": kind, "cardinality": "many" } } },
+        "where": { "this": { "?": { "name": of } }, "value": is }
+    }))?;
+    Ok(Premise::Assert(proposition.conformed()))
+}
+
+/// The third table of #1716: three items paid 100, 100 and 200, beside up to
+/// two relations of two values read by a blank, folded from Rust. A fold is
+/// over what its query selects: one that selects the item sums both that are
+/// paid the same, and one that selects the pay alone sums them once.
+#[dialog_common::test]
+async fn it_sums_the_same_whatever_a_blank_reads() -> anyhow::Result<()> {
+    let (operator, branch) = opened().await?;
+    let page: Entity = "id:page".parse()?;
+    let mut writes = branch.transaction();
+    for (item, pay) in [("id:m1", 100u128), ("id:m2", 100), ("id:m3", 200)] {
+        let item: Entity = item.parse()?;
+        writes = writes
+            .assert(the!("z/item").of(page.clone()).is(item.clone()))
+            .assert(the!("z/pay").of(item).is(pay));
+    }
+    for value in ["x1", "x2"] {
+        writes = writes
+            .assert(the!("z/a").of(page.clone()).is(value.to_string()))
+            .assert(the!("z/b").of(page.clone()).is(value.to_string()));
+    }
+    writes.commit().publish().perform(&operator).await?;
+
+    let mut table = Vec::new();
+    for select in [&["page", "item", "pay"][..], &["page", "pay"][..]] {
+        for blanks in [&[][..], &["z/a"][..], &["z/a", "z/b"][..]] {
+            let mut premises = vec![
+                paid("z/item", "entity:", "page", Some("item"))?,
+                paid("z/pay", "natural:", "item", Some("pay"))?,
+            ];
+            for the in blanks {
+                premises.push(paid(the, "text:", "page", None)?);
+            }
+            let query = PremiseQuery::new(premises, select.iter().copied())?;
+            let fold = Fold::new(
+                query.clone(),
+                query,
+                Reduce::new(
+                    vec!["page".into()],
+                    [
+                        ("count", Aggregator::Count),
+                        ("sum", Aggregator::Sum),
+                        ("avg", Aggregator::Avg),
+                        ("kinds", Aggregator::CountDistinct),
+                    ]
+                    .map(|(field, with)| ReduceEntry::new(field, with, Term::var("pay")))
+                    .to_vec(),
+                ),
+            );
+            let anew = branch
+                .query()
+                .select(fold.clone())
+                .perform(&operator)
+                .try_vec()
+                .await?;
+            let mut live = branch.subscribe_fold(fold);
+            let live = live
+                .poll(&operator)
+                .await?
+                .expect("the first poll")
+                .asserted;
+            let said = |rows: &[FoldConclusion]| -> Vec<String> {
+                rows.iter()
+                    .map(|row| {
+                        ["count", "sum", "avg", "kinds"]
+                            .map(|field| format!("{:?}", row.get(field)))
+                            .join(" ")
+                    })
+                    .collect()
+            };
+            table.push((select.len(), blanks.len(), said(&anew), said(&live)));
+        }
+    }
+    for (select, blanks, anew, live) in &table {
+        assert_eq!(anew, live, "{select} selected, {blanks} blanks");
+    }
+    let mean = |sum: f64, of: f64| format!("{:?}", Some(Value::Float(sum / of)));
+    for (select, _, anew, _) in &table {
+        let (count, sum) = if *select == 3 { (3, 400) } else { (2, 300) };
+        let whole = |of: u128| format!("{:?}", Some(Value::UnsignedInt(of)));
+        let said = [
+            whole(count),
+            whole(sum),
+            mean(sum as f64, count as f64),
+            whole(2),
+        ];
+        assert_eq!(anew, &[said.join(" ")], "{select} selected");
+    }
+    Ok(())
+}
+
+/// A claim two replicas each wrote, merged, is one: `count`, `sum` and `avg`
+/// of a [`Fold`] take it once, anew and live, whichever replica pulls first.
+/// Two items paid the same are two, as the query selects the item.
+#[dialog_common::test]
+async fn it_folds_a_claim_two_replicas_wrote_once() -> anyhow::Result<()> {
+    const FIELDS: [&str; 3] = ["count", "sum", "avg"];
+    let page: Entity = "id:page".parse()?;
+    let query = PremiseQuery::new(
+        vec![
+            paid("z/item", "entity:", "page", Some("item"))?,
+            paid("z/pay", "natural:", "item", Some("pay"))?,
+        ],
+        ["page", "item", "pay"],
+    )?;
+    let folds = [Aggregator::Count, Aggregator::Sum, Aggregator::Avg];
+    let folds = FIELDS.into_iter().zip(folds);
+    let folds = folds.map(|(field, with)| ReduceEntry::new(field, with, Term::var("pay")));
+    let reduce = Reduce::new(vec!["page".into()], folds.collect());
+    let fold = Fold::new(query.clone(), query, reduce);
+    let said = |rows: &[FoldConclusion]| -> Vec<[Option<Value>; 3]> {
+        let rows = rows.iter();
+        rows.map(|row| FIELDS.map(|field| row.get(field).cloned()))
+            .collect()
+    };
+    let expected = [[
+        Some(Value::UnsignedInt(3)),
+        Some(Value::UnsignedInt(60)),
+        Some(Value::Float(20.0)),
+    ]];
+
+    for swapped in [false, true] {
+        let (operator, profile) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &profile).await;
+        let mut replicas = Vec::new();
+        // Both write two items, and one of them a third.
+        for (name, items) in [("main", 3), ("other", 2)] {
+            let branch = repo.branch(name).open().perform(&operator).await?;
+            let mut live = branch.subscribe_fold(fold.clone());
+            live.poll(&operator).await?;
+            let mut writes = branch.transaction();
+            for (item, pay) in [("id:m1", 10u128), ("id:m2", 40), ("id:m3", 10)]
+                .into_iter()
+                .take(items)
+            {
+                let item: Entity = item.parse()?;
+                writes = writes
+                    .assert(the!("z/item").of(page.clone()).is(item.clone()))
+                    .assert(the!("z/pay").of(item).is(pay));
+            }
+            writes.commit().publish().perform(&operator).await?;
+            let held = live.poll(&operator).await?.expect("its items").asserted;
+            replicas.push((branch, live, held));
+        }
+        let order = if swapped { [1, 0] } else { [0, 1] };
+        for into in order {
+            let from = replicas[1 - into].0.clone();
+            let branch = &replicas[into].0;
+            branch.set_upstream(&from).perform(&operator).await?;
+            let pull = branch.pull(crate::Download::MinimalRanges);
+            pull.perform(&operator).await?;
+        }
+        for (branch, mut live, mut held) in replicas {
+            if let Some(delta) = live.poll(&operator).await? {
+                held.retain(|row| !delta.retracted.contains(row));
+                held.extend(delta.asserted);
+            }
+            let anew = branch
+                .query()
+                .select(fold.clone())
+                .perform(&operator)
+                .try_vec()
+                .await?;
+            assert_eq!(said(&anew), expected, "swapped {swapped}");
+            assert_eq!(said(&held), expected, "live, swapped {swapped}");
+        }
+    }
     Ok(())
 }

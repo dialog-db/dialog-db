@@ -1,0 +1,30 @@
+on:
+  pull_request:
+    types: [closed]
+
+name: "End a closed pull request's run"
+
+# GitHub leaves the `Test` run of a pull request going after it merges or
+# closes: on 2026-12-29 fourteen of the organization's sixty job slots were
+# testing pull requests that had merged, while 114 jobs waited.
+#
+# This run is of the group `test.yml` gives the pull request's runs, so
+# starting it cancels the one in progress. Its one job does nothing.
+#
+# It is a workflow of its own because the `closed` event of a pull request
+# that merged is of the merge commit on the base branch. As an event of
+# `test.yml` it would leave skipped `Perf gate` and `Replication gate`
+# checks on that commit, beside the ones its push run records, and one more
+# `Test` run for `scripts/ci/base-sweep.sh` to look through.
+concurrency:
+  group: Test-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions: {}
+
+jobs:
+  end:
+    name: 'End the run'
+    runs-on: 'ubuntu-latest'
+    steps:
+      - run: echo "The run of this pull request is cancelled."

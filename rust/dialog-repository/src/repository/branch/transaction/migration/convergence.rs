@@ -38,7 +38,7 @@ async fn upgraded<S: PeerSpace>(
     branch: &Branch,
     session: &Peer<S, Session>,
 ) -> Result<crate::RulesUpgraded> {
-    let upgraded = branch.upgrade_rules().perform(session).await?;
+    let upgraded = branch.migrate().perform(session).await?.rules;
     branch.refresh(session).await?;
     Ok(upgraded)
 }
@@ -238,15 +238,6 @@ async fn a_rule_reading_a_definition_fires_in_the_migration_commit_against_the_n
     let x: Entity = "app:x".parse()?;
     let old = statement("app/def", &x, Value::String("old".into()));
     let new = statement("app/def", &x, Value::String("new".into()));
-    branch
-        .transaction()
-        .assert(old.clone())
-        .commit()
-        .publish()
-        .perform(session)
-        .await?;
-    branch.refresh(session).await?;
-
     let log: ConceptDescriptor = serde_json::from_value(json!({
         "with": { "log": { "the": "derived/log", "as": "text:" } }
     }))?;
@@ -270,6 +261,15 @@ async fn a_rule_reading_a_definition_fires_in_the_migration_commit_against_the_n
         .await?;
     branch.refresh(session).await?;
 
+    branch
+        .transaction()
+        .assert(old.clone())
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    branch.refresh(session).await?;
+
     let batch = branch
         .transaction()
         .retract(old)
@@ -283,7 +283,9 @@ async fn a_rule_reading_a_definition_fires_in_the_migration_commit_against_the_n
         .into_instructions()
         .into_iter()
         .filter_map(|instruction| match instruction {
-            Instruction::Assert(fact, _) => Some((fact.the.to_string(), fact.of, fact.is)),
+            Instruction::Assert(fact, _) | Instruction::AssertThrough(fact, _) => {
+                Some((fact.the.to_string(), fact.of, fact.is))
+            }
             Instruction::Retract(_) => None,
         })
         .collect();

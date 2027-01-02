@@ -107,6 +107,17 @@ impl<'a> Slot<'a> {
         }
     }
 
+    /// Whether this slot holds a variable that `environment` does not bind
+    /// yet: whether [`bind`](Self::bind) adds any. A shape that holds a blank
+    /// is never bound, and may leave none.
+    fn leaves(&self, environment: &Environment) -> bool {
+        let open = |term: &Term<Any>| term.name().is_some() && !term.is_bound(environment);
+        match self {
+            Slot::Term(term) => open(term),
+            Slot::Shape(pattern) => pattern.terms().into_iter().any(open),
+        }
+    }
+
     /// Add the variables this slot holds that `environment` does not
     /// bind yet to `into`.
     fn bind(&self, environment: &Environment, into: &mut Environment) {
@@ -134,9 +145,99 @@ impl Premise {
     /// [`categorize`], because it is the planner's notion of
     /// feasibility rather than general premise behavior.
     pub(crate) fn feasible(&self, environment: &Environment) -> Result<Environment, Infeasible> {
-        let is_negation = matches!(self, Premise::Unless(_));
-        let (binds, requires) =
-            categorize(&self.schema(), &self.parameters(), is_negation, environment);
+        Needs::of(self).feasible(environment)
+    }
+}
+
+/// What [`Premise::feasible`] reads of a premise, for one that is asked
+/// again as more is bound: the premise makes its schema and its parameters
+/// anew each time it is asked for them.
+pub(crate) struct Needs {
+    schema: Schema,
+    parameters: Parameters,
+    is_negation: bool,
+}
+
+impl Needs {
+    pub(crate) fn of(premise: &Premise) -> Self {
+        Needs {
+            schema: premise.schema(),
+            parameters: premise.parameters(),
+            is_negation: matches!(premise, Premise::Unless(_)),
+        }
+    }
+
+    /// Whether `is` holds of some variable of the premise.
+    pub(crate) fn any(&self, mut is: impl FnMut(&str) -> bool) -> bool {
+        let mut named = |term: &Term<Any>| term.name().is_some_and(&mut is);
+        if self.parameters.has_shapes() {
+            self.parameters.leaves().any(named)
+        } else {
+            self.parameters.iter().any(|(_, term)| named(term))
+        }
+    }
+
+    /// The variables whose binding changes whether the premise can run: those
+    /// within a value it holds too.
+    pub(crate) fn held(&self) -> impl Iterator<Item = &str> {
+        let within = self
+            .parameters
+            .has_shapes()
+            .then(|| self.parameters.leaves());
+        let within = within.into_iter().flatten().filter_map(Term::name);
+        self.names().chain(within)
+    }
+
+    /// The variables the premise reads or binds.
+    pub(crate) fn names(&self) -> impl Iterator<Item = &str> {
+        self.parameters.iter().filter_map(|(_, term)| term.name())
+    }
+
+    /// The variables a premise beside this one can join it on: all but the one
+    /// for the layer it reads, which holds one of few values.
+    pub(crate) fn joins(&self) -> impl Iterator<Item = &str> {
+        self.parameters
+            .iter()
+            .filter(|(name, _)| *name != "in")
+            .filter_map(|(_, term)| term.name())
+    }
+
+    /// Whether the premise cannot run where `environment` is bound: what
+    /// [`feasible`](Self::feasible) says, without the variables it needs.
+    pub(crate) fn waits(&self, environment: &Environment) -> bool {
+        let slots = || {
+            self.schema.iter().filter_map(|(name, field)| {
+                Some((&field.requirement, Slot::of(&self.parameters, name)?))
+            })
+        };
+        let needed = |slot: &Slot<'_>| !slot.is_bound(environment) && slot.leaves(environment);
+        slots().any(|(requirement, slot)| match requirement {
+            Requirement::Optional => false,
+            Requirement::Required(None) => needed(&slot),
+            Requirement::Required(Some(group)) => {
+                needed(&slot)
+                    && !slots().any(|(other, slot)| {
+                        matches!(other, Requirement::Required(Some(other)) if other == group)
+                            && slot.is_bound(environment)
+                    })
+            }
+        })
+    }
+
+    /// Whether the premise holds a map or a list of terms, each of which may
+    /// bind as many variables as it has places.
+    pub(crate) fn holds_shapes(&self) -> bool {
+        self.parameters.has_shapes()
+    }
+
+    /// The premise's [`feasible`](Premise::feasible).
+    pub(crate) fn feasible(&self, environment: &Environment) -> Result<Environment, Infeasible> {
+        let (binds, requires) = categorize(
+            &self.schema,
+            &self.parameters,
+            self.is_negation,
+            environment,
+        );
         if requires.is_empty() {
             Ok(binds)
         } else {

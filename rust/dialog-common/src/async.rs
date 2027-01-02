@@ -124,6 +124,38 @@ where
     }
 }
 
+/// Run `future` as a task of its own that nobody awaits, where there is an
+/// executor to hand it to: the tokio runtime this is called in, or the
+/// browser's event loop. Answers whether there is one; without one the
+/// future is dropped, not run.
+pub fn detach<F>(future: F) -> bool
+where
+    F: Future<Output = ()> + ConditionalSend + 'static,
+{
+    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+    {
+        wasm_bindgen_futures::spawn_local(future);
+        true
+    }
+
+    #[cfg(all(target_arch = "wasm32", not(target_os = "unknown")))]
+    {
+        drop(future);
+        false
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        match tokio::runtime::Handle::try_current() {
+            Ok(runtime) => {
+                runtime.spawn(future);
+                true
+            }
+            Err(_) => false,
+        }
+    }
+}
+
 /// An aggregator of async work that can be used to observe the moment when all
 /// the aggregated work is completed. It is similar to tokio's [JoinSet], but is
 /// relatively constrained and also works on `wasm32-unknown-unknown`. Unlike

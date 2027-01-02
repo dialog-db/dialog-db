@@ -1,5 +1,6 @@
 /// Named attribute collections for concept descriptors.
 mod named_attributes;
+pub(crate) use named_attributes::serialize_field;
 pub use named_attributes::{ConceptFieldDescriptor, NamedAttributes};
 
 use std::iter;
@@ -10,7 +11,7 @@ use crate::attribute::{AttributeDescriptor, Attribution, The};
 use crate::concept::query::ConceptQuery;
 use crate::concept::{Concept, Conclusion};
 use crate::error::TypeError;
-use crate::query::{Application, Restriction};
+use crate::query::{Application, Restriction, distinct};
 use crate::selection::{Match, Part, Scanned, Selection};
 use crate::statement::Retraction;
 use crate::term::Term;
@@ -267,6 +268,14 @@ impl ConceptDescriptor {
         Some(field.attribute_concept())
     }
 
+    /// Whether some field reads a layer the terms of an application give.
+    pub fn takes_a_layer(&self) -> bool {
+        self.with().iter().any(|(_, field)| {
+            let layer = field.descriptor().layer();
+            layer.is_some_and(|layer| !matches!(layer, Term::Constant(_)))
+        })
+    }
+
     /// The keyed-collection fields of this concept.
     pub fn collections(&self) -> impl Iterator<Item = (&str, &ConceptFieldDescriptor)> {
         self.with()
@@ -335,6 +344,14 @@ impl ConceptDescriptor {
     /// type, not any of its instances.
     pub fn this(&self) -> Entity {
         self.identity.get_or_init(|| self.identify()).1.clone()
+    }
+
+    /// The cell this concept's identity is kept in, shared with every
+    /// copy of it and filled the first time any asks for
+    /// [`this`](Self::this): what a read holds to name its concept
+    /// without computing the identity itself.
+    pub(crate) fn identity_cell(&self) -> Memo<(Reference, Entity)> {
+        self.identity.clone()
     }
 
     /// The concept's implicit rule: an entity carrying every required
@@ -655,18 +672,20 @@ impl Statement for ConceptStatement {
         // the cell already reads as the written value.
         for attribution in self.with {
             match attribution.layer {
-                Some(layer) => update.associate_in(
+                Some(layer) => update.associate_through_in(
                     layer,
                     attribution.the,
                     self.this.clone(),
                     attribution.is,
                     attribution.cardinality,
+                    attribution.lens,
                 ),
-                None => update.associate(
+                None => update.associate_through(
                     attribution.the,
                     self.this.clone(),
                     attribution.is,
                     attribution.cardinality,
+                    attribution.lens,
                 ),
             }
         }
@@ -674,10 +693,21 @@ impl Statement for ConceptStatement {
     fn retract(self, update: &mut impl Update) {
         for attribution in self.with {
             match attribution.layer {
-                Some(layer) => {
-                    update.dissociate_in(layer, attribution.the, self.this.clone(), attribution.is)
-                }
-                None => update.dissociate(attribution.the, self.this.clone(), attribution.is),
+                Some(layer) => update.dissociate_through_in(
+                    layer,
+                    attribution.the,
+                    self.this.clone(),
+                    attribution.is,
+                    attribution.cardinality,
+                    attribution.lens,
+                ),
+                None => update.dissociate_through(
+                    attribution.the,
+                    self.this.clone(),
+                    attribution.is,
+                    attribution.cardinality,
+                    attribution.lens,
+                ),
             }
         }
     }
@@ -968,6 +998,10 @@ impl Application for ConceptQuery {
         Some(&self.predicate)
     }
 
+    fn terms(&self) -> Option<&Parameters> {
+        Some(&self.terms)
+    }
+
     /// A concept conclusion keeps the match it was realized from, and
     /// [`adopt`](Application::adopt) puts back the subject a
     /// restriction pinned, so a maintained row gives the bindings a
@@ -977,13 +1011,7 @@ impl Application for ConceptQuery {
     }
 
     fn binds(&self) -> Option<Vec<&str>> {
-        let mut names = Vec::new();
-        for name in self.terms.leaves().filter_map(Term::name) {
-            if !names.contains(&name) {
-                names.push(name);
-            }
-        }
-        Some(names)
+        Some(distinct(self.terms.leaves().map(Term::name)))
     }
 
     /// A restriction pins `this` to a constant, so the rows it realizes
@@ -2665,7 +2693,7 @@ mod tests {
     #[dialog_common::test]
     fn equal_conclusions_have_one_fingerprint() -> Result<(), Box<dyn Error>> {
         let composite = |items: Vec<Value>| -> Result<Value, Box<dyn Error>> {
-            Ok(Value::Composite(dialog_corpus::Composite::list(items)?))
+            Ok(Value::Composite(dialog_corpus::Composite::tuple(items)?))
         };
         let kinds = vec![
             None,

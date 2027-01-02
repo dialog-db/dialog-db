@@ -19,7 +19,8 @@ use dialog_common::{Blake3Hash, Buffer, ConditionalSync, Priority};
 use dialog_effects::archive::prelude::ArchiveExt;
 use dialog_effects::archive::{ArchiveError, Get, Put};
 use dialog_effects::blob::{BlobError, BlobWriter, Import as BlobImport, Read as BlobRead};
-use std::fmt::Display;
+use futures_util::future::{join, join_all};
+use std::fmt::{self, Display, Formatter};
 
 use dialog_capability::Did;
 use dialog_network::NetworkAddress;
@@ -30,11 +31,13 @@ use crate::ConnectedReplica;
 use dialog_common::Holds;
 use dialog_corpus::tree::{CorpusCache, CorpusNode};
 use dialog_effects::MethodExt as _;
+use dialog_effects::Rejection;
 use dialog_effects::archive::Load;
 use dialog_effects::archive::prelude::{ArchiveScope, CatalogScope};
 use dialog_search_tree::DialogSearchTreeError;
 use dialog_search_tree::nodes;
 use dialog_search_tree::nodes::decode as decode_node;
+use dialog_storage::DialogStorageError;
 use dialog_storage::provider::load::{archive_error, load_block, load_spill, read_all};
 
 /// Where a branch's local read miss hydrates from: what a miss means.
@@ -111,12 +114,20 @@ impl From<ConnectedReplica> for RemoteFallback {
 /// returning `None` would surface downstream as a bare "Block not found"
 /// that reads like data loss instead of what it is. A
 /// [local](Load::locally) load is answered from the local archive alone.
+///
+/// A block held here that is not the one its name says is damaged: a file
+/// left empty by a power cut, for one. It is loaded as one that is missing,
+/// and the good copy takes its place. Where none is to be had, the load fails
+/// and says that the block is damaged. A local load answers `None` for it:
+/// what asks here first goes on to fetch.
 pub async fn load_or_hydrate<Env>(env: &Env, load: Load) -> Result<Option<Buffer>, ArchiveError>
 where
     Env: Provider<Get> + Provider<Hydrate> + Holds + ConditionalSync + ?Sized,
 {
-    if let Some(block) = load_block(env, &load).await? {
-        return Ok(Some(block));
+    let held = load_block(env, &load).await?;
+    let local_copy = Kept::of(held.as_ref(), &load.digest);
+    if local_copy == Kept::Whole {
+        return Ok(held);
     }
     let Load {
         catalog,
@@ -128,7 +139,52 @@ where
     if local {
         return Ok(None);
     }
-    hydrate_through(env, catalog, digest, HydrationLane::Block, priority).await
+    let lane = HydrationLane::Block;
+    let name = digest.clone();
+    match hydrate_through(env, catalog, digest, lane, priority, local_copy).await? {
+        None if local_copy == Kept::Damaged => Err(ArchiveError::Storage(damaged(&name))),
+        fetched => Ok(fetched),
+    }
+}
+
+/// What the local archive has of a block.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kept {
+    /// The block.
+    Whole,
+    /// Other bytes under its name.
+    Damaged,
+    Missing,
+}
+
+impl Kept {
+    /// What `held` is of the block `digest`. The hash is the one a decode
+    /// checks, and a buffer works it out once.
+    fn of(held: Option<&Buffer>, digest: &Blake3Hash) -> Self {
+        match held {
+            Some(block) if block.blake3_hash() == digest => Self::Whole,
+            Some(_) => Self::Damaged,
+            None => Self::Missing,
+        }
+    }
+}
+
+impl Display for Kept {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Whole => "is in the local archive",
+            Self::Damaged => "is damaged in the local archive",
+            Self::Missing => "is not in the local archive",
+        })
+    }
+}
+
+/// What is said of the block `name`, held damaged, that no remote has.
+fn damaged(name: &Blake3Hash) -> String {
+    format!(
+        "block {name} {}, and no remote it could hydrate from has it",
+        Kept::Damaged
+    )
 }
 
 /// The node `read` names: from the node cache `env` holds for the read's
@@ -163,9 +219,16 @@ where
     }
     Resume::later(async move {
         let fetch = async |name: &Blake3Hash| {
-            if let Some(node) = store.execute(read.clone().locally()).await? {
-                return Ok(Some(node));
-            }
+            // A node held damaged is fetched as a missing one is, and is a
+            // failure to verify where no remote has it (see
+            // [`load_or_hydrate`]).
+            let local_copy = match store.execute(read.clone().locally()).await {
+                Ok(None) => Kept::Missing,
+                Err(DialogSearchTreeError::Storage(DialogStorageError::Verification(_))) => {
+                    Kept::Damaged
+                }
+                answered => return answered,
+            };
             if read.local {
                 return Ok(None);
             }
@@ -177,10 +240,17 @@ where
                 name.clone(),
                 HydrationLane::Block,
                 read.priority,
+                local_copy,
             )
             .await
             .map_err(|error| DialogSearchTreeError::Storage(error.into()))?;
-            block.map(|block| decode_node(block, name)).transpose()
+            match block {
+                Some(block) => decode_node(block, name).map(Some),
+                None if local_copy == Kept::Damaged => Err(DialogSearchTreeError::Storage(
+                    DialogStorageError::Verification(damaged(name)),
+                )),
+                None => Ok(None),
+            }
         };
         match cache {
             Some(cache) => cache.get_or_fetch(&read.name, fetch).await,
@@ -253,8 +323,10 @@ pub async fn load_blob_or_hydrate<Env>(
 where
     Env: Provider<Get> + Provider<BlobRead> + Provider<Hydrate> + Holds + ConditionalSync + ?Sized,
 {
-    if let Some(blob) = load_spill(env, &load).await? {
-        return Ok(Some(blob));
+    let held = load_spill(env, &load).await?;
+    let local_copy = Kept::of(held.as_ref(), &load.digest);
+    if local_copy == Kept::Whole {
+        return Ok(held);
     }
     let BlobLoad {
         archive,
@@ -265,23 +337,41 @@ where
     if local {
         return Ok(None);
     }
-    hydrate_through(env, archive.index(), digest, HydrationLane::Blob, priority).await
+    let lane = HydrationLane::Blob;
+    let name = digest.clone();
+    match hydrate_through(env, archive.index(), digest, lane, priority, local_copy).await? {
+        None if local_copy == Kept::Damaged => Err(ArchiveError::Storage(damaged(&name))),
+        fetched => Ok(fetched),
+    }
 }
 
 /// Fetch `hash` through `env`'s [`Hydrate`] into `lane`'s local store,
 /// from the first route registered for `catalog`'s subject that holds it.
+/// `local_copy` is what is here in its place, for a failure to say.
 async fn hydrate_through<Env>(
     env: &Env,
     catalog: CatalogScope,
     hash: Blake3Hash,
     lane: HydrationLane,
     priority: Priority,
+    local_copy: Kept,
 ) -> Result<Option<Buffer>, ArchiveError>
 where
     Env: Provider<Hydrate> + Holds + ConditionalSync + ?Sized,
 {
-    let routes = Routes::of(env).to(catalog.subject());
+    let registry = Routes::of(env);
+    let mut routes = registry.to(catalog.subject());
+    // A value that was set aside is asked for by a pull (see `unheld`), and
+    // not by each read of it: a read asks only what the pull did not.
+    let lacking = match lane {
+        HydrationLane::Blob => registry.lacking(catalog.subject(), &hash),
+        HydrationLane::Block => None,
+    };
+    if let Some(lacking) = &lacking {
+        routes.retain(|route| !lacking.contains(route));
+    }
     let mut unavailable = None;
+    let mut unanswered = None;
     let mut failure = None;
     for route in routes {
         let (address, subject) = match route {
@@ -303,30 +393,51 @@ where
             lane,
             priority,
         };
+        registry.ask();
         match Provider::<Hydrate>::execute(env, request).await {
             Ok(Some(bytes)) => return Ok(Some(Buffer::from(bytes.as_ref().clone()))),
             Ok(None) => {}
             Err(error) => {
-                failure.get_or_insert(ArchiveError::Storage(format!(
-                    "block {hash} is not in the local archive and could not hydrate on \
+                let said = format!(
+                    "block {hash} {local_copy} and could not hydrate on \
                      lane {lane:?}: {error}"
-                )));
+                );
+                // A remote that did not answer is told from one that did, so
+                // that a caller can tell a read to be made again later: that
+                // one may hold the block, so it is what is said, whichever
+                // route was tried first. A storage error is no such thing:
+                // the store here fails with one, and so does a remote that
+                // answers with a failure of its own.
+                match error {
+                    ArchiveError::Rejected(rejection) if rejection.is_transient() => {
+                        unanswered.get_or_insert(said);
+                    }
+                    _ => {
+                        failure.get_or_insert(said);
+                    }
+                }
             }
         }
     }
+    if let Some(unanswered) = unanswered {
+        return Err(ArchiveError::Rejected(Rejection::unavailable(unanswered)));
+    }
     if let Some(failure) = failure {
-        return Err(failure);
+        return Err(ArchiveError::Storage(failure));
     }
     // The block is not local and a remote it could hydrate from could not
     // be loaded: fail with the cause rather than read as absent.
     if let Some((remote, reason)) = unavailable {
         return Err(ArchiveError::Storage(format!(
-            "block {hash} is not in the local archive and the tracked \
+            "block {hash} {local_copy} and the tracked \
              remote \"{remote}\" it would hydrate from is unavailable: \
              {reason}"
         )));
     }
-    Ok(None)
+    match lacking {
+        Some(_) => Err(ArchiveError::Unheld(hash)),
+        None => Ok(None),
+    }
 }
 
 /// Fetch one block from the tracked remote and write it back into the
@@ -352,6 +463,7 @@ where
         + Provider<BlobRead>
         + Provider<BlobImport>
         + Provider<Fork<RemoteSite, BlobRead>>
+        + Holds
         + ConditionalSync
         + 'static,
 {
@@ -367,11 +479,13 @@ where
         return hydrate_blob(env, address, subject, catalog, digest).await;
     }
 
-    if let Some(bytes) = catalog.clone().get(digest.clone()).perform(env).await? {
+    if let Some(bytes) = catalog.clone().get(digest.clone()).perform(env).await?
+        && Blake3Hash::hash(&bytes) == digest
+    {
         return Ok(Some(Arc::new(bytes)));
     }
 
-    let remote_catalog = subject.reader().archive().catalog("index");
+    let remote_catalog = subject.clone().reader().archive().catalog("index");
     let remote_result = remote_catalog
         .get(digest.clone())
         .fork(&address)
@@ -390,6 +504,7 @@ where
                 bytes = bytes.len(),
                 "hydrated block from remote"
             );
+            Routes::of(env).served(&address, &subject, &digest);
             let cache = catalog.put(Buffer::from(bytes.as_slice()));
             // A failed write-back is not a failed read, but it silently
             // turns every future read of this block into another remote
@@ -429,22 +544,17 @@ where
         + 'static,
 {
     let local = BlobLoad::new(catalog.archive(), digest.clone());
-    if let Some(blob) = load_spill(env, &local).await? {
+    if let Some(blob) = load_spill(env, &local).await?
+        && blob.blake3_hash() == &digest
+    {
         return Ok(Some(Arc::new(blob.into_vec())));
     }
 
-    let remote_blob = subject
-        .clone()
-        .reader()
-        .archive()
-        .blob()
-        .read(digest.clone())
-        .fork(&address)
-        .perform(env)
-        .await;
-    let bytes = match remote_blob {
-        Ok(reader) => read_all(reader).await.map_err(archive_error)?,
-        Err(BlobError::NotFound(_)) => {
+    let bytes = remote_blob(env, &address, &subject, &digest).await?;
+    // One that serves other bytes than the address names does not hold it.
+    let bytes = match bytes.filter(|bytes| digest.matches(bytes)) {
+        Some(bytes) => bytes,
+        None => {
             match subject
                 .reader()
                 .archive()
@@ -453,14 +563,40 @@ where
                 .fork(&address)
                 .perform(env)
                 .await?
+                .filter(|bytes| digest.matches(bytes))
             {
                 Some(bytes) => bytes,
                 None => return Ok(None),
             }
         }
-        Err(error) => return Err(archive_error(error)),
     };
+    keep_blob(env, &catalog.archive(), &digest, &bytes).await;
+    Ok(Some(Arc::new(bytes)))
+}
 
+/// The blob `digest` that `subject` has at `address`: `None` where it has none.
+async fn remote_blob<Env>(
+    env: &Env,
+    address: &NetworkAddress,
+    subject: &Did,
+    digest: &Blake3Hash,
+) -> Result<Option<Vec<u8>>, ArchiveError>
+where
+    Env: Provider<Fork<RemoteSite, BlobRead>> + ConditionalSync + 'static,
+{
+    let blob = subject.clone().reader().archive().blob();
+    match blob.read(digest.clone()).fork(address).perform(env).await {
+        Ok(reader) => Ok(Some(read_all(reader).await.map_err(archive_error)?)),
+        Err(BlobError::NotFound(_)) => Ok(None),
+        Err(error) => Err(archive_error(error)),
+    }
+}
+
+/// Keep `bytes`, fetched as the blob `digest`, in the local blob store.
+async fn keep_blob<Env>(env: &Env, archive: &ArchiveScope, digest: &Blake3Hash, bytes: &[u8])
+where
+    Env: Provider<BlobImport> + ConditionalSync + 'static,
+{
     tracing::debug!(
         target: "dialog::sync::hydrate",
         blob = %digest,
@@ -470,7 +606,7 @@ where
     // The import verifies the bytes against the digest; a failed write-back
     // is not a failed read (the reader verifies what it loads), only a
     // future remote round trip, so it is traced rather than raised.
-    if let Err(error) = write_blob(env, &catalog.archive(), &digest, &bytes).await {
+    if let Err(error) = write_blob(env, archive, digest, bytes).await {
         tracing::debug!(
             target: "dialog::sync::hydrate",
             blob = %digest,
@@ -478,7 +614,50 @@ where
             "failed to cache hydrated spilled value locally"
         );
     }
-    Ok(Some(Arc::new(bytes)))
+}
+
+/// Fetch the block `digest` of `archive` from the remotes `routes` lead to, all
+/// asked at once, and keep it here: one round trip, whether any has it or
+/// none does. Where it is a spilled `value`, the blob stores are asked beside
+/// the block catalogs, which hold those spilled before values moved to blobs.
+///
+/// Nobody waits to read it, so what fails or is not there is left.
+pub(crate) async fn fetch_from<Env>(
+    env: &Env,
+    routes: &[HydrationRoute],
+    archive: &ArchiveScope,
+    digest: &Blake3Hash,
+    value: bool,
+) where
+    Env: Provider<Put>
+        + Provider<Fork<RemoteSite, Get>>
+        + Provider<BlobImport>
+        + Provider<Fork<RemoteSite, BlobRead>>
+        + Holds
+        + ConditionalSync
+        + 'static,
+{
+    let catalog = archive.index();
+    let asked = routes.iter().map(async |route| {
+        let HydrationRoute::Remote { address, subject } = route else {
+            return;
+        };
+        let blob = async {
+            if value && let Ok(Some(bytes)) = remote_blob(env, address, subject, digest).await {
+                keep_blob(env, archive, digest, &bytes).await;
+            }
+        };
+        let block = async {
+            let index = subject.clone().reader().archive().catalog("index");
+            let block = index.get(digest.clone()).fork(address).perform(env);
+            if let Ok(Some(bytes)) = block.await {
+                let kept = catalog.clone().put(Buffer::from(bytes));
+                let _ = kept.perform(env).await;
+            }
+        };
+        join(blob, block).await;
+    });
+    join_all(asked).await;
 }
 
 /// Write `bytes` into `catalog`'s archive's blob store under `digest`,
@@ -530,8 +709,11 @@ mod tests {
     use std::sync::Arc;
 
     use anyhow::Result;
+    use base58::ToBase58;
     use dialog_capability::{Command, Provider, Subject};
-    use dialog_common::{Buffer, ConditionalSend, ConditionalSync, Held, Holds, Priority};
+    use dialog_common::{
+        Blake3Hash, Buffer, ConditionalSend, ConditionalSync, Held, Holds, Priority,
+    };
     use dialog_credentials::Credential;
     use dialog_effects::archive::{ArchiveError, Get, Load, Put};
     use dialog_effects::credential::prelude::*;
@@ -544,10 +726,14 @@ mod tests {
     use dialog_storage::resource::Resource as _;
     use parking_lot::Mutex;
 
-    use super::{Hydrate, HydrationRequest, RemoteFallback};
+    use super::{Hydrate, HydrationLane, HydrationRequest, HydrationRoute, RemoteFallback, Routes};
     use crate::{Branch, Index, Repository, Resolved, Route, SiteAddress, Tracking};
+    use dialog_corpus::{Cardinality, Fact, Instruction, Value};
     use dialog_effects::blob::Load as BlobLoad;
     use dialog_search_tree::DialogSearchTreeError;
+    use dialog_storage::DialogStorageError;
+    use futures_util::future::try_join_all;
+    use futures_util::stream;
 
     /// An env that answers every hydration with "not found" and keeps the
     /// priority each request carried, answering a load the way a peer
@@ -725,6 +911,112 @@ mod tests {
         Ok(())
     }
 
+    /// Two readers ask for one block at once, each of another remote. That it
+    /// is absent at the first says nothing of the second, whichever answers
+    /// first: a reader that has been told by the first goes on to the second.
+    #[dialog_common::test]
+    async fn it_does_not_take_one_remotes_answer_for_anothers() -> Result<()> {
+        let Tracked {
+            env,
+            repo,
+            branch,
+            site,
+        } = tracked().await?;
+        let block = Buffer::from(b"a block one remote holds".to_vec());
+        let index = branch.archive().index();
+        index.put(block.clone()).perform(&site).await?;
+        let location = Location::new(Directory::Temp, unique_name("empty-remote"));
+        let empty = FileSystem::open(&location).await?;
+        let credential = repo.credential().clone();
+        let key = repo.did().credential().key("self");
+        key.save(credential).perform(&empty).await?;
+        let address = SiteAddress::Fs(FsAddress::new(location));
+        let empty = connect("empty", address, repo.did(), &env).await?;
+        let _loan = super::super::routes::lend(
+            branch.routes(),
+            branch.of(),
+            &RemoteFallback::Remote(empty),
+        );
+        let routes = Routes::of(&env).to(&repo.did());
+        assert_eq!(routes.len(), 2, "the empty one, then the one tracked");
+        let asked = routes.into_iter().map(|route| {
+            let HydrationRoute::Remote { address, subject } = route else {
+                unreachable!("both are connected")
+            };
+            let request = HydrationRequest {
+                address,
+                subject,
+                catalog: index.clone(),
+                digest: block.blake3_hash().clone(),
+                lane: HydrationLane::Block,
+                priority: Priority::Demand,
+            };
+            Provider::<Hydrate>::execute(&env, request)
+        });
+        let answers = try_join_all(asked).await?;
+        let held = Some(Arc::new(block.as_ref().to_vec()));
+        assert_eq!(answers, [None, held]);
+        Ok(())
+    }
+
+    /// Bytes a remote answers that are not the block asked for are refused by
+    /// their hash, and the local archive does not hold the block after: it is
+    /// one that could not be fetched, not one that is damaged here. Once the
+    /// remote answers the block, it reads.
+    #[dialog_common::test]
+    async fn it_does_not_hold_a_block_a_remote_answers_wrongly() -> Result<()> {
+        let Tracked {
+            env, branch, site, ..
+        } = tracked().await?;
+        let (other, profile) = test_session_with_peer().await;
+        let theirs = test_repo(&other, &profile).await;
+        let theirs = theirs.branch("main").open().perform(&other).await?;
+        theirs
+            .commit(stream::iter(vec![Instruction::Assert(
+                Fact {
+                    the: "user/name".parse()?,
+                    of: "user:alice".parse()?,
+                    is: Value::String("Alice".into()),
+                },
+                Cardinality::Many,
+            )]))
+            .perform(&other)
+            .await?;
+        theirs.refresh(&other).await?;
+        let head = theirs.revision().expect("a head");
+        let root = Blake3Hash::from(*head.tree.hash());
+        let block = theirs.archive().index().get(root.clone());
+        let block = block.perform(&other).await?.expect("its root is held");
+
+        let served = site.archive()?.resolve("index")?;
+        let served = served.resolve(&root.as_bytes().to_base58())?;
+        let read = async || {
+            let tree = Index::at(branch.subject(), root.clone());
+            tree.manifest(&env).await
+        };
+        let index = branch.archive().index();
+
+        for wrong in [&b"not the block"[..], &block[..block.len() - 1], &[]] {
+            served.write(wrong).await?;
+            let answered = read().await;
+            assert!(
+                matches!(
+                    answered,
+                    Err(DialogSearchTreeError::Storage(
+                        DialogStorageError::Verification(_)
+                    ))
+                ),
+                "{answered:?}"
+            );
+            assert_eq!(index.get(root.clone()).perform(&env).await?, None);
+        }
+
+        served.write(&block).await?;
+        read().await?;
+        assert_eq!(index.get(root.clone()).perform(&env).await?, Some(block));
+        Ok(())
+    }
+
     /// A `Get` reads only the local archive, whatever the branches of its
     /// subject track: the block the remote holds is not fetched, and
     /// nothing is written locally by asking.
@@ -866,6 +1158,96 @@ mod tests {
         Ok(())
     }
 
+    /// A block whose file is damaged is fetched and written again. Where no
+    /// good copy is to be had, the load says that it is damaged, and names it:
+    /// no remote is tracked, the one that is has not got it, or it does not
+    /// answer. Asked of the local archive alone, it is as if missing. Native
+    /// only, as the damage is done to a file.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[dialog_common::test]
+    async fn it_fetches_a_block_whose_file_is_damaged_or_says_it_is_damaged() -> Result<()> {
+        use crate::helpers::filesystem_session_with_peer;
+        use std::fs;
+
+        for damage in [&b""[..], &[0; 9][..]] {
+            for case in ["no remote", "not there", "no answer", "there"] {
+                let root = tempfile::tempdir()?;
+                let (operator, profile) = filesystem_session_with_peer(root.path()).await?;
+                let repo = test_repo(&operator, &profile).await;
+                let branch = repo.branch("main").open().perform(&operator).await?;
+                let index = branch.archive().index();
+                let block = Buffer::from(b"nine byte".to_vec());
+                let name = block.blake3_hash().clone();
+
+                let address = match case {
+                    "no remote" => None,
+                    "no answer" => Some(SiteAddress::from(
+                        dialog_remote_s3::Address::builder("http://127.0.0.1:1")
+                            .region("us-east-1")
+                            .bucket("blocks")
+                            .path_style(true)
+                            .build()?,
+                    )),
+                    _ => {
+                        let location = Location::new(Directory::Temp, unique_name("damaged"));
+                        let site = FileSystem::open(&location).await?;
+                        let key = repo.did().credential().key("self");
+                        key.save(repo.credential().clone()).perform(&site).await?;
+                        if case == "there" {
+                            index.put(block.clone()).perform(&site).await?;
+                        }
+                        Some(SiteAddress::Fs(FsAddress::new(location)))
+                    }
+                };
+                if let Some(address) = address {
+                    if let SiteAddress::S3(site) = &address {
+                        let secret = dialog_remote_s3::S3Credential::new("id", "secret");
+                        let save = profile.secrets().site(site).save(secret);
+                        save.perform(&profile).await?;
+                    }
+                    let origin = connect("origin", address, repo.did(), &operator).await?;
+                    let remote = origin.branch("main").open().perform(&operator).await?;
+                    branch.set_upstream(remote).perform(&operator).await?;
+                }
+
+                index.put(block.clone()).perform(&operator).await?;
+                let name_of_file = name.as_bytes().to_base58();
+                let mut folders = vec![root.path().to_path_buf()];
+                let mut files = Vec::new();
+                while let Some(folder) = folders.pop() {
+                    for entry in fs::read_dir(folder)? {
+                        let path = entry?.path();
+                        match path.is_dir() {
+                            true => folders.push(path),
+                            false if path.ends_with(&name_of_file) => files.push(path),
+                            false => {}
+                        }
+                    }
+                }
+                let [file] = &files[..] else {
+                    panic!("one file of the block: {files:?}");
+                };
+                fs::write(file, damage)?;
+
+                let load = || Load::new(index.clone(), name.clone());
+                assert_eq!(load().locally().perform(&operator).await?, None, "{case}");
+                let loaded = load().perform(&operator).await;
+                if case == "there" {
+                    assert_eq!(loaded?, Some(block.clone()));
+                    assert_eq!(fs::read(file)?, block.as_ref(), "written again");
+                    continue;
+                }
+                let said = loaded.expect_err("no good copy is to be had").to_string();
+                assert!(
+                    said.contains(&format!("block {name} is damaged in the local archive")),
+                    "{case}: {said}"
+                );
+                assert_eq!(fs::read(file)?, damage, "{case}: left as it is");
+            }
+        }
+        Ok(())
+    }
+
     /// The store an untracked test subject reads from answers a load as the
     /// read, and a put through the operator lands where it reads.
     #[dialog_common::test]
@@ -888,6 +1270,96 @@ mod tests {
             Some(block)
         );
         let _ = Subject::from(repo.did());
+        Ok(())
+    }
+
+    /// A remote that cannot be connected to, and one that hangs up on the
+    /// request, are both said to be unavailable by a load through the peer,
+    /// and one that answers is not: with a failure of its own, or with a
+    /// refusal, 401 or 403. Nor is a remote this device has no credential for,
+    /// which is asked nothing. Native only: it
+    /// listens on a socket. In a browser every request that gets no answer is
+    /// the second case.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[dialog_common::test]
+    async fn it_tells_a_remote_that_does_not_answer_from_one_that_fails() -> Result<()> {
+        use dialog_effects::Rejection;
+        use dialog_remote_s3::S3Credential;
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        use tokio::net::TcpListener;
+
+        let status = |line: &str| {
+            Some(format!(
+                "HTTP/1.1 {line}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+            ))
+        };
+        for (case, answer) in [
+            ("no listener", None),
+            ("hangs up", Some(String::new())),
+            ("fails", status("500 Internal Server Error")),
+            ("asks who", status("401 Unauthorized")),
+            ("refuses", status("403 Forbidden")),
+            ("no credential", status("200 OK")),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").await?;
+            let endpoint = format!("http://{}", listener.local_addr()?);
+            let serving = answer.map(|answer| {
+                tokio::spawn(async move {
+                    while let Ok((mut stream, _)) = listener.accept().await {
+                        let mut request = [0; 4096];
+                        let _ = stream.read(&mut request).await;
+                        let _ = stream.write_all(answer.as_bytes()).await;
+                    }
+                })
+            });
+
+            let (operator, profile) = test_session_with_peer().await;
+            let repo = test_repo(&operator, &profile).await;
+            let address = dialog_remote_s3::Address::builder(&endpoint)
+                .region("us-east-1")
+                .bucket("blocks")
+                .path_style(true)
+                .build()?;
+            if case != "no credential" {
+                profile
+                    .secrets()
+                    .site(&address)
+                    .save(S3Credential::new("id", "secret"))
+                    .perform(&profile)
+                    .await?;
+            }
+            let origin = connect("origin", address, repo.did(), &operator).await?;
+            let branch = repo.branch("main").open().perform(&operator).await?;
+            let remote = origin.branch("main").open().perform(&operator).await?;
+            branch.set_upstream(remote).perform(&operator).await?;
+
+            let digest = Buffer::from(b"held nowhere".to_vec()).blake3_hash().clone();
+            let named = digest.to_string();
+            let loaded = Load::new(branch.archive().index(), digest)
+                .perform(&operator)
+                .await;
+            if let Some(serving) = serving {
+                serving.abort();
+            }
+            // A save finds by this name the layer that lacks the block, so that
+            // the effect that asked for it waits (`Durables::missing_block`).
+            let said = loaded.as_ref().err().map(ToString::to_string);
+            assert!(named.starts_with("blake3#"), "{named}");
+            assert!(said.is_some_and(|said| said.contains(&named)), "{case}");
+            match case {
+                "no listener" | "hangs up" => assert!(
+                    matches!(
+                        &loaded,
+                        Err(ArchiveError::Rejected(Rejection::Unavailable { .. }))
+                    ),
+                    "{case}: {loaded:?}"
+                ),
+                _ => assert!(
+                    matches!(&loaded, Err(ArchiveError::Storage(_))),
+                    "{case}: {loaded:?}"
+                ),
+            }
+        }
         Ok(())
     }
 }

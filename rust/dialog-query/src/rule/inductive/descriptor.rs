@@ -3,6 +3,8 @@ use crate::error::TypeError;
 use crate::negation::Negation;
 use crate::premise::Premise;
 use crate::proposition::Proposition;
+use crate::rule::concluding;
+use crate::rule::write::Polarity;
 use serde::{Deserialize, Serialize};
 
 use super::InductiveRule;
@@ -58,6 +60,11 @@ impl InductiveRuleDescriptor {
     /// evaluation. Fails unless exactly one of `assert!` / `retract!`
     /// is present.
     pub fn compile(self) -> Result<InductiveRule, TypeError> {
+        self.compile_undefined()?.defined()
+    }
+
+    /// [`compile`](Self::compile), of a rule whose definition is not taken yet.
+    pub(crate) fn compile_undefined(self) -> Result<InductiveRule, TypeError> {
         let mut premises: Vec<Premise> = self
             .when
             .into_iter()
@@ -69,9 +76,12 @@ impl InductiveRuleDescriptor {
             premises.push(Premise::Unless(Negation::not(proposition.conformed())));
         }
 
+        // A concept's head is the set of writes of its fields, about
+        // `this`, under the head's one polarity (see
+        // [`Writes::of_concept`](crate::rule::write::Writes::of_concept)).
         match (self.assert, self.retract) {
-            (Some(conclusion), None) => InductiveRule::new(conclusion, premises),
-            (None, Some(conclusion)) => InductiveRule::retracting(conclusion, premises),
+            (Some(conclusion), None) => concluding(conclusion, Polarity::Assert, premises),
+            (None, Some(conclusion)) => concluding(conclusion, Polarity::Retract, premises),
             (Some(_), Some(_)) => Err(TypeError::ConflictingHead),
             (None, None) => Err(TypeError::MissingHead),
         }
@@ -259,14 +269,15 @@ mod tests {
         });
 
         let rule: InductiveRule = serde_json::from_value(json).unwrap();
-        assert_eq!(rule.polarity(), Polarity::Retract);
+        assert_eq!(rule.polarity(), Some(Polarity::Retract));
 
         let serialized = serde_json::to_value(&rule).unwrap();
-        assert!(serialized["retract!"]["with"].is_object());
-        assert!(serialized.get("assert!").is_none());
+        // A concept's writes are spelled as its fields.
+        assert!(serialized["induce"]["retract"].is_object());
+        assert!(serialized["induce"].get("assert").is_none());
 
         let reparsed: InductiveRule = serde_json::from_value(serialized).unwrap();
-        assert_eq!(reparsed.polarity(), Polarity::Retract);
+        assert_eq!(reparsed.polarity(), Some(Polarity::Retract));
         // Equal stored bodies: same canonical spelling ⇒ same rule. (Full struct equality is too strict — the analysis'
         // narrowing diagnostics capture HashMap iteration order.)
         assert_eq!(reparsed.encode(), rule.encode());
@@ -374,7 +385,7 @@ mod tests {
 
         let rule: InductiveRule = serde_json::from_value(json).unwrap();
         let serialized = serde_json::to_value(&rule).unwrap();
-        assert!(serialized["assert!"]["with"].is_object());
+        assert!(serialized["induce"]["assert"].is_object());
         assert!(serialized["when"].is_array());
         assert_eq!(serialized["when"].as_array().unwrap().len(), 2);
 

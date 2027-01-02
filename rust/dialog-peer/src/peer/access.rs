@@ -1055,9 +1055,9 @@ mod tests {
     /// An operator built for a named access branch retains into it and
     /// proves from it, and leaves the default branch untouched.
     ///
-    /// A profile that keeps one branch per account names the active one:
-    /// the authority it proves with has to be that account's, and a grant
-    /// retained for one account must not be provable from another's
+    /// A profile that keeps one branch per persona names the active one:
+    /// the authority it proves with has to be that persona's, and a grant
+    /// retained for one persona must not be provable from another's
     /// branch.
     #[dialog_common::test]
     async fn it_keeps_proofs_on_the_configured_access_branch() -> Result<()> {
@@ -1068,7 +1068,7 @@ mod tests {
             open_peer(storage.clone(), Location::profile(unique("access-branch"))).await?;
         let operator = profile
             .session(b"test")
-            .space(Repository::from(profile.home().clone()).branch("account-test"))
+            .space(Repository::from(profile.home().clone()).branch("persona-test"))
             .await?;
 
         let space = Ed25519Signer::generate().await?;
@@ -1082,7 +1082,7 @@ mod tests {
 
         let configured = profile
             .repository(profile.home())
-            .branch("account-test")
+            .branch("persona-test")
             .open()
             .perform(&operator)
             .await?;
@@ -1123,7 +1123,7 @@ mod tests {
     /// so a retain CAS'ing against its cached snapshot fails with a version
     /// mismatch, and every later delegation save through the same operator
     /// fails identically. Field symptom: sign-in worked, then saving the
-    /// account's root delegation failed with `Version mismatch` forever.
+    /// persona's root delegation failed with `Version mismatch` forever.
     #[dialog_common::test]
     async fn it_retains_after_another_handle_moved_the_head() -> Result<()> {
         use dialog_corpus::{Changes, Entity, Relation, Update as _, Value};
@@ -1498,14 +1498,14 @@ mod tests {
     async fn it_finds_the_principals_above_a_link() -> Result<()> {
         let (operator, _profile) = operator("revoked-above").await;
         let space = Ed25519Signer::generate().await?;
-        let account = Ed25519Signer::generate().await?;
+        let persona = Ed25519Signer::generate().await?;
         let device = Ed25519Signer::generate().await?;
         let holder = Ed25519Signer::generate().await?;
         let elsewhere = Ed25519Signer::generate().await?;
 
-        // space -> account -> device -> holder, all for the space, and a
-        // grant of another space's storage to the account beside them.
-        retain_grant(&operator, &space, &account, None).await;
+        // space -> persona -> device -> holder, all for the space, and a
+        // grant of another space's storage to the persona beside them.
+        retain_grant(&operator, &space, &persona, None).await;
         let onward = |issuer: &Ed25519Signer, audience: &Ed25519Signer| {
             DelegationBuilder::new()
                 .issuer(dialog_credentials::Signer::from(issuer.clone()))
@@ -1514,7 +1514,7 @@ mod tests {
                 .command(vec!["storage".to_string()])
         };
         let mut link = None;
-        for (issuer, audience) in [(&account, &device), (&device, &holder)] {
+        for (issuer, audience) in [(&persona, &device), (&device, &holder)] {
             let built = onward(issuer, audience).try_build().await?;
             link = Some(built.to_cid());
             Subject::from(operator.home().clone())
@@ -1526,7 +1526,7 @@ mod tests {
                 .await?;
         }
         let link = link.expect("the last link was built");
-        retain_grant(&operator, &elsewhere, &account, None).await;
+        retain_grant(&operator, &elsewhere, &persona, None).await;
 
         let env = AccessEnv {
             operator: operator.clone(),
@@ -1542,7 +1542,7 @@ mod tests {
         let entitled = above(branch, &retained, &env).await?;
         assert_eq!(
             entitled,
-            HashSet::from([space.did(), account.did(), device.did()]),
+            HashSet::from([space.did(), persona.did(), device.did()]),
         );
         Ok(())
     }
@@ -1820,7 +1820,7 @@ mod tests {
 
     /// A peer's grant of the storage is held in memory, like every grant
     /// it is given: opening it again and again, as a heartbeat would,
-    /// records nothing more than its account's delegation to it, once.
+    /// records nothing more than its persona's delegation to it, once.
     #[dialog_common::test]
     async fn it_records_no_storage_grant_however_often_it_opens() -> Result<()> {
         let storage = test_storage().await;
@@ -1830,7 +1830,7 @@ mod tests {
             assert_eq!(
                 retained_count(&peer).await?,
                 1,
-                "only the account's delegation to the peer, recorded once"
+                "only the persona's delegation to the peer, recorded once"
             );
         }
         Ok(())
@@ -1850,7 +1850,7 @@ mod tests {
             .with(storage)
             .grant(test_grant().await)
             .await;
-        assert!(matches!(built, Err(PeerError::State(_))), "{built:?}");
+        assert!(matches!(built, Err(PeerError::NoState)), "{built:?}");
         Ok(())
     }
 
@@ -1880,7 +1880,7 @@ mod tests {
             .perform(&setup)
             .await?;
         let revision = setup.delegations().revision();
-        // The space's delegation, beside the account's delegation to the
+        // The space's delegation, beside the persona's delegation to the
         // profile that onboarding recorded.
         let retained = retained_count(&setup).await?;
         assert_eq!(retained, 2);

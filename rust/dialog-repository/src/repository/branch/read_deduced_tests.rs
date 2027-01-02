@@ -1,0 +1,1393 @@
+//! One read for written and deduced facts: an attribute premise and a
+//! concept premise over a relation a rule deduces into give the same
+//! rows; a row of a rule whose head names no layer is in the primary, so a
+//! read naming another layer finds the written facts alone; a read may ask whether a fact was deduced. Each scenario runs on the volatile and the
+//! filesystem providers.
+
+#[cfg(target_arch = "wasm32")]
+wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+use anyhow::Result;
+use dialog_corpus::{Entity, Fact, Relation as CorpusRelation, Selector, Statement as _, Value};
+use dialog_peer::helpers::test_session_with_peer;
+use dialog_peer::{Peer, PeerSpace, Session};
+use dialog_query::query::{Output as _, PremiseQuery, PremiseRow};
+use dialog_query::rule::{DeduceDescriptor, InduceDescriptor};
+use dialog_query::types::Any;
+use dialog_query::{
+    AttributeQuery, AttributeStatement, Cardinality, ConceptDescriptor, ConceptQuery,
+    DeductiveRule, InductiveRule, Parameters, Premise, Proposition, Relation, Term,
+};
+use futures_util::TryStreamExt as _;
+use serde_json::{Value as Json, json};
+
+#[cfg(not(target_arch = "wasm32"))]
+use crate::helpers::filesystem_session_with_peer;
+use crate::helpers::test_repo;
+use crate::{Branch, Stack, session_layer};
+
+/// The relation a rule deduces into.
+const DEDUCED: &str = "probe.read/deduced";
+/// The relation its body reads.
+const SOURCE: &str = "probe.read/source";
+/// The relation an inductive rule writes what it read.
+const SEEN: &str = "probe.read/seen";
+
+fn relation(the: &str) -> Relation {
+    Relation::from(the.parse::<CorpusRelation>().expect("a relation"))
+}
+
+fn variable(name: &str) -> Json {
+    json!({ "?": { "name": name } })
+}
+
+fn entity(name: &str) -> Entity {
+    format!("id:{name}").parse().expect("an entity")
+}
+
+fn text(value: &str) -> Value {
+    Value::String(value.into())
+}
+
+fn claim(the: &str, of: &Entity, is: &str, cardinality: Cardinality) -> AttributeStatement {
+    AttributeStatement {
+        the: relation(the),
+        of: of.clone(),
+        is: text(is),
+        cardinality: Some(cardinality),
+    }
+}
+
+/// `DEDUCED(this) = value` for each `SOURCE(this) = value`, under
+/// `cardinality`, its write landing in `layer` when it names one.
+fn deduction(cardinality: &str, layer: Option<&str>) -> Result<DeductiveRule> {
+    let mut attribute = json!({ "the": DEDUCED, "as": "text:", "cardinality": cardinality });
+    if let Some(layer) = layer {
+        attribute["in"] = json!(layer);
+    }
+    let descriptor: DeduceDescriptor = serde_json::from_value(json!({
+        "when": [{
+            "assert": { "with": { "value": { "the": SOURCE, "as": "text:" } } },
+            "where": { "this": variable("this"), "value": variable("value") }
+        }],
+        "deduce": [{ "attribute": attribute, "of": variable("this"), "is": variable("value") }]
+    }))?;
+    Ok(descriptor.compile()?)
+}
+
+/// An attribute premise over `DEDUCED`, binding `this` and `value`, its
+/// layer `in` and whether it was deduced as given.
+fn attribute_read(cardinality: Cardinality, layer: Term<Entity>, deduced: Term<bool>) -> Premise {
+    AttributeQuery::new(
+        Term::from(relation(DEDUCED)),
+        Term::<Entity>::var("this"),
+        Term::var("value"),
+        Term::blank(),
+        Some(cardinality),
+    )
+    .with_layer(layer)
+    .with_deduced(deduced)
+    .into()
+}
+
+/// A concept premise over `DEDUCED`, binding `this` and `value`, and the
+/// layer as `layer` names it.
+fn concept_read(cardinality: &str, layer: Option<Json>) -> Result<Premise> {
+    let mut field = json!({ "the": DEDUCED, "as": "text:", "cardinality": cardinality });
+    let variable_layer = matches!(&layer, Some(Json::Object(_)));
+    if let Some(layer) = layer {
+        field["in"] = layer;
+    }
+    let predicate: ConceptDescriptor =
+        serde_json::from_value(json!({ "with": { "value": field } }))?;
+    let mut terms = Parameters::new();
+    terms.insert("this".into(), Term::var("this"));
+    terms.insert("value".into(), Term::var("value"));
+    if variable_layer {
+        terms.insert("where".into(), Term::var("where"));
+    }
+    Ok(Premise::Assert(Proposition::Concept(ConceptQuery {
+        predicate,
+        terms,
+    })))
+}
+
+/// The rows `premise` answers, each the values of `select` it binds,
+/// spelled and sorted.
+fn spelled(rows: Vec<PremiseRow>, select: &[&str]) -> Vec<String> {
+    let mut spelled: Vec<String> = rows
+        .iter()
+        .map(|row| {
+            select
+                .iter()
+                .map(|name| match row.get(name) {
+                    Some(Value::String(text)) => text.clone(),
+                    Some(Value::Entity(entity)) => entity.to_string(),
+                    Some(Value::Boolean(flag)) => flag.to_string(),
+                    Some(other) => format!("{other:?}"),
+                    None => "-".to_string(),
+                })
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .collect();
+    spelled.sort();
+    spelled
+}
+
+async fn branch_rows<S: PeerSpace>(
+    branch: &Branch,
+    session: &Peer<S, Session>,
+    premise: Premise,
+    select: &[&str],
+) -> Result<Vec<String>> {
+    let query = PremiseQuery::new(vec![premise], select.iter().copied())?;
+    let rows = branch
+        .query()
+        .select(query)
+        .perform(session)
+        .try_vec()
+        .await?;
+    Ok(spelled(rows, select))
+}
+
+async fn stack_rows<S: PeerSpace>(
+    stack: &Stack,
+    session: &Peer<S, Session>,
+    premise: Premise,
+    select: &[&str],
+) -> Result<Vec<String>> {
+    let query = PremiseQuery::new(vec![premise], select.iter().copied())?;
+    let rows = stack
+        .query()
+        .select(query)
+        .perform(session)
+        .try_vec()
+        .await?;
+    Ok(spelled(rows, select))
+}
+
+/// The claims of `the` a top-level attribute query answers, as
+/// `entity value`.
+async fn claims<S: PeerSpace>(
+    branch: &Branch,
+    session: &Peer<S, Session>,
+    the: &str,
+    cardinality: Cardinality,
+) -> Result<Vec<String>> {
+    let query = AttributeQuery::new(
+        Term::from(relation(the)),
+        Term::<Entity>::var("this"),
+        Term::var("value"),
+        Term::blank(),
+        Some(cardinality),
+    );
+    let rows = branch
+        .query()
+        .select(query)
+        .perform(session)
+        .try_vec()
+        .await?;
+    let mut spelled: Vec<String> = rows
+        .iter()
+        .map(|claim| format!("{} {:?}", claim.of(), claim.is()))
+        .collect();
+    spelled.sort();
+    Ok(spelled)
+}
+
+async fn commit<S: PeerSpace>(
+    branch: &Branch,
+    session: &Peer<S, Session>,
+    statements: Vec<AttributeStatement>,
+) -> Result<()> {
+    let mut transaction = branch.transaction();
+    for statement in statements {
+        transaction = transaction.assert(statement);
+    }
+    transaction.commit().publish().perform(session).await?;
+    Ok(())
+}
+
+async fn install<S: PeerSpace>(
+    branch: &Branch,
+    session: &Peer<S, Session>,
+    rule: &DeductiveRule,
+) -> Result<()> {
+    branch
+        .transaction()
+        .assert(rule)
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    Ok(())
+}
+
+/// Criterion 1: a rule deduces `DEDUCED`; `a` holds it by deduction and
+/// `b` by a write. An attribute premise, a concept premise and a query
+/// of the attribute answer the same rows, under one and under many.
+async fn one_read_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
+    for (cardinality, spelled_cardinality) in
+        [(Cardinality::Many, "many"), (Cardinality::One, "one")]
+    {
+        let repository = test_repo(session, peer).await;
+        let branch = repository.branch("main").open().perform(session).await?;
+        install(&branch, session, &deduction(spelled_cardinality, None)?).await?;
+        commit(
+            &branch,
+            session,
+            vec![
+                claim(SOURCE, &entity("a"), "deduced", Cardinality::One),
+                claim(DEDUCED, &entity("b"), "written", cardinality),
+            ],
+        )
+        .await?;
+        let expected = vec!["id:a deduced".to_string(), "id:b written".to_string()];
+        let select = ["this", "value"];
+        assert_eq!(
+            branch_rows(
+                &branch,
+                session,
+                attribute_read(cardinality, Term::blank(), Term::blank()),
+                &select
+            )
+            .await?,
+            expected,
+            "{spelled_cardinality}: an attribute premise"
+        );
+        assert_eq!(
+            branch_rows(
+                &branch,
+                session,
+                concept_read(spelled_cardinality, None)?,
+                &select
+            )
+            .await?,
+            expected,
+            "{spelled_cardinality}: a concept premise"
+        );
+        assert_eq!(
+            claims(&branch, session, DEDUCED, cardinality).await?,
+            vec![
+                "id:a String(\"deduced\")".to_string(),
+                "id:b String(\"written\")".to_string()
+            ],
+            "{spelled_cardinality}: a query of the attribute"
+        );
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_reads_written_and_deduced_facts_alike_on_a_volatile_branch() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    one_read_scenario(&session, &peer).await
+}
+
+/// Native only: the filesystem provider is the native one; the web run
+/// of `it_reads_written_and_deduced_facts_alike_on_a_volatile_branch`
+/// pins the scenario there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_reads_written_and_deduced_facts_alike_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    one_read_scenario(&session, &peer).await
+}
+
+/// `a`'s source is written in the primary and `b`'s in the session layer;
+/// the rule reads both. What it deduces is in the layer its head says, the
+/// primary where it says none: a read naming no layer finds both rows,
+/// through an attribute premise and a concept premise alike, one naming a
+/// layer finds what is written or deduced there, and one binding the layer
+/// of each fact finds each with its own. `c` is written in the session.
+/// The branch, which holds no session layer, reads `a`'s alone.
+async fn layer_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
+    let own = session_layer().to_string();
+    for head in [None, Some(own.as_str())] {
+        let into = head.unwrap_or("memory:");
+        let repository = test_repo(session, peer).await;
+        let branch = repository.branch("main").open().perform(session).await?;
+        install(&branch, session, &deduction("many", head)?).await?;
+        commit(
+            &branch,
+            session,
+            vec![claim(SOURCE, &entity("a"), "from memory", Cardinality::One)],
+        )
+        .await?;
+        let stack = branch.stack().perform(session).await?;
+        stack
+            .transaction()
+            .assert(
+                claim(SOURCE, &entity("b"), "from session", Cardinality::One).at(session_layer()),
+            )
+            .assert(claim(DEDUCED, &entity("c"), "written", Cardinality::Many).at(session_layer()))
+            .commit()
+            .publish()
+            .perform(session)
+            .await?;
+
+        let select = ["this", "value", "where"];
+        let bound = vec![
+            format!("id:a from memory {into}"),
+            format!("id:b from session {into}"),
+            format!("id:c written {own}"),
+        ];
+        for read in [
+            attribute_read(Cardinality::Many, Term::var("where"), Term::blank()),
+            concept_read("many", Some(variable("where")))?,
+        ] {
+            assert_eq!(
+                stack_rows(&stack, session, read, &select).await?,
+                bound,
+                "the layer bound: each fact with its own"
+            );
+        }
+
+        let select = ["this", "value"];
+        let (a, b, c) = ("id:a from memory", "id:b from session", "id:c written");
+        let memory: Entity = "memory:".parse()?;
+        for (layer, rows) in [
+            (None, vec![a, b, c]),
+            (
+                Some(memory),
+                if head.is_none() { vec![a, b] } else { vec![] },
+            ),
+            (
+                Some(session_layer()),
+                if head.is_none() {
+                    vec![c]
+                } else {
+                    vec![a, b, c]
+                },
+            ),
+        ] {
+            let term = layer.clone().map_or_else(Term::blank, Term::from);
+            let named = layer.as_ref().map(|layer| json!(layer.to_string()));
+            for read in [
+                attribute_read(Cardinality::Many, term, Term::blank()),
+                concept_read("many", named)?,
+            ] {
+                assert_eq!(
+                    stack_rows(&stack, session, read, &select).await?,
+                    rows,
+                    "read in {layer:?}"
+                );
+            }
+        }
+        assert_eq!(
+            branch_rows(
+                &branch,
+                session,
+                attribute_read(Cardinality::Many, Term::blank(), Term::blank()),
+                &select
+            )
+            .await?,
+            vec![a],
+            "the branch holds no session layer"
+        );
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_reads_a_deduced_row_in_the_layer_its_rule_says_on_a_volatile_branch() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    layer_scenario(&session, &peer).await
+}
+
+/// Native only, as `it_reads_written_and_deduced_facts_alike_on_a_filesystem_branch`.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_reads_a_deduced_row_in_the_layer_its_rule_says_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    layer_scenario(&session, &peer).await
+}
+
+/// Criterion 4: `a` holds `written` by a write and `deduced` by the rule,
+/// under many. `deduced: false` reads the written value, `true` the
+/// deduced one, left out both, and a variable says which each row is.
+async fn deduced_field_scenario<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let repository = test_repo(session, peer).await;
+    let branch = repository.branch("main").open().perform(session).await?;
+    install(&branch, session, &deduction("many", None)?).await?;
+    commit(
+        &branch,
+        session,
+        vec![
+            claim(SOURCE, &entity("a"), "deduced", Cardinality::One),
+            claim(DEDUCED, &entity("a"), "written", Cardinality::Many),
+        ],
+    )
+    .await?;
+    let read = |deduced: Term<bool>| attribute_read(Cardinality::Many, Term::blank(), deduced);
+    let value = ["value"];
+    assert_eq!(
+        branch_rows(&branch, session, read(Term::from(false)), &value).await?,
+        vec!["written".to_string()]
+    );
+    assert_eq!(
+        branch_rows(&branch, session, read(Term::from(true)), &value).await?,
+        vec!["deduced".to_string()]
+    );
+    assert_eq!(
+        branch_rows(&branch, session, read(Term::blank()), &value).await?,
+        vec!["deduced".to_string(), "written".to_string()]
+    );
+    assert_eq!(
+        branch_rows(
+            &branch,
+            session,
+            read(Term::var("made")),
+            &["value", "made"]
+        )
+        .await?,
+        vec!["deduced true".to_string(), "written false".to_string()]
+    );
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_reads_whether_a_fact_was_deduced_on_a_volatile_branch() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    deduced_field_scenario(&session, &peer).await
+}
+
+/// Native only, as `it_reads_written_and_deduced_facts_alike_on_a_filesystem_branch`.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_reads_whether_a_fact_was_deduced_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    deduced_field_scenario(&session, &peer).await
+}
+
+/// Criterion 6: the what-if. A retraction in the session layer of the
+/// written source removes what is deduced from it for a read through the
+/// stack, by an attribute premise and a concept premise alike; the
+/// branch reads as it did.
+async fn what_if_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
+    let repository = test_repo(session, peer).await;
+    let branch = repository.branch("main").open().perform(session).await?;
+    install(&branch, session, &deduction("one", None)?).await?;
+    commit(
+        &branch,
+        session,
+        vec![claim(SOURCE, &entity("a"), "held", Cardinality::One)],
+    )
+    .await?;
+    let stack = branch.stack().perform(session).await?;
+    stack
+        .transaction()
+        .retract(claim(SOURCE, &entity("a"), "held", Cardinality::One).at(session_layer()))
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    let select = ["this", "value"];
+    let attribute = || attribute_read(Cardinality::One, Term::blank(), Term::blank());
+    assert_eq!(
+        stack_rows(&stack, session, attribute(), &select).await?,
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        stack_rows(&stack, session, concept_read("one", None)?, &select).await?,
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        branch_rows(&branch, session, attribute(), &select).await?,
+        vec!["id:a held".to_string()]
+    );
+    assert_eq!(
+        branch_rows(&branch, session, concept_read("one", None)?, &select).await?,
+        vec!["id:a held".to_string()]
+    );
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_keeps_the_what_if_through_a_session_layer_on_a_volatile_branch() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    what_if_scenario(&session, &peer).await
+}
+
+/// Native only, as `it_reads_written_and_deduced_facts_alike_on_a_filesystem_branch`.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_keeps_the_what_if_through_a_session_layer_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    what_if_scenario(&session, &peer).await
+}
+
+/// `SEEN(this) = value` for each `DEDUCED(this) = value` the rule reads
+/// through an attribute premise.
+fn seer() -> Result<InductiveRule> {
+    let read = serde_json::to_value(Proposition::from(AttributeQuery::new(
+        Term::from(relation(DEDUCED)),
+        Term::<Entity>::var("this"),
+        Term::var("value"),
+        Term::blank(),
+        Some(Cardinality::Many),
+    )))?;
+    let descriptor: InduceDescriptor = serde_json::from_value(json!({
+        "when": [read],
+        "induce": { "assert": [{
+            "attribute": { "the": SEEN, "as": "text:", "cardinality": "many" },
+            "of": variable("this"),
+            "is": variable("value")
+        }] }
+    }))?;
+    Ok(descriptor.compile()?)
+}
+
+/// The values of `the` the branch holds written, as `entity value`.
+async fn written<S: PeerSpace>(
+    branch: &Branch,
+    session: &Peer<S, Session>,
+    the: &str,
+) -> Result<Vec<String>> {
+    let facts: Vec<Fact> = branch
+        .claims()
+        .select(Selector::new().the(the.parse()?))
+        .to_owned()
+        .perform(session)
+        .await?
+        .try_collect()
+        .await?;
+    let mut spelled: Vec<String> = facts
+        .iter()
+        .map(|fact| format!("{} {:?}", fact.of, fact.is))
+        .collect();
+    spelled.sort();
+    Ok(spelled)
+}
+
+/// Criterion 7: an inductive rule reading `DEDUCED` through an attribute
+/// premise fires on a write of it, and on it coming to hold by deduction.
+async fn trigger_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
+    let repository = test_repo(session, peer).await;
+    let branch = repository.branch("main").open().perform(session).await?;
+    install(&branch, session, &deduction("many", None)?).await?;
+    branch
+        .transaction()
+        .assert(&seer()?)
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    commit(
+        &branch,
+        session,
+        vec![claim(DEDUCED, &entity("a"), "written", Cardinality::Many)],
+    )
+    .await?;
+    assert_eq!(
+        written(&branch, session, SEEN).await?,
+        vec!["id:a String(\"written\")".to_string()],
+        "it fires on a write"
+    );
+    commit(
+        &branch,
+        session,
+        vec![claim(SOURCE, &entity("b"), "deduced", Cardinality::One)],
+    )
+    .await?;
+    assert_eq!(
+        written(&branch, session, SEEN).await?,
+        vec![
+            "id:a String(\"written\")".to_string(),
+            "id:b String(\"deduced\")".to_string()
+        ],
+        "it fires on a fact coming to hold by deduction"
+    );
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_fires_an_attribute_reader_on_a_written_and_a_deduced_fact_on_a_volatile_branch()
+-> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    trigger_scenario(&session, &peer).await
+}
+
+/// Native only, as `it_reads_written_and_deduced_facts_alike_on_a_filesystem_branch`.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_fires_an_attribute_reader_on_a_written_and_a_deduced_fact_on_a_filesystem_branch()
+-> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    trigger_scenario(&session, &peer).await
+}
+
+/// Criterion 8 of a relation on a cycle of rules, whose rows do not say
+/// whether they were deduced: a retraction in the session layer or in a
+/// durable one is accepted, of what the rules derive, of what the layer
+/// holds and of what nothing holds, and hides nothing written after it.
+async fn cycle_tombstone_scenario<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    use crate::{LayerDeclaration, LayerType};
+
+    let durable: Entity = "memory:aside".parse()?;
+    for layer in [session_layer(), durable.clone()] {
+        let repository = test_repo(session, peer).await;
+        let branch = repository.branch("main").open().perform(session).await?;
+        branch
+            .transaction()
+            .assert(LayerDeclaration::new(durable.clone(), LayerType::Branch))
+            .commit()
+            .publish()
+            .perform(session)
+            .await?;
+        branch.refresh(session).await?;
+        for (the, from) in [(DEDUCED, SOURCE), (SOURCE, DEDUCED)] {
+            let when = vec![json!({
+                "assert": { "with": { "value": { "the": from, "as": "text:" } } },
+                "where": { "this": variable("this"), "value": variable("value") }
+            })];
+            install(&branch, session, &deduce_from(the, when, vec![])?).await?;
+        }
+        let said = |the: &str, of: &str, is: &str| claim(the, &entity(of), is, Cardinality::Many);
+        commit(&branch, session, vec![said(SOURCE, "a", "same")]).await?;
+
+        let stack = branch.stack().perform(session).await?;
+        let select = ["this", "value"];
+        let read = || attribute_read(Cardinality::Many, Term::blank(), Term::blank());
+        stack
+            .transaction()
+            .assert(said(DEDUCED, "b", "held").at(layer.clone()))
+            .commit()
+            .publish()
+            .perform(session)
+            .await?;
+        assert_eq!(
+            stack_rows(&stack, session, read(), &select).await?,
+            vec!["id:a same".to_string(), "id:b held".to_string()]
+        );
+        for (of, is) in [("a", "same"), ("a", "nowhere"), ("b", "held")] {
+            stack
+                .transaction()
+                .retract(said(DEDUCED, of, is).at(layer.clone()))
+                .commit()
+                .publish()
+                .perform(session)
+                .await?;
+        }
+        assert_eq!(
+            stack_rows(&stack, session, read(), &select).await?,
+            vec!["id:a same".to_string()],
+            "in {layer}: the deduction stands, and what the layer held is gone"
+        );
+        stack
+            .transaction()
+            .assert(said(DEDUCED, "a", "same"))
+            .retract(said(SOURCE, "a", "same"))
+            .commit()
+            .publish()
+            .perform(session)
+            .await?;
+        assert_eq!(
+            stack_rows(&stack, session, read(), &select).await?,
+            vec!["id:a same".to_string()],
+            "in {layer}: the retraction of the deduction hides no written fact"
+        );
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_retracts_from_a_layer_what_a_cycle_of_rules_derives_on_a_volatile_branch() -> Result<()>
+{
+    let (session, peer) = test_session_with_peer().await;
+    cycle_tombstone_scenario(&session, &peer).await
+}
+
+/// Native only, as `it_reads_written_and_deduced_facts_alike_on_a_filesystem_branch`.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_retracts_from_a_layer_what_a_cycle_of_rules_derives_on_a_filesystem_branch()
+-> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    cycle_tombstone_scenario(&session, &peer).await
+}
+
+/// Criterion 8: retracting, in the session layer, a fact that holds only
+/// by deduction does nothing to the deduction, and the retraction must
+/// not hide a fact of the same value written after it.
+async fn tombstone_scenario<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let repository = test_repo(session, peer).await;
+    let branch = repository.branch("main").open().perform(session).await?;
+    install(&branch, session, &deduction("one", None)?).await?;
+    commit(
+        &branch,
+        session,
+        vec![claim(SOURCE, &entity("a"), "same", Cardinality::One)],
+    )
+    .await?;
+    let stack = branch.stack().perform(session).await?;
+    stack
+        .transaction()
+        .retract(claim(DEDUCED, &entity("a"), "same", Cardinality::One).at(session_layer()))
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    let select = ["this", "value", "made"];
+    let read = || attribute_read(Cardinality::One, Term::blank(), Term::var("made"));
+    assert_eq!(
+        stack_rows(&stack, session, read(), &select).await?,
+        vec!["id:a same true".to_string()],
+        "retracting a deduction does nothing to it"
+    );
+    // A fact of the same value, written in the primary after the
+    // retraction, and the source withdrawn: what is left is written.
+    stack
+        .transaction()
+        .assert(claim(DEDUCED, &entity("a"), "same", Cardinality::One))
+        .retract(claim(SOURCE, &entity("a"), "same", Cardinality::One))
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    assert_eq!(
+        written(&branch, session, DEDUCED).await?,
+        vec!["id:a String(\"same\")".to_string()],
+        "the primary holds the written fact"
+    );
+    assert_eq!(
+        stack_rows(&stack, session, read(), &select).await?,
+        vec!["id:a same false".to_string()],
+        "the retraction of the deduction hides no written fact"
+    );
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_hides_no_written_fact_behind_a_retracted_deduction_on_a_volatile_branch() -> Result<()>
+{
+    let (session, peer) = test_session_with_peer().await;
+    tombstone_scenario(&session, &peer).await
+}
+
+/// Native only, as `it_reads_written_and_deduced_facts_alike_on_a_filesystem_branch`.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_hides_no_written_fact_behind_a_retracted_deduction_on_a_filesystem_branch() -> Result<()>
+{
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    tombstone_scenario(&session, &peer).await
+}
+
+/// What a plain attribute premise over `DEDUCED` reads on `branch`.
+async fn plain_read<S: PeerSpace>(
+    branch: &Branch,
+    session: &Peer<S, Session>,
+) -> Result<Vec<String>> {
+    branch_rows(
+        branch,
+        session,
+        attribute_read(Cardinality::Many, Term::blank(), Term::blank()),
+        &["this", "value"],
+    )
+    .await
+}
+
+/// `b` written under `DEDUCED`, `a` under `SOURCE`.
+fn written_facts() -> Vec<AttributeStatement> {
+    vec![
+        claim(SOURCE, &entity("a"), "deduced", Cardinality::One),
+        claim(DEDUCED, &entity("b"), "written", Cardinality::Many),
+    ]
+}
+
+fn written_only() -> Vec<String> {
+    vec!["id:b written".to_string()]
+}
+
+fn written_and_deduced() -> Vec<String> {
+    vec!["id:a deduced".to_string(), "id:b written".to_string()]
+}
+
+/// The relations rules derive are kept beside the rule set, and change
+/// with it: a read of `DEDUCED` before any rule derives it reads the
+/// written facts alone; once a rule deriving it is installed the same
+/// read sees the deduced facts too, and once the rule is retracted they
+/// are gone again. Each read follows the one before on the same branch,
+/// so a set kept from an earlier read that outlived its rules would
+/// answer it wrongly.
+async fn install_and_retract_scenario<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let repository = test_repo(session, peer).await;
+    let branch = repository.branch("main").open().perform(session).await?;
+    commit(&branch, session, written_facts()).await?;
+    assert_eq!(
+        plain_read(&branch, session).await?,
+        written_only(),
+        "no rule derives the relation: the written facts"
+    );
+
+    let rule = deduction("many", None)?;
+    install(&branch, session, &rule).await?;
+    assert_eq!(
+        plain_read(&branch, session).await?,
+        written_and_deduced(),
+        "a rule installed after the read derives into it"
+    );
+
+    branch
+        .transaction()
+        .retract(&rule)
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    assert_eq!(
+        plain_read(&branch, session).await?,
+        written_only(),
+        "the rule retracted, the deduced facts are gone"
+    );
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_reads_what_a_rule_installed_after_a_read_derives_on_a_volatile_branch() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    install_and_retract_scenario(&session, &peer).await
+}
+
+/// Native only: the filesystem provider is the native one; the web run
+/// of `it_reads_what_a_rule_installed_after_a_read_derives_on_a_volatile_branch`
+/// pins the scenario there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_reads_what_a_rule_installed_after_a_read_derives_on_a_filesystem_branch() -> Result<()>
+{
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    install_and_retract_scenario(&session, &peer).await
+}
+
+/// A rule an earlier release stored under an entity that is not its
+/// identity, without the `derives` index, is inert, so a read of the
+/// relation it concludes reads the written facts alone; `migrate`
+/// reinstalls it under its identity, which writes the index, and the
+/// same read on the same branch then sees what the rule deduces.
+async fn upgrade_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
+    use crate::helpers::arrive;
+    use crate::rules::derives_attr;
+    use dialog_corpus::Changes;
+
+    let rule = deduction("many", None)?;
+    // What a current install writes, the `derives` index left out, under
+    // an entity that is not the rule's identity.
+    let scratch = test_repo(session, peer).await;
+    let scratch = scratch.branch("main").open().perform(session).await?;
+    install(&scratch, session, &rule).await?;
+    let facts: Vec<Fact> = scratch
+        .claims()
+        .select(Selector::new().of(rule.this()))
+        .to_owned()
+        .perform(session)
+        .await?
+        .try_collect()
+        .await?;
+    let earlier = Entity::new()?;
+    let mut changes = Changes::new();
+    let mut kept = 0;
+    for fact in facts {
+        if !fact.the.as_str().starts_with("dialog.rule/") || fact.the == derives_attr() {
+            continue;
+        }
+        kept += 1;
+        AttributeStatement {
+            the: Relation::from(fact.the),
+            of: earlier.clone(),
+            is: fact.is,
+            cardinality: Some(Cardinality::Many),
+        }
+        .assert(&mut changes);
+    }
+    assert!(kept > 0, "fixture: the rule's other facts are kept");
+
+    let repository = test_repo(session, peer).await;
+    let branch = repository.branch("main").open().perform(session).await?;
+    commit(&branch, session, written_facts()).await?;
+    arrive(&branch, session, changes).await?;
+    branch.refresh(session).await?;
+    assert_eq!(
+        plain_read(&branch, session).await?,
+        written_only(),
+        "a rule with no `derives` index derives nothing"
+    );
+
+    let upgraded = branch.migrate().perform(session).await?.rules;
+    assert_eq!(
+        upgraded.reinstalled,
+        vec![(earlier, rule.this())],
+        "the upgrade reinstalls the rule under its identity"
+    );
+    assert_eq!(
+        plain_read(&branch, session).await?,
+        written_and_deduced(),
+        "upgraded, the rule derives into the relation"
+    );
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_reads_what_an_upgraded_rule_derives_on_a_volatile_branch() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    upgrade_scenario(&session, &peer).await
+}
+
+/// Native only: the filesystem provider is the native one; the web run
+/// of `it_reads_what_an_upgraded_rule_derives_on_a_volatile_branch` pins
+/// the scenario there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_reads_what_an_upgraded_rule_derives_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    upgrade_scenario(&session, &peer).await
+}
+
+/// A rule pulled from another branch derives into a relation a read on
+/// the pulling branch already answered from written facts alone: after
+/// the pull, a merge of the two lines, the same read sees the deduced
+/// facts too.
+async fn pull_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
+    let repository = test_repo(session, peer).await;
+    let holding = repository.branch("holding").open().perform(session).await?;
+    let pulling = repository.branch("pulling").open().perform(session).await?;
+    pulling.set_upstream(&holding).perform(session).await?;
+
+    commit(
+        &pulling,
+        session,
+        vec![claim(DEDUCED, &entity("b"), "written", Cardinality::Many)],
+    )
+    .await?;
+    assert_eq!(
+        plain_read(&pulling, session).await?,
+        written_only(),
+        "nothing derives the relation on the pulling branch"
+    );
+
+    install(&holding, session, &deduction("many", None)?).await?;
+    commit(
+        &holding,
+        session,
+        vec![claim(SOURCE, &entity("a"), "deduced", Cardinality::One)],
+    )
+    .await?;
+    pulling
+        .pull(crate::Download::MinimalRanges)
+        .perform(session)
+        .await?;
+    assert_eq!(
+        plain_read(&pulling, session).await?,
+        written_and_deduced(),
+        "the pulled rule derives into the relation"
+    );
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_reads_what_a_pulled_rule_derives_on_a_volatile_branch() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    pull_scenario(&session, &peer).await
+}
+
+/// Native only: the filesystem provider is the native one; the web run
+/// of `it_reads_what_a_pulled_rule_derives_on_a_volatile_branch` pins the
+/// scenario there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_reads_what_a_pulled_rule_derives_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    pull_scenario(&session, &peer).await
+}
+
+/// The claims a query of `DEDUCED` answers with `of` and `is` as given,
+/// as `entity value`.
+async fn claims_reading<S: PeerSpace>(
+    branch: &Branch,
+    session: &Peer<S, Session>,
+    of: Term<Entity>,
+    is: Term<Any>,
+) -> Result<Vec<String>> {
+    let query = AttributeQuery::new(
+        Term::from(relation(DEDUCED)),
+        of,
+        is,
+        Term::blank(),
+        Some(Cardinality::Many),
+    );
+    let rows = branch
+        .query()
+        .select(query)
+        .perform(session)
+        .try_vec()
+        .await?;
+    let mut spelled: Vec<String> = rows
+        .iter()
+        .map(|claim| format!("{} {:?}", claim.of(), claim.is()))
+        .collect();
+    spelled.sort();
+    Ok(spelled)
+}
+
+/// A blank is a hole, not a variable: a query of a relation a rule
+/// derives answers with a blank entity, a blank value or both what it
+/// answers with them named, first while the relation is derived alone
+/// and then while it is both written and derived.
+async fn blank_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
+    let repository = test_repo(session, peer).await;
+    let branch = repository.branch("main").open().perform(session).await?;
+    install(&branch, session, &deduction("many", None)?).await?;
+    commit(
+        &branch,
+        session,
+        vec![claim(SOURCE, &entity("a"), "deduced", Cardinality::One)],
+    )
+    .await?;
+    let deduced = "id:a String(\"deduced\")".to_string();
+    let written = "id:b String(\"written\")".to_string();
+    for (stage, expected) in [
+        ("derived alone", vec![deduced.clone()]),
+        (
+            "written and derived",
+            vec![deduced.clone(), written.clone()],
+        ),
+    ] {
+        if stage == "written and derived" {
+            commit(
+                &branch,
+                session,
+                vec![claim(DEDUCED, &entity("b"), "written", Cardinality::Many)],
+            )
+            .await?;
+        }
+        assert_eq!(
+            claims_reading(&branch, session, Term::var("this"), Term::var("value")).await?,
+            expected,
+            "{stage}: named"
+        );
+        assert_eq!(
+            claims_reading(&branch, session, Term::blank(), Term::var("value")).await?,
+            expected,
+            "{stage}: a blank entity"
+        );
+        assert_eq!(
+            claims_reading(&branch, session, Term::var("this"), Term::blank()).await?,
+            expected,
+            "{stage}: a blank value"
+        );
+        assert_eq!(
+            claims_reading(&branch, session, Term::blank(), Term::blank()).await?,
+            expected,
+            "{stage}: both blank"
+        );
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_reads_a_derived_relation_with_blanks_on_a_volatile_branch() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    blank_scenario(&session, &peer).await
+}
+
+/// Native only: the filesystem provider is the native one; the web run
+/// of `it_reads_a_derived_relation_with_blanks_on_a_volatile_branch` pins
+/// the scenario there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_reads_a_derived_relation_with_blanks_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    blank_scenario(&session, &peer).await
+}
+
+/// A deduction of `the` about `this`, holding `value`, from `when` and
+/// `unless`.
+fn deduce_from(the: &str, when: Vec<Json>, unless: Vec<Json>) -> Result<DeductiveRule> {
+    let descriptor: DeduceDescriptor = serde_json::from_value(json!({
+        "when": when,
+        "unless": unless,
+        "deduce": [{
+            "attribute": { "the": the, "as": "text:", "cardinality": "many" },
+            "of": variable("this"),
+            "is": variable("value")
+        }]
+    }))?;
+    Ok(descriptor.compile()?)
+}
+
+/// An attribute premise over `the`, binding `this`, `value` and its
+/// layer as `layer` says.
+fn read_of(the: &str, layer: Term<Entity>) -> Premise {
+    AttributeQuery::new(
+        Term::from(relation(the)),
+        Term::<Entity>::var("this"),
+        Term::var("value"),
+        Term::blank(),
+        Some(Cardinality::Many),
+    )
+    .with_layer(layer)
+    .into()
+}
+
+/// Each premise of a deduction reads the layers it says, whichever layer
+/// the deduction is read in: one naming none reads every layer, and one
+/// written `in: memory:` the primary, a premise that is itself deduced and
+/// one under `unless` alike. What is deduced is in the primary, where a head
+/// saying nothing concludes, so a read of any layer, one naming the primary
+/// and one binding the layer answer the same rows, those from facts of
+/// several layers among them, and one naming another layer answers none and
+/// reports nothing.
+async fn premise_layers_scenario<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    const LEFT: &str = "probe.layers/left";
+    const RIGHT: &str = "probe.layers/right";
+    const BLOCK: &str = "probe.layers/block";
+    let repository = test_repo(session, peer).await;
+    let branch = repository.branch("main").open().perform(session).await?;
+    let state: Entity = "session:state".parse()?;
+    let session_name = session_layer();
+    // A premise over `the`, in the primary where `primary` says so.
+    let premise = |the: &str, value: Json, primary: bool| {
+        let mut read = json!({
+            "assert": { "the": { "symbol:": the }, "cardinality": "one" },
+            "where": { "of": variable("this"), "is": value }
+        });
+        if primary {
+            read["where"]["in"] = json!("memory:");
+        }
+        read
+    };
+    let mut rules = Vec::new();
+    for (primary, kind) in [(false, "every"), (true, "primary")] {
+        let the = |name: &str| format!("probe.layers.{kind}/{name}");
+        rules.push(deduce_from(
+            &the("joined"),
+            vec![
+                premise(LEFT, variable("value"), primary),
+                premise(RIGHT, variable("other"), primary),
+            ],
+            vec![],
+        )?);
+        rules.push(deduce_from(
+            &the("guarded"),
+            vec![premise(LEFT, variable("value"), primary)],
+            vec![premise(BLOCK, json!("stop"), primary)],
+        )?);
+        rules.push(deduce_from(
+            &the("mid"),
+            vec![premise(RIGHT, variable("value"), primary)],
+            vec![],
+        )?);
+        rules.push(deduce_from(
+            &the("chained"),
+            vec![
+                premise(&the("mid"), variable("value"), primary),
+                premise(LEFT, variable("other"), primary),
+            ],
+            vec![],
+        )?);
+    }
+    let mut transaction = branch.transaction();
+    for rule in &rules {
+        transaction = transaction.assert(rule);
+    }
+    transaction.commit().publish().perform(session).await?;
+    let stack = branch.stack().perform(session).await?;
+    // Each entity, and where its left and its right are written: `None` the
+    // primary. `session:` and `session:state` have no order between them.
+    let places: [(&str, Option<&Entity>, Option<&Entity>); 6] = [
+        ("a", None, Some(&session_name)),
+        ("b", Some(&session_name), None),
+        ("d", None, Some(&state)),
+        ("e", None, None),
+        ("f", Some(&session_name), Some(&state)),
+        ("g", Some(&session_name), Some(&session_name)),
+    ];
+    for (of, left, right) in places {
+        for (the, layer) in [(LEFT, left), (RIGHT, right)] {
+            let statement = claim(the, &entity(of), of, Cardinality::One);
+            let transaction = match layer {
+                Some(layer) => stack.transaction().assert(statement.at(layer.clone())),
+                None => stack.transaction().assert(statement),
+            };
+            transaction.commit().publish().perform(session).await?;
+        }
+    }
+    // A block only the session holds: a guard reading the primary misses it.
+    stack
+        .transaction()
+        .assert(claim(BLOCK, &entity("e"), "stop", Cardinality::One).at(session_name.clone()))
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+
+    let ids = |of: &[&str]| -> Vec<String> { of.iter().map(|of| format!("id:{of}")).collect() };
+    let every = ids(&["a", "b", "d", "e", "f", "g"]);
+    let memory: Entity = "memory:".parse()?;
+    for (the, rows) in [
+        ("probe.layers.every/joined", every.clone()),
+        ("probe.layers.every/chained", every),
+        (
+            "probe.layers.every/guarded",
+            ids(&["a", "b", "d", "f", "g"]),
+        ),
+        ("probe.layers.primary/joined", ids(&["e"])),
+        ("probe.layers.primary/chained", ids(&["e"])),
+        ("probe.layers.primary/guarded", ids(&["a", "d", "e"])),
+    ] {
+        for (layer, rows) in [
+            (Term::blank(), rows.clone()),
+            (Term::from(memory.clone()), rows.clone()),
+            (Term::from(session_name.clone()), vec![]),
+            (Term::from(state.clone()), vec![]),
+            (Term::var("where"), rows),
+        ] {
+            let read = read_of(the, layer.clone());
+            assert_eq!(
+                stack_rows(&stack, session, read.clone(), &["this"]).await?,
+                rows,
+                "{the} read in {layer:?}"
+            );
+            let (_, report) = stack
+                .query()
+                .select(PremiseQuery::new(vec![read], ["this"])?)
+                .perform(session)
+                .try_report()
+                .await?;
+            assert!(report.is_empty(), "{the} read in {layer:?}: {report:?}");
+        }
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_reads_each_premise_in_the_layer_it_says_on_a_volatile_branch() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    premise_layers_scenario(&session, &peer).await
+}
+
+/// Native only, as `it_reads_written_and_deduced_facts_alike_on_a_filesystem_branch`.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_reads_each_premise_in_the_layer_it_says_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    premise_layers_scenario(&session, &peer).await
+}
+
+/// A subscription over an attribute premise of a relation a rule
+/// derives sees a deduced row appear when its premise is asserted and
+/// disappear when it is retracted, beside a written row it reports
+/// once.
+async fn subscription_scenario<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let repository = test_repo(session, peer).await;
+    let branch = repository.branch("main").open().perform(session).await?;
+    install(&branch, session, &deduction("many", None)?).await?;
+    commit(
+        &branch,
+        session,
+        vec![claim(DEDUCED, &entity("w"), "written", Cardinality::Many)],
+    )
+    .await?;
+    let select = ["this", "value"];
+    let query = PremiseQuery::new(
+        vec![attribute_read(
+            Cardinality::Many,
+            Term::blank(),
+            Term::blank(),
+        )],
+        select,
+    )?;
+    let mut subscription = branch.subscribe(query);
+    let first = subscription.poll(session).await?.expect("the first poll");
+    assert_eq!(
+        spelled(first.asserted, &select),
+        vec!["id:w written".to_string()]
+    );
+
+    commit(
+        &branch,
+        session,
+        vec![claim(SOURCE, &entity("a"), "deduced", Cardinality::One)],
+    )
+    .await?;
+    let appeared = subscription
+        .poll(session)
+        .await?
+        .expect("the deduction appears");
+    assert_eq!(
+        (
+            spelled(appeared.asserted, &select),
+            spelled(appeared.retracted, &select)
+        ),
+        (vec!["id:a deduced".to_string()], vec![])
+    );
+
+    branch
+        .transaction()
+        .retract(claim(SOURCE, &entity("a"), "deduced", Cardinality::One))
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    let gone = subscription
+        .poll(session)
+        .await?
+        .expect("the deduction disappears");
+    assert_eq!(
+        (
+            spelled(gone.asserted, &select),
+            spelled(gone.retracted, &select)
+        ),
+        (vec![], vec!["id:a deduced".to_string()])
+    );
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_subscribes_to_a_deduced_row_appearing_and_disappearing_on_a_volatile_branch()
+-> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    subscription_scenario(&session, &peer).await
+}
+
+/// Native only, as `it_reads_written_and_deduced_facts_alike_on_a_filesystem_branch`.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_subscribes_to_a_deduced_row_appearing_and_disappearing_on_a_filesystem_branch()
+-> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    subscription_scenario(&session, &peer).await
+}

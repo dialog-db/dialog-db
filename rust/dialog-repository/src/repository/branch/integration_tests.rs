@@ -18,7 +18,7 @@ use dialog_search_tree::nodes;
 use dialog_effects::MethodExt as _;
 use dialog_effects::archive::prelude::ArchiveExt as _;
 use dialog_effects::blob::prelude::{ArchiveBlobExt as _, ReadBlobExt as _};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::ops::Range;
 
 use crate::contact;
@@ -97,7 +97,17 @@ async fn setup_repo_with_s3_remote(
         .create()
         .perform(operator)
         .await?;
+    let branch = track_s3_remote(operator, profile, s3, &repo).await?;
+    Ok((repo, branch))
+}
 
+/// The branch `main` of `repo`, tracking its remote on `s3`.
+async fn track_s3_remote(
+    operator: &Peer<VolatileSpace, dialog_peer::Session>,
+    profile: &Peer<VolatileSpace>,
+    s3: &S3Address,
+    repo: &Repository<SignerCredential>,
+) -> Result<Branch> {
     let site_address = s3_site_address(s3);
 
     // The peer keeps the S3 credential; its session syncs with it through
@@ -116,7 +126,7 @@ async fn setup_repo_with_s3_remote(
     let remote_branch = origin.branch("main").open().perform(operator).await?;
     branch.set_upstream(remote_branch).perform(operator).await?;
 
-    Ok((repo, branch))
+    Ok(branch)
 }
 
 #[dialog_common::test]
@@ -1792,6 +1802,131 @@ async fn it_pushes_and_pulls_data_between_repos(s3: S3Address) -> Result<()> {
     Ok(())
 }
 
+/// A push onto a remote whose head is at a format level past what this
+/// release reads is refused by its level, before anything moves, and
+/// the remote keeps that head. The remote's head is planted as a newer
+/// release would publish it: Alice's pushed head, made to require a
+/// newer format and signed again by its issuer.
+#[dialog_common::test]
+async fn it_refuses_to_push_onto_a_remote_head_at_a_newer_format(s3: S3Address) -> Result<()> {
+    use dialog_capability::identity::{Fields, READS_UP_TO};
+    use dialog_corpus::DialogCorpusError;
+    use dialog_effects::authority::Attest;
+
+    let (operator, profile) = test_session_with_peer().await;
+    let (repo, alice) = setup_repo_with_s3_remote(&operator, &profile, &s3, "requires").await?;
+    let fact = |of: &str| {
+        Instruction::Assert(
+            Fact {
+                the: "user/name".parse().expect("an attribute"),
+                of: of.parse().expect("an entity"),
+                is: Value::String(of.into()),
+            },
+            dialog_corpus::Cardinality::Many,
+        )
+    };
+    alice
+        .commit(stream::iter(vec![fact("user:a")]))
+        .perform(&operator)
+        .await?;
+    alice.push().perform(&operator).await?;
+
+    let origin = connect("origin", s3_site_address(&s3), repo.did(), &operator).await?;
+    let remote = origin.branch("main").open().perform(&operator).await?;
+    remote.fetch().perform(&operator).await?;
+    let mut required = remote.revision().context("the remote has a head")?;
+    required.format = Fields::at_level(READS_UP_TO + 1);
+    required.signature = Attest::new(required.payload()).perform(&operator).await?;
+    remote.publish(required.clone()).perform(&operator).await?;
+
+    alice
+        .commit(stream::iter(vec![fact("user:b")]))
+        .perform(&operator)
+        .await?;
+    let pushed = alice.push().perform(&operator).await;
+    assert!(
+        matches!(
+            &pushed,
+            Err(crate::PushError::Fact(DialogCorpusError::NewerFormat { level, .. }))
+                if *level == READS_UP_TO + 1
+        ),
+        "the push is refused: {pushed:?}"
+    );
+
+    let remote = origin.branch("main").open().perform(&operator).await?;
+    let fetched = remote.fetch().perform(&operator).await;
+    assert!(
+        matches!(
+            &fetched,
+            Err(crate::FetchRemoteBranchError::Fact(
+                DialogCorpusError::NewerFormat { .. }
+            ))
+        ),
+        "a fetch refuses it too: {fetched:?}"
+    );
+    let connection = remote.repository().connection(&operator);
+    let kept = remote.upstream().resolve().effect;
+    let kept = kept.perform(&connection).await?.context("a head")?;
+    assert_eq!(
+        kept.content,
+        serde_ipld_dagcbor::to_vec(&required)?,
+        "the remote keeps its head"
+    );
+    Ok(())
+}
+
+/// A pull of a remote whose head is at a format level past what this
+/// release reads is refused by its level when the head is verified, and
+/// nothing of it is adopted.
+#[dialog_common::test]
+async fn it_refuses_to_pull_a_remote_head_at_a_newer_format(s3: S3Address) -> Result<()> {
+    use dialog_capability::identity::{Fields, READS_UP_TO};
+    use dialog_corpus::DialogCorpusError;
+    use dialog_effects::authority::Attest;
+
+    let (operator, profile) = test_session_with_peer().await;
+    let (repo, alice) =
+        setup_repo_with_s3_remote(&operator, &profile, &s3, "requires-pull").await?;
+    alice
+        .commit(stream::iter(vec![Instruction::Assert(
+            Fact {
+                the: "user/name".parse()?,
+                of: "user:a".parse()?,
+                is: Value::String("a".into()),
+            },
+            dialog_corpus::Cardinality::Many,
+        )]))
+        .perform(&operator)
+        .await?;
+    alice.push().perform(&operator).await?;
+
+    let origin = connect("origin", s3_site_address(&s3), repo.did(), &operator).await?;
+    let remote = origin.branch("main").open().perform(&operator).await?;
+    remote.fetch().perform(&operator).await?;
+    let mut required = remote.revision().context("the remote has a head")?;
+    required.format = Fields::at_level(READS_UP_TO + 1);
+    required.signature = Attest::new(required.payload()).perform(&operator).await?;
+    remote.publish(required).perform(&operator).await?;
+
+    let bob = repo.branch("bob").open().perform(&operator).await?;
+    let upstream = origin.branch("main").open().perform(&operator).await?;
+    bob.set_upstream(upstream).perform(&operator).await?;
+    let pulled = bob
+        .pull(crate::Download::MinimalRanges)
+        .perform(&operator)
+        .await;
+    assert!(
+        matches!(
+            &pulled,
+            Err(crate::PullError::Fact(DialogCorpusError::NewerFormat { level, .. }))
+                if *level == READS_UP_TO + 1
+        ),
+        "the pull is refused: {pulled:?}"
+    );
+    assert_eq!(bob.revision(), None, "nothing adopted");
+    Ok(())
+}
+
 /// A push after a reset behind the sync base is refused, not taken for a
 /// fast-forward. Bob pushes B and then C; Alice pulls C, resets to B, and
 /// pushes. The remote still sits at Alice's sync base, so the tree check
@@ -2886,12 +3021,42 @@ async fn session_of<S: PeerSpace>(peer: &Peer<S>) -> Result<Peer<S, dialog_peer:
         .await?)
 }
 
-/// [`Layered`] over `s3`, its profile opened at `location` on `storage`.
+/// [`Layered`] over `s3`, its profile opened at `location` on `storage`,
+/// the author's rows written in four commits.
 async fn layered<S: PeerSpace>(
     seed: &Seed,
     s3: &S3Address,
     storage: &Storage<S>,
     location: &Location,
+) -> Result<Layered<S>> {
+    layered_in(seed, s3, storage, location, 4).await
+}
+
+/// How many commits [`layered_spread`] writes the author's rows in.
+const SPREAD: usize = 20;
+
+/// [`layered`] with the author's rows written in [`SPREAD`] commits, so
+/// the layer's tree holds that many revision records and they span more
+/// than one leaf: a replica that opens a stack over the layer reads the
+/// leaf where the layer's rule and declaration ranges begin, which in a
+/// layer of a few commits also holds every revision record.
+async fn layered_spread<S: PeerSpace>(
+    seed: &Seed,
+    s3: &S3Address,
+    storage: &Storage<S>,
+    location: &Location,
+) -> Result<Layered<S>> {
+    layered_in(seed, s3, storage, location, SPREAD).await
+}
+
+/// [`Layered`] over `s3`, its profile opened at `location` on `storage`,
+/// the author's four hundred rows written in `commits` commits.
+async fn layered_in<S: PeerSpace>(
+    seed: &Seed,
+    s3: &S3Address,
+    storage: &Storage<S>,
+    location: &Location,
+    commits: usize,
 ) -> Result<Layered<S>> {
     use crate::{LayerDeclaration, LayerType};
     use dialog_corpus::{Changes, Statement as _};
@@ -2927,9 +3092,9 @@ async fn layered<S: PeerSpace>(
         .perform(&operator)
         .await?;
     let author = main.stack().perform(&operator).await?;
-    for round in 0..4 {
+    for round in 0..commits {
         let mut bulk = Changes::new();
-        for at in 0..100 {
+        for at in 0..400 / commits {
             noted(
                 &format!("doc:bulk-{round}-{at}").parse()?,
                 &format!("bulk {round} {at} ").repeat(8),
@@ -2958,9 +3123,14 @@ async fn layered<S: PeerSpace>(
         .set_upstream(origin.branch("main").open().perform(&env).await?)
         .perform(&env)
         .await?;
+    // The schema's declaration has not been pulled yet: the stack opens
+    // declaring the layer.
     let follower = replica
         .stack()
-        .declare(LayerDeclaration::new(notes.clone(), LayerType::Branch))
+        .declare(crate::LayerDeclaration::new(
+            notes.clone(),
+            crate::LayerType::Branch,
+        ))
         .perform(&env)
         .await?;
     follower
@@ -2999,17 +3169,22 @@ impl<S: PeerSpace> Layered<S> {
 /// record through that leaf, and fetched it when the replica had never
 /// held it.
 ///
-/// The keys here derive from a seed under which the replica does not
-/// hold that leaf (4 of the first 1000 seeds give that layout, and each
-/// of the 4 fetched), and the test asserts that layout before relying on
-/// it.
+/// A replica holds the leaf where the layer's rule and declaration
+/// ranges begin, since a stack reads both: the rules there run, and a
+/// declaration there is reported as set aside. In a layer of a few
+/// commits that leaf holds every revision record too, so the fixture is
+/// [`layered_spread`], whose records span more leaves. The keys here
+/// derive from a seed under which the replica does not hold the leaf its
+/// record routes to (6 of the first 1000 seeds give that layout over
+/// [`layered_spread`], and none over [`layered`]), and the test asserts
+/// that layout before relying on it.
 #[dialog_common::test]
 async fn it_writes_a_durable_layer_again_from_its_own_blocks(s3: S3Address) -> Result<()> {
-    let seed = Seed::new(415);
+    let seed = Seed::new(3);
     let _entropy = seed.entropy();
     let storage = test_storage().await;
     let location = Location::profile(seed.name("layered"));
-    let layered = layered(&seed, &s3, &storage, &location).await?;
+    let layered = layered_spread(&seed, &s3, &storage, &location).await?;
 
     layered.write("first").await?;
     let layer = layered
@@ -3042,19 +3217,21 @@ async fn it_writes_a_durable_layer_again_from_its_own_blocks(s3: S3Address) -> R
 /// restart, so the fetches counted are those of the open and the write
 /// together: a replica that restarts offline opens its stack and writes.
 ///
-/// The keys here derive from a seed under which the replica, after its
-/// first write, does not hold the leaf a lookup of its layer revision's
-/// record starts at, and the test asserts that layout before relying on
-/// it. A restart reads nothing, so it holds no more after it.
+/// The keys here derive from the seed of
+/// [`it_writes_a_durable_layer_again_from_its_own_blocks`], over its
+/// fixture, under which the replica, after its first write, does not hold
+/// the leaf a lookup of its layer revision's record starts at, and the
+/// test asserts that layout before relying on it. A restart reads
+/// nothing, so it holds no more after it.
 #[dialog_common::test]
 async fn it_writes_a_durable_layer_after_a_restart_from_its_own_blocks(
     s3: S3Address,
 ) -> Result<()> {
-    let seed = Seed::new(415);
+    let seed = Seed::new(3);
     let _entropy = seed.entropy();
     let storage = test_storage().await;
     let location = Location::profile(seed.name("layered"));
-    let before = layered(&seed, &s3, &storage, &location).await?;
+    let before = layered_spread(&seed, &s3, &storage, &location).await?;
     before.write("first").await?;
     let layer = before
         .follower
@@ -3077,6 +3254,8 @@ async fn it_writes_a_durable_layer_after_a_restart_from_its_own_blocks(
     env.reset();
     let repository = restarted.space(follower).open().perform(&env).await?;
     let replica = repository.branch("main").open().perform(&env).await?;
+    // The schema's declaration has not been pulled yet: the stack opens
+    // declaring the layer.
     let stack = replica
         .stack()
         .declare(crate::LayerDeclaration::new(
@@ -4205,22 +4384,22 @@ async fn it_two_party_convergence(s3: S3Address) -> Result<()> {
 use dialog_remote_ucan::UcanAddress;
 use dialog_remote_ucan_s3::helpers::UcanS3Address;
 
-/// The login flow: the ACCOUNT repository is the durable home of
+/// The login flow: the PERSONA repository is the durable home of
 /// delegations, and a device regains access by pulling it. A space
-/// delegates to the account; the account's access branch (holding that
+/// delegates to the persona; the persona's access branch (holding that
 /// grant) is pushed to the access service. A device profile "logs in":
-/// it retains the account-to-profile powerline locally, adds the account
+/// it retains the persona-to-profile powerline locally, adds the persona
 /// as the upstream of its own access branch, and pulls. The pull adopts
-/// the account's delegation records by reference; the prove then reads
+/// the persona's delegation records by reference; the prove then reads
 /// them like any other read, replicating record blocks and envelope
 /// bytes on demand through the walk's reach (each fetch authorized by
 /// the retained powerline plus the in-memory session — proofs that are
 /// already local). The chain proved is the three-hop ladder: space to
-/// account (pulled), account to profile (retained at login), profile to
+/// persona (pulled), persona to profile (retained at login), profile to
 /// operator (in-memory session). No explicit download: this test pins
 /// that proving works on-demand right after a bare pull.
 #[dialog_common::test]
-async fn it_regains_access_by_pulling_the_account(ucan: UcanS3Address) -> Result<()> {
+async fn it_regains_access_by_pulling_the_persona(ucan: UcanS3Address) -> Result<()> {
     use dialog_capability::access::{
         Access as AccessAttenuation, Proof as _, Prove, Retain, TimeRange,
     };
@@ -4234,85 +4413,85 @@ async fn it_regains_access_by_pulling_the_account(ucan: UcanS3Address) -> Result
 
     let ucan_site = SiteAddress::Ucan(UcanAddress::new(&ucan.access_service_url));
 
-    // --- The account: its own identity, its own repository, the durable
+    // --- The persona: its own identity, its own repository, the durable
     // home of delegations. ---
-    let account_storage = test_storage().await;
-    let account_signer = Ed25519Signer::generate().await?;
-    let account_name = unique_name("account");
-    StorageFx::profile(account_name.clone())
+    let persona_storage = test_storage().await;
+    let persona_signer = Ed25519Signer::generate().await?;
+    let persona_name = unique_name("persona");
+    StorageFx::profile(persona_name.clone())
         .create(RawCredential::Signer(SignerCredential::from(
-            account_signer.clone(),
+            persona_signer.clone(),
         )))
-        .perform(&account_storage)
+        .perform(&persona_storage)
         .await?;
-    let account_profile = {
-        // The storage keeps the account's space as its verifier; the key
+    let persona_profile = {
+        // The storage keeps the persona's space as its verifier; the key
         // is the signer the test holds.
-        let credential = SignerCredential::from(account_signer.clone());
+        let credential = SignerCredential::from(persona_signer.clone());
         Peer::new(credential.clone())
-            .with(account_storage.clone())
+            .with(persona_storage.clone())
             .space(test_state(&credential.did()))
             .grant(test_grant().await)
             .await?
     };
-    let account_operator = account_profile
-        .session(b"account-device")
-        .space(account_profile.state())
+    let persona_operator = persona_profile
+        .session(b"persona-device")
+        .space(persona_profile.state())
         .allow(Subject::any())
         .await?;
 
-    // A space grants the ACCOUNT (not a profile): the durable direction,
+    // A space grants the PERSONA (not a profile): the durable direction,
     // so a compromised device profile cannot cost the access.
     let space = Ed25519Signer::generate().await?;
     let space_grant = DelegationBuilder::new()
         .issuer(dialog_credentials::Signer::from(space.clone()))
-        .audience(&account_signer)
+        .audience(&persona_signer)
         .subject(UcanSubject::Specific(space.did()))
         .command(vec!["storage".to_string()])
         .try_build()
         .await?;
-    Subject::from(account_profile.did())
+    Subject::from(persona_profile.did())
         .attenuate(AccessAttenuation)
         .invoke(Retain::<Ucan>::new(UcanDelegation::new(
             DelegationChain::new(space_grant),
         )))
-        .perform(&account_operator)
+        .perform(&persona_operator)
         .await?;
 
-    // Publish the account's access branch to the access service.
-    let account_repo = crate::Repository::from(account_profile.credential().clone());
-    let account_origin = connect(
+    // Publish the persona's access branch to the access service.
+    let persona_repo = crate::Repository::from(persona_profile.credential().clone());
+    let persona_origin = connect(
         "origin",
         ucan_site.clone(),
-        account_repo.did(),
-        &account_operator,
+        persona_repo.did(),
+        &persona_operator,
     )
     .await?;
-    let account_branch = account_repo
+    let persona_branch = persona_repo
         .branch(crate::ACCESS_BRANCH)
         .open()
-        .perform(&account_operator)
+        .perform(&persona_operator)
         .await?;
-    let account_remote_branch = account_origin
+    let persona_remote_branch = persona_origin
         .branch(crate::ACCESS_BRANCH)
         .open()
-        .perform(&account_operator)
+        .perform(&persona_operator)
         .await?;
-    account_branch
-        .set_upstream(account_remote_branch)
-        .perform(&account_operator)
+    persona_branch
+        .set_upstream(persona_remote_branch)
+        .perform(&persona_operator)
         .await?;
     assert!(
-        account_branch
+        persona_branch
             .push()
-            .perform(&account_operator)
+            .perform(&persona_operator)
             .await?
             .is_some()
     );
 
     // --- The device: fresh profile and operator. "Login" retains the
-    // account-to-profile powerline locally (handed over out of band) and
-    // points the profile's access branch at the account. ---
+    // persona-to-profile powerline locally (handed over out of band) and
+    // points the profile's access branch at the persona. ---
     let device_storage = test_storage().await;
     let device_profile = open_peer(
         device_storage.clone(),
@@ -4326,7 +4505,7 @@ async fn it_regains_access_by_pulling_the_account(ucan: UcanS3Address) -> Result
         .await?;
 
     let login_grant = DelegationBuilder::new()
-        .issuer(dialog_credentials::Signer::from(account_signer.clone()))
+        .issuer(dialog_credentials::Signer::from(persona_signer.clone()))
         .audience(&device_profile.did())
         .subject(UcanSubject::Any)
         .command(vec![])
@@ -4342,9 +4521,9 @@ async fn it_regains_access_by_pulling_the_account(ucan: UcanS3Address) -> Result
 
     let device_repo = crate::Repository::from(device_profile.credential().clone());
     let device_origin = connect(
-        "account",
+        "persona",
         ucan_site,
-        account_profile.did(),
+        persona_profile.did(),
         &device_operator,
     )
     .await?;
@@ -4364,7 +4543,7 @@ async fn it_regains_access_by_pulling_the_account(ucan: UcanS3Address) -> Result
         .await?;
 
     // The pull IS the login's data path: authorized by the retained
-    // powerline plus the in-memory session, it adopts the account's
+    // powerline plus the in-memory session, it adopts the persona's
     // delegation records and hydrates their envelopes.
     assert!(
         device_branch
@@ -4372,11 +4551,11 @@ async fn it_regains_access_by_pulling_the_account(ucan: UcanS3Address) -> Result
             .perform(&device_operator)
             .await?
             .is_some(),
-        "the login pull adopts the account's delegations"
+        "the login pull adopts the persona's delegations"
     );
 
     // The device now proves access to the space through the full ladder:
-    // space -> account (pulled), account -> profile (login), profile ->
+    // space -> persona (pulled), persona -> profile (login), profile ->
     // operator (session).
     let mut claim = Prove::<Ucan>::new(
         device_operator.did(),
@@ -4395,7 +4574,7 @@ async fn it_regains_access_by_pulling_the_account(ucan: UcanS3Address) -> Result
     assert_eq!(
         proof.proofs().len(),
         3,
-        "space -> account -> profile -> operator"
+        "space -> persona -> profile -> operator"
     );
 
     Ok(())
@@ -4409,7 +4588,7 @@ async fn it_regains_access_by_pulling_the_account(ucan: UcanS3Address) -> Result
 /// put them there, since a bare pull adopts by reference and envelope
 /// bytes otherwise replicate on first read.
 #[dialog_common::test]
-async fn it_downloads_the_account_branch_on_login(ucan: UcanS3Address) -> Result<()> {
+async fn it_downloads_the_persona_branch_on_login(ucan: UcanS3Address) -> Result<()> {
     use dialog_capability::access::{Access as AccessAttenuation, Retain};
     use dialog_credentials::{Credential as RawCredential, Ed25519Signer, SignerCredential};
     use dialog_effects::archive::prelude::ArchiveExt as _;
@@ -4422,77 +4601,77 @@ async fn it_downloads_the_account_branch_on_login(ucan: UcanS3Address) -> Result
 
     let ucan_site = SiteAddress::Ucan(UcanAddress::new(&ucan.access_service_url));
 
-    // The account, holding a space's grant in its pushed access branch.
-    let account_storage = test_storage().await;
-    let account_signer = Ed25519Signer::generate().await?;
-    let account_name = unique_name("account");
-    StorageFx::profile(account_name.clone())
+    // The persona, holding a space's grant in its pushed access branch.
+    let persona_storage = test_storage().await;
+    let persona_signer = Ed25519Signer::generate().await?;
+    let persona_name = unique_name("persona");
+    StorageFx::profile(persona_name.clone())
         .create(RawCredential::Signer(SignerCredential::from(
-            account_signer.clone(),
+            persona_signer.clone(),
         )))
-        .perform(&account_storage)
+        .perform(&persona_storage)
         .await?;
-    let account_profile = {
-        // The storage keeps the account's space as its verifier; the key
+    let persona_profile = {
+        // The storage keeps the persona's space as its verifier; the key
         // is the signer the test holds.
-        let credential = SignerCredential::from(account_signer.clone());
+        let credential = SignerCredential::from(persona_signer.clone());
         Peer::new(credential.clone())
-            .with(account_storage.clone())
+            .with(persona_storage.clone())
             .space(test_state(&credential.did()))
             .grant(test_grant().await)
             .await?
     };
-    let account_operator = account_profile
-        .session(b"account-device")
-        .space(account_profile.state())
+    let persona_operator = persona_profile
+        .session(b"persona-device")
+        .space(persona_profile.state())
         .allow(Subject::any())
         .await?;
     let space = Ed25519Signer::generate().await?;
     let space_grant = DelegationBuilder::new()
         .issuer(dialog_credentials::Signer::from(space.clone()))
-        .audience(&account_signer)
+        .audience(&persona_signer)
         .subject(UcanSubject::Specific(space.did()))
         .command(vec!["storage".to_string()])
         .try_build()
         .await?;
-    Subject::from(account_profile.did())
+    Subject::from(persona_profile.did())
         .attenuate(AccessAttenuation)
         .invoke(Retain::<Ucan>::new(UcanDelegation::new(
             DelegationChain::new(space_grant),
         )))
-        .perform(&account_operator)
+        .perform(&persona_operator)
         .await?;
-    let account_repo = crate::Repository::from(account_profile.credential().clone());
-    let account_origin = connect(
+    let persona_repo = crate::Repository::from(persona_profile.credential().clone());
+    let persona_origin = connect(
         "origin",
         ucan_site.clone(),
-        account_repo.did(),
-        &account_operator,
+        persona_repo.did(),
+        &persona_operator,
     )
     .await?;
-    let account_branch = account_repo
+    let persona_branch = persona_repo
         .branch(crate::ACCESS_BRANCH)
         .open()
-        .perform(&account_operator)
+        .perform(&persona_operator)
         .await?;
-    let account_remote_branch = account_origin
+    let persona_remote_branch = persona_origin
         .branch(crate::ACCESS_BRANCH)
         .open()
-        .perform(&account_operator)
+        .perform(&persona_operator)
         .await?;
-    account_branch
-        .set_upstream(account_remote_branch)
-        .perform(&account_operator)
+    persona_branch
+        .set_upstream(persona_remote_branch)
+        .perform(&persona_operator)
         .await?;
     assert!(
-        account_branch
+        persona_branch
             .push()
-            .perform(&account_operator)
+            .perform(&persona_operator)
             .await?
             .is_some()
     );
 
-    // The device logs in: retain the powerline, point at the account,
+    // The device logs in: retain the powerline, point at the persona,
     // pull WITH download.
     let device_storage = test_storage().await;
     let device_profile = open_peer(
@@ -4506,7 +4685,7 @@ async fn it_downloads_the_account_branch_on_login(ucan: UcanS3Address) -> Result
         .allow(Subject::any())
         .await?;
     let login_grant = DelegationBuilder::new()
-        .issuer(dialog_credentials::Signer::from(account_signer.clone()))
+        .issuer(dialog_credentials::Signer::from(persona_signer.clone()))
         .audience(&device_profile.did())
         .subject(UcanSubject::Any)
         .command(vec![])
@@ -4521,9 +4700,9 @@ async fn it_downloads_the_account_branch_on_login(ucan: UcanS3Address) -> Result
         .await?;
     let device_repo = crate::Repository::from(device_profile.credential().clone());
     let device_origin = connect(
-        "account",
+        "persona",
         ucan_site,
-        account_profile.did(),
+        persona_profile.did(),
         &device_operator,
     )
     .await?;
@@ -4547,7 +4726,7 @@ async fn it_downloads_the_account_branch_on_login(ucan: UcanS3Address) -> Result
             .perform(&device_operator)
             .await?
             .is_some(),
-        "the login pull adopts the account's delegations"
+        "the login pull adopts the persona's delegations"
     );
 
     // Every retained delegation's envelope must now be readable from the
@@ -5362,7 +5541,7 @@ async fn it_downloads_missing_content_when_the_reach_asks_for_it(s3: S3Address) 
 
     let (expected_blocks, expected_blobs) = drain(
         repo_a
-            .snapshot(revision.clone())
+            .snapshot(revision.clone())?
             .export()
             .perform(&operator_a),
     )
@@ -5402,7 +5581,7 @@ async fn it_downloads_missing_content_when_the_reach_asks_for_it(s3: S3Address) 
     // itself is absent, and everything under it is unreachable.
     let (local_blocks, local_blobs) = drain(
         repo_b
-            .snapshot(revision.clone())
+            .snapshot(revision.clone())?
             .export()
             .sparse()
             .perform(&operator_b),
@@ -5425,7 +5604,7 @@ async fn it_downloads_missing_content_when_the_reach_asks_for_it(s3: S3Address) 
         .await?;
     let (downloaded_blocks, downloaded_blobs) = drain(
         repo_b
-            .snapshot(revision.clone())
+            .snapshot(revision.clone())?
             .export()
             .download(upstream)
             .perform(&operator_b),
@@ -5441,7 +5620,7 @@ async fn it_downloads_missing_content_when_the_reach_asks_for_it(s3: S3Address) 
     // And the fetched content was cached locally on the way through, so a
     // plain export now succeeds where it found nothing before.
     let (cached_blocks, cached_blobs) =
-        drain(repo_b.snapshot(revision).export().perform(&operator_b)).await?;
+        drain(repo_b.snapshot(revision)?.export().perform(&operator_b)).await?;
     assert_eq!(
         (cached_blocks, cached_blobs),
         (expected_blocks, expected_blobs),
@@ -5604,7 +5783,7 @@ async fn it_downloads_spilled_values_a_pull_never_shipped(s3: S3Address) -> Resu
     // only surface at the destination, at read time.
     let refused = drain(
         repo_b
-            .snapshot(revision.clone())
+            .snapshot(revision.clone())?
             .export()
             .perform(&operator_b),
     )
@@ -5623,7 +5802,7 @@ async fn it_downloads_spilled_values_a_pull_never_shipped(s3: S3Address) -> Resu
         .perform(&operator_b)
         .await?;
     let items = repo_b
-        .snapshot(revision)
+        .snapshot(revision)?
         .export()
         .download(upstream)
         .perform(&operator_b);
@@ -5678,76 +5857,76 @@ async fn it_never_waits_on_its_own_fetch_when_the_access_head_ran_ahead_of_the_a
 
     let ucan_site = SiteAddress::Ucan(UcanAddress::new(&ucan.access_service_url));
 
-    // The account publishes its access branch, holding one grant, to the
+    // The persona publishes its access branch, holding one grant, to the
     // access service.
-    let account_storage = test_storage().await;
-    let account_signer = Ed25519Signer::generate().await?;
-    let account_name = unique_name("account");
-    StorageFx::profile(account_name.clone())
+    let persona_storage = test_storage().await;
+    let persona_signer = Ed25519Signer::generate().await?;
+    let persona_name = unique_name("persona");
+    StorageFx::profile(persona_name.clone())
         .create(RawCredential::Signer(SignerCredential::from(
-            account_signer.clone(),
+            persona_signer.clone(),
         )))
-        .perform(&account_storage)
+        .perform(&persona_storage)
         .await?;
-    let account_profile = {
-        // The storage keeps the account's space as its verifier; the key
+    let persona_profile = {
+        // The storage keeps the persona's space as its verifier; the key
         // is the signer the test holds.
-        let credential = SignerCredential::from(account_signer.clone());
+        let credential = SignerCredential::from(persona_signer.clone());
         Peer::new(credential.clone())
-            .with(account_storage.clone())
+            .with(persona_storage.clone())
             .space(test_state(&credential.did()))
             .grant(test_grant().await)
             .await?
     };
-    let account_operator = account_profile
-        .session(b"account-device")
-        .space(account_profile.state())
+    let persona_operator = persona_profile
+        .session(b"persona-device")
+        .space(persona_profile.state())
         .allow(Subject::any())
         .await?;
     let space = Ed25519Signer::generate().await?;
     let space_grant = DelegationBuilder::new()
         .issuer(dialog_credentials::Signer::from(space.clone()))
-        .audience(&account_signer)
+        .audience(&persona_signer)
         .subject(UcanSubject::Specific(space.did()))
         .command(vec!["storage".to_string()])
         .try_build()
         .await?;
-    Subject::from(account_profile.did())
+    Subject::from(persona_profile.did())
         .attenuate(AccessAttenuation)
         .invoke(Retain::<Ucan>::new(UcanDelegation::new(
             DelegationChain::new(space_grant),
         )))
-        .perform(&account_operator)
+        .perform(&persona_operator)
         .await?;
-    let account_repo = crate::Repository::from(account_profile.credential().clone());
-    let account_origin = connect(
+    let persona_repo = crate::Repository::from(persona_profile.credential().clone());
+    let persona_origin = connect(
         "origin",
         ucan_site.clone(),
-        account_repo.did(),
-        &account_operator,
+        persona_repo.did(),
+        &persona_operator,
     )
     .await?;
-    let account_branch = account_repo
+    let persona_branch = persona_repo
         .branch(crate::ACCESS_BRANCH)
         .open()
-        .perform(&account_operator)
+        .perform(&persona_operator)
         .await?;
-    let account_remote_branch = account_origin
+    let persona_remote_branch = persona_origin
         .branch(crate::ACCESS_BRANCH)
         .open()
-        .perform(&account_operator)
+        .perform(&persona_operator)
         .await?;
-    account_branch
-        .set_upstream(account_remote_branch)
-        .perform(&account_operator)
+    persona_branch
+        .set_upstream(persona_remote_branch)
+        .perform(&persona_operator)
         .await?;
-    account_branch.push().perform(&account_operator).await?;
-    let head = account_branch
+    persona_branch.push().perform(&persona_operator).await?;
+    let head = persona_branch
         .revision()
         .context("the push established a head")?;
 
-    // A device of the account: its login grant retained locally, the
-    // account tracked as its access upstream.
+    // A device of the persona: its login grant retained locally, the
+    // persona tracked as its access upstream.
     let device_storage = test_storage().await;
     let device_profile = open_peer(
         device_storage.clone(),
@@ -5760,7 +5939,7 @@ async fn it_never_waits_on_its_own_fetch_when_the_access_head_ran_ahead_of_the_a
         .allow(Subject::any())
         .await?;
     let login_grant = DelegationBuilder::new()
-        .issuer(dialog_credentials::Signer::from(account_signer.clone()))
+        .issuer(dialog_credentials::Signer::from(persona_signer.clone()))
         .audience(&device_profile.did())
         .subject(UcanSubject::Any)
         .command(vec![])
@@ -5775,9 +5954,9 @@ async fn it_never_waits_on_its_own_fetch_when_the_access_head_ran_ahead_of_the_a
         .await?;
     let device_repo = crate::Repository::from(device_profile.credential().clone());
     let device_origin = connect(
-        "account",
+        "persona",
         ucan_site,
-        account_profile.did(),
+        persona_profile.did(),
         &device_operator,
     )
     .await?;
@@ -5796,10 +5975,10 @@ async fn it_never_waits_on_its_own_fetch_when_the_access_head_ran_ahead_of_the_a
         .perform(&device_operator)
         .await?;
 
-    // The head runs ahead of the archive: the account's revision, none
+    // The head runs ahead of the archive: the persona's revision, none
     // of its nodes. Every proof from here has to fetch to read.
     // Planted with `perform_unchecked`: the device's own access head is
-    // not in the account's, and the point here is a head whose nodes the
+    // not in the persona's, and the point here is a head whose nodes the
     // archive lacks, not how it got there.
     device_branch
         .reset(head)
@@ -5845,23 +6024,35 @@ async fn it_downloads_only_the_operational_regions(s3: S3Address) -> Result<()> 
 
     // Several commits, so the history region holds many records rather
     // than one: history grows per edit, the data regions per live fact.
+    let resident = |round: usize, i: usize, edit: usize| Fact {
+        the: "user/name".parse().expect("valid attribute"),
+        of: format!("user:{round}-{i}").parse().expect("valid entity"),
+        // Wide enough that the fixture fills real leaves: a tree of a few
+        // 64KiB segments has no structure to prune, and the whole point is
+        // the pruning.
+        is: Value::String(format!("resident-{round}-{i}-{edit}").repeat(24)),
+    };
     for round in 0..6 {
         let facts: Vec<_> = (0..120)
-            .map(|i| {
-                Instruction::Assert(
-                    Fact {
-                        the: "user/name".parse().expect("valid attribute"),
-                        of: format!("user:{round}-{i}").parse().expect("valid entity"),
-                        // Wide enough that the fixture fills real leaves: a
-                        // tree of a few 64KiB segments has no structure to
-                        // prune, and the whole point is the pruning.
-                        is: Value::String(format!("resident-{round}-{i}").repeat(24)),
-                    },
-                    dialog_corpus::Cardinality::Many,
-                )
-            })
+            .map(|i| Instruction::Assert(resident(round, i, 0), dialog_corpus::Cardinality::Many))
             .collect();
         alice.commit(stream::iter(facts)).perform(&operator).await?;
+    }
+    // Then edits that replace every value, which grow the history region
+    // and leave the data regions their size. Without them the history
+    // region is a few leaves, and where the search tree's boundaries fall
+    // (they move with the random revision and issuer facts) it can lie
+    // wholly in the leaves the scoped download reads anyway at the edges
+    // of its ranges, so the two downloads read the same blocks.
+    for edit in 1..=3 {
+        for round in 0..6 {
+            let facts: Vec<_> = (0..120)
+                .map(|i| {
+                    Instruction::Assert(resident(round, i, edit), dialog_corpus::Cardinality::One)
+                })
+                .collect();
+            alice.commit(stream::iter(facts)).perform(&operator).await?;
+        }
     }
     assert!(alice.push().perform(&operator).await?.is_some());
 
@@ -6004,7 +6195,7 @@ async fn it_downloads_one_block_at_a_time(s3: S3Address) -> Result<()> {
             .await?;
     }
 
-    // Blobs too: the account database stores delegation envelopes as
+    // Blobs too: the persona database stores delegation envelopes as
     // blobs, and those travel their own channel rather than the archive
     // index, so a download that parallelizes blocks may still serialize
     // these.
@@ -6196,7 +6387,7 @@ async fn it_downloads_one_block_at_a_time_over_ucan(ucan: UcanS3Address) -> Resu
 /// the remote, the block `Flight` and the worker, so the push is the
 /// control: whatever serialized the pull was in the pull's own read shape.
 /// (It was the merge's integrate, resolving one change at a time; see
-/// `it_joins_an_account_from_a_seeded_device`.)
+/// `it_joins_a_persona_from_a_seeded_device`.)
 ///
 /// This asserts the contrast directly, in one test: push the tree
 /// (measuring PUT overlap), then pull it into a cold replica that holds
@@ -6422,7 +6613,7 @@ async fn it_downloads_serially_while_pushing_concurrently(ucan: UcanS3Address) -
     );
     // And no stretch of the pull went one fetch at a time: the floor is
     // the head chain (the resolve and the dependent reads it names),
-    // measured at 3. The same 12 as the account join, for the same
+    // measured at 3. The same 12 as the persona join, for the same
     // load-sensitivity reason recorded there.
     assert!(
         serial_run < 12,
@@ -6438,8 +6629,8 @@ async fn it_downloads_serially_while_pushing_concurrently(ucan: UcanS3Address) -
 /// #492, the login path: a profile branch carrying what tonk's does.
 ///
 /// Modelled on `hydrate_untrusted` in tonk's
-/// `router/account_state.rs`, which is what runs when a device signs in:
-/// point the profile's main branch at the account remote, then
+/// `router/persona_state.rs`, which is what runs when a device signs in:
+/// point the profile's main branch at the persona remote, then
 /// `pull(Download::Operational)` so the authorization walk afterwards
 /// reads entirely locally.
 ///
@@ -6648,7 +6839,7 @@ async fn it_downloads_delegation_blobs_concurrently(ucan: UcanS3Address) -> Resu
     // to fall back to one fetch at a time. The floor is the head chain
     // (the resolve and the dependent reads it names), measured at 3. The
     // bound is loose because the gauge is load-sensitive, and is the
-    // account join's 12 -- see its note there, and bead dialog-db-88.
+    // persona join's 12 -- see its note there, and bead dialog-db-88.
     assert!(
         serial_run < 12,
         "the login path made {serial_run} remote fetches in a row with \
@@ -6846,13 +7037,13 @@ async fn it_integrates_a_first_contact_unscreened(s3: S3Address) -> Result<()> {
     Ok(())
 }
 
-/// #492, the scenario the HAR traces: a SECOND DEVICE joining an account.
+/// #492, the scenario the HAR traces: a SECOND DEVICE joining a persona.
 ///
 /// Both sides are seeded, and that is the whole point. A device's first
 /// load creates its own profile with the shipped defaults -- concept
 /// definitions, rules, views, a starter space -- before it has ever seen
-/// an account. Signing in then points that already-populated branch at
-/// the account's remote and pulls, so the pull is a MERGE of two
+/// a persona. Signing in then points that already-populated branch at
+/// the persona's remote and pulls, so the pull is a MERGE of two
 /// independently seeded trees, not the adoption of an empty one.
 ///
 /// Every earlier version of this test got that wrong in one of two ways:
@@ -6873,8 +7064,8 @@ async fn it_integrates_a_first_contact_unscreened(s3: S3Address) -> Result<()> {
 /// the same run. It reproduces identically on native, which is what ruled
 /// out the single-threaded-wasm theory the earlier passes chased.
 #[dialog_common::test]
-async fn it_joins_an_account_from_a_seeded_device(ucan: UcanS3Address) -> Result<()> {
-    use crate::helpers::{Counting, fill_account_branch};
+async fn it_joins_a_persona_from_a_seeded_device(ucan: UcanS3Address) -> Result<()> {
+    use crate::helpers::{Counting, fill_persona_branch};
     use crate::repository::snapshot::codec;
     use ruzstd::decoding::StreamingDecoder;
     use std::io;
@@ -6892,7 +7083,7 @@ async fn it_joins_an_account_from_a_seeded_device(ucan: UcanS3Address) -> Result
         .count();
 
     // The joining device's OWN content, captured from a real first load
-    // before it had ever seen an account: definitions, rules, views, a
+    // before it had ever seen a persona: definitions, rules, views, a
     // starter space. This is what makes the pull a merge -- a device with
     // nothing local gives the differential no base to diff, so it fetches
     // nothing and the download that follows finds the tree already there.
@@ -6904,7 +7095,7 @@ async fn it_joins_an_account_from_a_seeded_device(ucan: UcanS3Address) -> Result
     )?;
     let device_items = codec::decode(&device_snapshot)?;
     println!(
-        "FIXTURE account: blocks={} blobs={blobs} roots={roots:?} | device: {} items",
+        "FIXTURE persona: blocks={} blobs={blobs} roots={roots:?} | device: {} items",
         items.len() - blobs,
         device_items.len()
     );
@@ -6917,29 +7108,29 @@ async fn it_joins_an_account_from_a_seeded_device(ucan: UcanS3Address) -> Result
     let (operator, profile) = test_session_with_peer().await;
     let site = SiteAddress::Ucan(UcanAddress::new(&ucan.access_service_url));
 
-    // Device 1: the account. Seed it the way a first load seeds a profile,
+    // Device 1: the persona. Seed it the way a first load seeds a profile,
     // then publish it.
-    let account_repo = profile
-        .space(unique_name("join-account"))
+    let persona_repo = profile
+        .space(unique_name("join-persona"))
         .create()
         .perform(&operator)
         .await?;
-    let chain = account_repo
+    let chain = persona_repo
         .access()
-        .claim(&account_repo)
+        .claim(&persona_repo)
         .delegate(profile.did())
         .perform(&operator)
         .await?;
     profile.access().save(chain).perform(&operator).await?;
-    let account_origin = connect("origin", site.clone(), account_repo.did(), &operator).await?;
-    let account = account_repo
+    let persona_origin = connect("origin", site.clone(), persona_repo.did(), &operator).await?;
+    let persona = persona_repo
         .branch(crate::ACCESS_BRANCH)
         .open()
         .perform(&operator)
         .await?;
-    account
+    persona
         .set_upstream(
-            account_origin
+            persona_origin
                 .branch(crate::ACCESS_BRANCH)
                 .open()
                 .perform(&operator)
@@ -6947,21 +7138,21 @@ async fn it_joins_an_account_from_a_seeded_device(ucan: UcanS3Address) -> Result
         )
         .perform(&operator)
         .await?;
-    // The account's content is the REAL captured tree, imported blocks and
+    // The persona's content is the REAL captured tree, imported blocks and
     // blobs alike -- not a synthetic stand-in. Importing puts the content
     // in the archive; committing the facts is what gives the branch a head
     // that references it, which is what a push has to ship and a join has
     // to pull.
-    let imported = account_repo
+    let imported = persona_repo
         .import(stream::iter(items))
         .perform(&operator)
         .await?;
     println!("IMPORTED {imported:?}");
-    let delegations = fill_account_branch(&account, 2, &operator).await?;
+    let delegations = fill_persona_branch(&persona, 2, &operator).await?;
 
     // The push is the control: same tree, same remote, other direction.
     let push_env = Counting::new(operator.clone());
-    let pushed = account.push().perform(&push_env).await?;
+    let pushed = persona.push().perform(&push_env).await?;
     let uploads = push_env.count("fork::Fork");
     let push_peak = push_env.peak_forks_in_flight();
     println!(
@@ -6970,15 +7161,15 @@ async fn it_joins_an_account_from_a_seeded_device(ucan: UcanS3Address) -> Result
     );
 
     // Device 2: its own profile, its own storage, SEEDED with defaults of
-    // its own before it ever sees the account -- the state a first load
+    // its own before it ever sees the persona -- the state a first load
     // leaves behind.
     let (device_operator, device_profile) = test_session_with_peer().await;
     device_profile
         .access()
         .save(
-            account_repo
+            persona_repo
                 .access()
-                .claim(&account_repo)
+                .claim(&persona_repo)
                 .delegate(device_profile.did())
                 .perform(&operator)
                 .await?,
@@ -7000,11 +7191,11 @@ async fn it_joins_an_account_from_a_seeded_device(ucan: UcanS3Address) -> Result
         .perform(&device_operator)
         .await?;
     println!("DEVICE IMPORTED {device_imported:?}");
-    fill_account_branch(&device, 1, &device_operator).await?;
+    fill_persona_branch(&device, 1, &device_operator).await?;
 
-    // Sign in: point the seeded branch at the account and pull.
+    // Sign in: point the seeded branch at the persona and pull.
     let device_remote =
-        connect("account-access", site, account_repo.did(), &device_operator).await?;
+        connect("persona-access", site, persona_repo.did(), &device_operator).await?;
     device
         .set_upstream(
             device_remote
@@ -7037,7 +7228,7 @@ async fn it_joins_an_account_from_a_seeded_device(ucan: UcanS3Address) -> Result
 
     assert!(
         hydrations > 8,
-        "the joining device must pull the account across the wire for its \
+        "the joining device must pull the persona across the wire for its \
          overlap to mean anything (hydrations={hydrations}). Effects: {:?}",
         env.snapshot()
     );
@@ -7067,7 +7258,7 @@ async fn it_joins_an_account_from_a_seeded_device(ucan: UcanS3Address) -> Result
     // Making the gauge load-independent is bead dialog-db-88.
     assert!(
         serial_run < 12,
-        "a device joining the account made {hydrations} remote fetches, and \
+        "a device joining the persona made {hydrations} remote fetches, and \
          {serial_run} of them ran back-to-back with nothing else in flight \
          (peak {remote_peak} over the whole pull). One round trip at a time \
          is the HAR's shape exactly. This reproduces on BOTH native and \
@@ -7428,7 +7619,7 @@ async fn it_hydrates_a_spill_a_legacy_remote_holds_as_a_block(s3: S3Address) -> 
         .perform(&operator_a)
         .await?;
     let items = repo_a
-        .snapshot(revision.clone())
+        .snapshot(revision.clone())?
         .export()
         .perform(&operator_a);
     futures_util::pin_mut!(items);
@@ -7938,7 +8129,7 @@ async fn it_does_not_take_a_rival_head_of_one_version_as_seen(s3: S3Address) -> 
 }
 
 /// A rule that holds a pattern replicates as its facts: its body is in
-/// format 5, so a peer that pulls the branch gets the rule and it fires
+/// format 6, so a peer that pulls the branch gets the rule and it fires
 /// there, over what was pulled and over what is pulled after, and a
 /// subscription there through the rule stays current. Cross-target: the
 /// client runs on native and in the browser against the provisioned S3.
@@ -7946,7 +8137,6 @@ async fn it_does_not_take_a_rival_head_of_one_version_as_seen(s3: S3Address) -> 
 async fn it_replicates_a_rule_that_holds_a_pattern(s3: S3Address) -> Result<()> {
     use dialog_query::concept::query::ConceptQuery;
     use dialog_query::query::Output as _;
-    use dialog_query::rule::body::format_of;
     use dialog_query::types::Any;
     use dialog_query::{
         ConceptConclusion, ConceptDescriptor, DeductiveRule, MapPattern, Parameters, Pattern,
@@ -8070,7 +8260,7 @@ async fn it_replicates_a_rule_that_holds_a_pattern(s3: S3Address) -> Result<()> 
             .is_some()
     );
 
-    // The rule arrived, as format 5, and fires on Bob's side.
+    // The rule arrived, as its definition, and fires on Bob's side.
     let sources: Vec<Fact> = bob_branch
         .claims()
         .select(
@@ -8086,11 +8276,7 @@ async fn it_replicates_a_rule_that_holds_a_pattern(s3: S3Address) -> Result<()> 
     let [source] = sources.as_slice() else {
         anyhow::bail!("one body pulled, found {}", sources.len());
     };
-    assert!(
-        matches!(&source.is, Value::Bytes(bytes)
-            if format_of(bytes) == Some(5)),
-        "the pulled body is in format 5"
-    );
+    assert_eq!(source.is, rule.stored(), "the pulled body is the rule's");
     let mut subscription = bob_branch.subscribe(headings()?);
     let first = subscription
         .poll(&bob_operator)
@@ -8611,13 +8797,14 @@ async fn it_refuses_a_push_that_lost_to_another_head_at_a_remote_that_does_not_s
 /// that read's error: it is not taken for landed, and its sync point does
 /// not move.
 ///
-/// The remote's head cell is made to hold bytes that are no revision,
-/// written there as any writer of the cell could, so the push's one read
-/// of it fails to decode.
+/// The remote's head cell is made to hold a head another release wrote, so
+/// the push's one read of it is refused. Bytes no release writes, put there
+/// as any writer of the cell could, are replaced instead.
 #[dialog_common::test]
 async fn it_reports_a_failed_read_after_losing_at_a_remote_that_does_not_say_what_it_holds(
     s3: S3Address,
 ) -> Result<()> {
+    use dialog_corpus::DialogCorpusError;
     use dialog_effects::memory::prelude::{
         CellExt as _, MemoryExt as _, PublishCellExt as _, SpaceExt as _,
     };
@@ -8638,14 +8825,18 @@ async fn it_reports_a_failed_read_after_losing_at_a_remote_that_does_not_say_wha
         .cache()
         .content()
         .context("the author recorded the remote's head")?;
-    remote
+    let cell = remote
         .did()
         .writer()
         .memory()
         .space(format!("branch/{branch}"))
-        .cell("revision")
-        .publish(b"not a revision".to_vec(), Some(recorded.version))
-        .perform(&remote.connection(&devices.operator))
+        .cell("revision");
+    let connection = remote.connection(&devices.operator);
+    let newer = serde_ipld_dagcbor::to_vec(&BTreeMap::from([("digest", 1)]))?;
+    let planted = cell
+        .clone()
+        .publish(newer, Some(recorded.version))
+        .perform(&connection)
         .await?;
 
     let target = devices
@@ -8663,7 +8854,10 @@ async fn it_reports_a_failed_read_after_losing_at_a_remote_that_does_not_say_wha
         .perform(&devices.env)
         .await;
     assert!(
-        matches!(&failed, Err(crate::PushError::FetchRemoteBranch(_))),
+        matches!(
+            &failed,
+            Err(crate::PushError::Fact(DialogCorpusError::OtherRelease(_)))
+        ),
         "the push fails with the read's error, not as landed: {failed:?}"
     );
     assert_eq!(
@@ -8671,10 +8865,28 @@ async fn it_reports_a_failed_read_after_losing_at_a_remote_that_does_not_say_wha
         before,
         "a failed push does not move the sync point"
     );
+
+    cell.publish(b"not a revision".to_vec(), Some(planted))
+        .perform(&connection)
+        .await?;
+    devices
+        .bob
+        .push()
+        .assuming_upstream()
+        .perform(&devices.env)
+        .await?;
+    let ours = devices.bob.revision().map(|head| head.tree);
+    assert_eq!(devices.bob.tracked().tree(&target), ours, "it landed");
     Ok(())
 }
 
+#[cfg(not(feature = "web-integration-tests"))]
+mod endless_rules;
 mod lost_blocks;
 mod push_costs;
 mod races;
+// Native only: the cross-target job would look for its half in the browser.
+#[cfg(not(feature = "web-integration-tests"))]
+mod spawned;
 mod undecodable;
+mod windows;

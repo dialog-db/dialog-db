@@ -17,8 +17,8 @@ use dialog_credentials::{Ed25519Signer, Signer};
 use dialog_effects::MethodExt as _;
 use dialog_effects::archive::ArchiveError;
 use dialog_effects::archive::prelude::*;
-use dialog_effects::blob::BlobError;
 use dialog_effects::blob::prelude::*;
+use dialog_effects::blob::{BlobError, Read};
 use dialog_effects::memory::prelude::CellScope;
 use dialog_effects::memory::{Current, Edition, MemoryError, Publish, Resolve, Version, Watch};
 use dialog_ucan::Scope;
@@ -787,6 +787,309 @@ async fn it_answers_a_request_the_service_never_answers_as_unavailable(
     Ok(())
 }
 
+/// More than a browser buffers of a response nobody reads.
+const LARGE: usize = 2_500_000;
+
+/// How many connections a browser opens to one host over HTTP/1.1.
+const CONNECTIONS: u8 = 6;
+
+/// Blobs of [`LARGE`] bytes the service holds for `subject`.
+async fn large_blobs(
+    service: &UcanServiceAddress,
+    signer: &Ed25519Signer,
+    subject: &Subject,
+    count: u8,
+) -> anyhow::Result<Vec<Vec<u8>>> {
+    let blobs: Vec<Vec<u8>> = (0..count).map(|at| vec![at; LARGE]).collect();
+    for content in &blobs {
+        let blob = subject.clone().writer().archive().blob();
+        let import = blob.import(Blake3Hash::hash(content), LARGE as u64);
+        let mut sink = perform(service, signer, import).await?;
+        sink.write_all(content).await?;
+        sink.finish().await?;
+    }
+    Ok(blobs)
+}
+
+/// `work`'s outcome, or a failure when it takes ten seconds, far less than
+/// a request waits for its answer.
+async fn in_time<T, E>(work: impl Future<Output = Result<T, E>>) -> anyhow::Result<T>
+where
+    anyhow::Error: From<E>,
+{
+    match crate::socket::within(std::time::Duration::from_secs(10), work).await {
+        Some(outcome) => Ok(outcome?),
+        None => anyhow::bail!("not answered in time"),
+    }
+}
+
+/// How many requests reached the service.
+async fn asked(service: &UcanServiceAddress) -> anyhow::Result<usize> {
+    let said = dialog_remote_s3::http_client()
+        .get(&service.endpoint)
+        .send()
+        .await?;
+    Ok(said.text().await?.parse()?)
+}
+
+/// The blob `content`, opened.
+async fn opened(
+    service: &UcanServiceAddress,
+    signer: &Ed25519Signer,
+    subject: &Subject,
+    content: &[u8],
+) -> anyhow::Result<dialog_effects::blob::BlobReader> {
+    let blob = subject.clone().reader().archive().blob();
+    let read = blob.read(Blake3Hash::hash(content));
+    Ok(perform(service, signer, read).await?)
+}
+
+/// Large blobs opened and not read take no connection from the requests
+/// beside them: a cell is resolved and published and a block stored, beside
+/// as many blobs as a browser has connections and beside more than may lie
+/// unread for readers that are away. The blobs are read whole afterwards,
+/// and each request was sent once. In a browser the three failed, each
+/// after 30 seconds, for as long as the blobs lay unread.
+#[dialog_common::test]
+async fn it_answers_beside_blobs_left_unread(service: UcanServiceAddress) -> anyhow::Result<()> {
+    for count in [CONNECTIONS, 20] {
+        let (signer, subject) = owner().await;
+        let blobs = large_blobs(&service, &signer, &subject, count).await?;
+        let before = asked(&service).await?;
+        let mut unread = Vec::new();
+        for content in &blobs {
+            unread.push(in_time(opened(&service, &signer, &subject, content)).await?);
+        }
+
+        let cell = CellScope::new(subject.clone(), "local", "head");
+        let empty = in_time(perform(&service, &signer, cell.clone().resolve())).await?;
+        assert_eq!(empty, None, "beside {count}");
+        let publish = cell.publish(b"head".to_vec(), None);
+        let version = in_time(perform(&service, &signer, publish)).await?;
+        let block = subject.clone().writer().archive().catalog("index");
+        let put = block.put(Buffer::from(b"a block".to_vec()));
+        in_time(perform(&service, &signer, put)).await?;
+
+        for (reader, content) in unread.into_iter().zip(&blobs) {
+            let (served, _) = in_time(drain(reader)).await?;
+            assert!(served == *content, "{} bytes", served.len());
+        }
+        let held = in_time(perform(&service, &signer, cell.resolve())).await?;
+        let content = b"head".to_vec();
+        assert_eq!(held, Some(Edition { content, version }), "beside {count}");
+        let sent = asked(&service).await? - before;
+        assert_eq!(sent, count as usize + 4, "each request is sent once");
+    }
+    Ok(())
+}
+
+/// A body that breaks off is an error to its reader, also where it broke
+/// off before its reader came.
+#[dialog_common::test(fault = crate::helpers::Fault::Broken)]
+async fn it_tells_a_reader_of_a_body_that_broke_off(
+    service: UcanServiceAddress,
+) -> anyhow::Result<()> {
+    let (signer, subject) = owner().await;
+    let blobs = large_blobs(&service, &signer, &subject, 1).await?;
+    for away in [0, 500] {
+        let reader = in_time(opened(&service, &signer, &subject, &blobs[0])).await?;
+        dialog_common::time::sleep(std::time::Duration::from_millis(away)).await;
+        let served = crate::socket::within(std::time::Duration::from_secs(10), async {
+            let mut reader = reader;
+            while reader.next().await?.is_some() {}
+            Ok::<_, BlobError>(())
+        })
+        .await;
+        assert!(
+            matches!(served, Some(Err(BlobError::Storage(_)))),
+            "after {away} ms: {served:?}"
+        );
+    }
+    Ok(())
+}
+
+/// What is asked for while its reader is away is bounded over the reads of
+/// S3 and of the service together, since a browser opens its connections
+/// per origin, whichever asks: of ten reads of each, sixteen are sent. Once
+/// their readers come each is answered, and none is sent twice.
+///
+/// The bound is a browser's: natively a read goes on only while it is
+/// polled, so there only what is sent in the end is checked.
+///
+/// The answers take 700 ms, longer than the readers are away and far less
+/// than the time a read is sent again after, over the two rounds a
+/// browser's six connections need for the first ten.
+#[dialog_common::test(
+    fault = crate::helpers::Fault::Slow {
+        from: 1,
+        times: 1_000,
+        by: std::time::Duration::from_millis(700),
+    }
+)]
+async fn it_bounds_what_both_remotes_ask_for_together(
+    service: UcanServiceAddress,
+) -> anyhow::Result<()> {
+    use dialog_remote_s3::{Permit, S3, S3Invocation};
+    use futures::FutureExt as _;
+
+    let (signer, subject) = owner().await;
+    let blobs = large_blobs(&service, &signer, &subject, 1).await?;
+    let before = asked(&service).await?;
+    let ours = UcanSite::default();
+    let mut mine = Vec::new();
+    for _ in 0..10 {
+        let blob = subject.clone().reader().archive().blob();
+        let read = blob.read(Blake3Hash::hash(&blobs[0]));
+        let authorization = issued(&signer, &read).await;
+        let address = UcanAddress::new(&service.endpoint);
+        mine.push(Box::pin(
+            Provider::<ForkInvocation<UcanSite, Read>>::execute(
+                &ours,
+                ForkInvocation::new(read, address, authorization),
+            ),
+        ));
+    }
+    let site = S3::default();
+    let mut others: Vec<_> = (0..10)
+        .map(|at| {
+            let read = subject.clone().reader().archive().blob().read([at; 32]);
+            let permit = Permit {
+                url: service.endpoint.parse().expect("a url"),
+                method: "POST".into(),
+                headers: vec![],
+            };
+            Box::pin(Provider::<S3Invocation<Read>>::execute(
+                &site,
+                S3Invocation::new(permit, read),
+            ))
+        })
+        .collect();
+    for read in &mut mine {
+        assert!(read.as_mut().now_or_never().is_none());
+    }
+    for read in &mut others {
+        assert!(read.as_mut().now_or_never().is_none());
+    }
+    dialog_common::time::sleep(std::time::Duration::from_millis(200)).await;
+    #[cfg(target_arch = "wasm32")]
+    assert_eq!(asked(&service).await? - before, 16, "sent for readers away");
+
+    let (mine, others) = in_time(async {
+        let both = futures::future::join(
+            futures::future::join_all(mine),
+            futures::future::join_all(others),
+        );
+        Ok::<_, BlobError>(both.await)
+    })
+    .await?;
+    for reader in mine {
+        let (served, _) = in_time(drain(reader?)).await?;
+        assert!(served == blobs[0], "{} bytes", served.len());
+    }
+    // The service performs no request without an invocation.
+    assert!(others.iter().all(|read| read.is_err()));
+    assert_eq!(asked(&service).await? - before, 20, "each is sent once");
+    Ok(())
+}
+
+/// A read held back is late from when it is sent, not from when it was
+/// asked for: beside 17.5 MB unread, five whose readers are away for longer
+/// than [`RESEND_READ_AFTER`](crate::direct) are each sent once when their
+/// readers come.
+///
+/// Holding back is a browser's. Natively a read is under way from its first
+/// poll and late by the time its reader is back, so a copy of it may be
+/// sent, and only the answers are checked.
+#[dialog_common::test]
+async fn it_sends_a_read_held_back_once(service: UcanServiceAddress) -> anyhow::Result<()> {
+    use futures::FutureExt as _;
+
+    let (signer, subject) = owner().await;
+    let blobs = large_blobs(&service, &signer, &subject, 1).await?;
+    let mut unread = Vec::new();
+    for _ in 0..7 {
+        unread.push(in_time(opened(&service, &signer, &subject, &blobs[0])).await?);
+    }
+    dialog_common::time::sleep(std::time::Duration::from_millis(500)).await;
+    #[cfg(target_arch = "wasm32")]
+    let before = asked(&service).await?;
+    let site = UcanSite::default();
+    let mut reads = Vec::new();
+    for _ in 0..5 {
+        let blob = subject.clone().reader().archive().blob();
+        let read = blob.read(Blake3Hash::hash(&blobs[0]));
+        let authorization = issued(&signer, &read).await;
+        let address = UcanAddress::new(&service.endpoint);
+        reads.push(Box::pin(
+            Provider::<ForkInvocation<UcanSite, Read>>::execute(
+                &site,
+                ForkInvocation::new(read, address, authorization),
+            ),
+        ));
+    }
+    for read in &mut reads {
+        assert!(read.as_mut().now_or_never().is_none());
+    }
+    dialog_common::time::sleep(std::time::Duration::from_millis(3_500)).await;
+    #[cfg(target_arch = "wasm32")]
+    assert_eq!(asked(&service).await? - before, 0, "sent for readers away");
+
+    let answered =
+        in_time(async { Ok::<_, BlobError>(futures::future::join_all(reads).await) }).await?;
+    for reader in answered {
+        let (served, _) = in_time(drain(reader?)).await?;
+        assert!(served == blobs[0], "{} bytes", served.len());
+    }
+    #[cfg(target_arch = "wasm32")]
+    assert_eq!(asked(&service).await? - before, 5, "each is sent once");
+    Ok(())
+}
+
+/// Blobs dropped unread give back their share: with 17.5 MB unread a read
+/// whose reader is away is not sent, and it is once they are dropped.
+///
+/// The share is a browser's too; natively the read is answered, and sent
+/// once.
+#[dialog_common::test]
+async fn it_gives_back_the_share_of_a_blob_dropped_unread(
+    service: UcanServiceAddress,
+) -> anyhow::Result<()> {
+    use futures::FutureExt as _;
+
+    let (signer, subject) = owner().await;
+    let blobs = large_blobs(&service, &signer, &subject, 1).await?;
+    let mut unread = Vec::new();
+    for _ in 0..7 {
+        unread.push(in_time(opened(&service, &signer, &subject, &blobs[0])).await?);
+    }
+    // The service says no length, so a body is counted once it is here.
+    let pause = || dialog_common::time::sleep(std::time::Duration::from_millis(500));
+    pause().await;
+    let before = asked(&service).await?;
+    let blob = subject.clone().reader().archive().blob();
+    let read = blob.read(Blake3Hash::hash(&blobs[0]));
+    let authorization = issued(&signer, &read).await;
+    let site = UcanSite::default();
+    let address = UcanAddress::new(&service.endpoint);
+    let mut away = Box::pin(Provider::<ForkInvocation<UcanSite, Read>>::execute(
+        &site,
+        ForkInvocation::new(read, address, authorization),
+    ));
+    assert!(away.as_mut().now_or_never().is_none());
+    pause().await;
+    #[cfg(target_arch = "wasm32")]
+    assert_eq!(asked(&service).await?, before, "no room for a reader away");
+
+    drop(unread);
+    pause().await;
+    #[cfg(target_arch = "wasm32")]
+    assert_eq!(asked(&service).await?, before + 1, "room again");
+    let (served, _) = in_time(drain(in_time(away).await?)).await?;
+    assert!(served == blobs[0], "{} bytes", served.len());
+    assert_eq!(asked(&service).await?, before + 1, "sent once");
+    Ok(())
+}
+
 /// A block read the service never answers, as one sent on a pooled
 /// connection a NAT forgot, is sent again on another connection and
 /// answered, long before the deadline the first copy waits out. Runs on
@@ -1434,6 +1737,20 @@ mod layer {
         Fx: Effect + Clone,
         Capability<Fx>: Ability,
     {
+        addressed_to(signer, signer, capability, issued_at).await
+    }
+
+    /// The same, with the invocation addressed to `audience`.
+    async fn addressed_to<Fx>(
+        audience: &Ed25519Signer,
+        signer: &Ed25519Signer,
+        capability: &Capability<Fx>,
+        issued_at: Option<u64>,
+    ) -> String
+    where
+        Fx: Effect + Clone,
+        Capability<Fx>: Ability,
+    {
         let minted = issued(signer, capability).await;
         let arguments = minted.invocation().chain().arguments().clone();
         let command = capability
@@ -1444,7 +1761,7 @@ mod layer {
             .collect();
         let builder = InvocationBuilder::new()
             .issuer(Signer::from(signer.clone()))
-            .audience(signer)
+            .audience(audience)
             .subject(signer)
             .command(command)
             .arguments(arguments)
@@ -1467,6 +1784,44 @@ mod layer {
             }
             other => panic!("expected a refusal, got {other:?}"),
         }
+    }
+
+    /// The service answers for the subject, not as itself: an invocation
+    /// addressed to anyone else, the service's own key say, is refused
+    /// though its authority holds, and writes nothing.
+    #[dialog_common::test]
+    async fn it_refuses_an_invocation_addressed_to_another_than_its_subject() {
+        let (signer, subject) = owner().await;
+        let (service, _) = owner().await;
+        let access = Access::new(MemoryStore::default());
+        let cell = CellScope::new(subject, "local", "head");
+        let content = b"mine".to_vec();
+        let publish = cell.clone().publish(content.clone(), None);
+
+        let value = addressed_to(&service, &signer, &publish, Some(now_s())).await;
+        let answer = access
+            .handle(Request::new(Some(&value)).payload(content.clone()))
+            .await;
+        let reason = refused(answer);
+        assert!(
+            matches!(
+                &reason,
+                AuthorizeError::InvalidAudience { claimed, authorized }
+                    if *claimed == service.did() && *authorized == signer.did()
+            ),
+            "{reason:?}"
+        );
+
+        // The cell is still empty, so the same write addressed to its
+        // subject, which expects no version there, lands.
+        let value = addressed_to(&signer, &signer, &publish, Some(now_s())).await;
+        let (status, _) = performed(
+            access
+                .handle(Request::new(Some(&value)).payload(content))
+                .await,
+        )
+        .await;
+        assert_eq!(status, 200);
     }
 
     /// Every invocation the client mints says when it was issued.

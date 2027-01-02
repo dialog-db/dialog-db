@@ -69,6 +69,19 @@ struct FileBlobSink {
     expected: Option<Blake3Hash>,
 }
 
+/// Whether the file at `at` is the blob `hash`, of `length` bytes.
+async fn holds(at: &FileSystemHandle, hash: &Blake3Hash, length: u64) -> Result<bool, BlobError> {
+    if at.size().await? != Some(length) {
+        return Ok(false);
+    }
+    let mut reader = FileBlobSource(at.reader().await?);
+    let mut hasher = Hasher::new();
+    while let Some(chunk) = reader.next().await? {
+        hasher.update(&chunk);
+    }
+    Ok(hasher.finalize().as_bytes() == hash.as_bytes())
+}
+
 impl FileSystem {
     /// Open a staging sink in the blob directory.
     async fn open_blob_sink(
@@ -106,6 +119,7 @@ impl BlobSink for FileBlobSink {
             expected,
         } = *self;
 
+        let length = hasher.count();
         let hash = Blake3Hash::from(*hasher.finalize().as_bytes());
 
         if let Some(expected) = expected
@@ -120,8 +134,9 @@ impl BlobSink for FileBlobSink {
 
         let dest = blob_dir.resolve(&blob_key(&hash))?;
         // Content addressing is idempotent: an existing blob has identical
-        // bytes, so drop the staged copy rather than rewrite.
-        if dest.exists().await {
+        // bytes, so drop the staged copy rather than rewrite. One whose bytes
+        // are others is damaged, and is replaced.
+        if holds(&dest, &hash, length).await? {
             let _ = writer.discard().await;
         } else {
             writer.finish_to(&dest).await?;
@@ -304,5 +319,23 @@ mod tests {
             sink.finish().await,
             Err(BlobError::DigestMismatch { .. })
         ));
+    }
+
+    /// A kept blob whose bytes are others is replaced by an import of it.
+    #[dialog_common::test]
+    async fn it_replaces_a_blob_whose_file_is_damaged() {
+        let fs = test_space("blob-damaged").await;
+        let payload = b"what the blob holds".to_vec();
+        let hash = Blake3Hash::hash(&payload);
+        let kept = fs.blob().unwrap().resolve(&blob_key(&hash)).unwrap();
+        for damage in [vec![], vec![0; payload.len()]] {
+            kept.write(&damage).await.unwrap();
+            let import = subject().writer().archive().blob();
+            let import = import.import(hash.clone(), payload.len() as u64);
+            let mut sink = import.perform(&fs).await.unwrap();
+            sink.write_all(&payload).await.unwrap();
+            assert_eq!(sink.finish().await.unwrap(), hash);
+            assert_eq!(kept.read().await.unwrap(), payload, "{damage:?}");
+        }
     }
 }

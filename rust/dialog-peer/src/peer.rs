@@ -57,6 +57,8 @@ pub(crate) mod access;
 mod branch;
 mod builder;
 mod contact;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod first_start_tests;
 mod fork;
 mod hello;
 mod hydrate;
@@ -1165,7 +1167,7 @@ mod tests {
         Ok(())
     }
 
-    /// The state branch is chosen per peer: a peer on `account/x` proves
+    /// The state branch is chosen per peer: a peer on `persona/x` proves
     /// from and retains into that branch, and `main` holds nothing.
     #[dialog_common::test]
     async fn it_proves_from_the_named_branch() -> Result<()> {
@@ -1179,7 +1181,7 @@ mod tests {
             .at(location)
             .with(storage.clone())
             .grant(test_grant().await)
-            .space(Repository::from(credential.did()).branch("account-test"))
+            .space(Repository::from(credential.did()).branch("persona-test"))
             .await?;
         let space = Ed25519Signer::generate().await?;
         retain(&peer, &peer.did(), &space).await;

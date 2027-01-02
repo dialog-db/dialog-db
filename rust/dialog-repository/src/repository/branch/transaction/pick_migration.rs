@@ -9,7 +9,7 @@
 //! That release spelled every attribute of a rule body under a pick and
 //! hashed the pick into the attribute's identity. This release refuses an
 //! attribute spelled with a pick, so the rule is inert: no read decodes
-//! it and no read fails over it. [`Branch::upgrade_rules`] rewrites a
+//! it and no read fails over it. [`Branch::migrate`] rewrites a
 //! rule whose attributes read under `last` or `all` with cardinality one
 //! or many, and one reading under `max`, `min` or `top` with a
 //! cardinality-many field electing with that elector, and leaves a rule
@@ -24,6 +24,8 @@ use anyhow::Result;
 use dialog_corpus::{Changes, Entity, Relation as CorpusRelation, Selector, Statement as _, Value};
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_query::attribute::Relation;
+use dialog_query::definition::NamedDefinition;
+use dialog_query::definition::text::named;
 use dialog_query::migration::{Unmapped, attribute_uri_v1, concept_identity_v1};
 use dialog_query::query::Output as _;
 use dialog_query::rule::{DeductiveRule, InductiveRule};
@@ -152,7 +154,7 @@ async fn write(
 
 /// Run the rule upgrade, then reopen the branch at its new head.
 async fn upgrade(branch: &Branch, operator: &Operator) -> Result<crate::RulesUpgraded> {
-    let upgraded = branch.upgrade_rules().perform(operator).await?;
+    let upgraded = branch.migrate().perform(operator).await?.rules;
     branch.refresh(operator).await?;
     Ok(upgraded)
 }
@@ -310,11 +312,9 @@ async fn the_upgrade_rewrites_last_and_all_into_cardinality() -> Result<()> {
 /// A rule reading an attribute under `max`, or under `top` (a listed
 /// `as` without a pick), is rewritten to read a cardinality-many field
 /// with that pick, and reads as that release read it: the greatest
-/// salary, and the state listed first, the listing kept as it was. A
-/// rule over
-/// a chain of relations has no such spelling: it is left as it was,
-/// inert, and reported, and a second run reports it again and commits
-/// nothing.
+/// salary, and the state listed first. A rule over a chain of relations has
+/// no definition: it is left as it was, inert, and reported, and a second run
+/// reports it again and commits nothing.
 #[dialog_common::test]
 async fn the_upgrade_rewrites_ranked_reads_to_electors_and_reports_chains() -> Result<()> {
     let (operator, profile) = test_session_with_peer().await;
@@ -348,6 +348,7 @@ async fn the_upgrade_rewrites_ranked_reads_to_electors_and_reports_chains() -> R
 
     let upgraded = upgrade(&branch, &operator).await?;
     assert_eq!(upgraded.reinstalled.len(), 2, "{upgraded:?}");
+    assert!(upgraded.undecodable.is_empty(), "{upgraded:?}");
     assert!(upgraded.revision.is_some(), "the rewrite is committed");
     assert!(
         matches!(
@@ -371,6 +372,17 @@ async fn the_upgrade_rewrites_ranked_reads_to_electors_and_reports_chains() -> R
         rule_facts(&branch, &operator, &stored_by_release("reach_from_contact")).await?,
         chained,
         "the chain is left as the release stored it"
+    );
+    let left = "older: the body is in format 3, and `migrate` leaves it as it is (";
+    let reported = errors(&branch, &operator).await?;
+    assert!(
+        matches!(
+            reported.as_slice(),
+            [(of, said)] if *of == stored_by_release("reach_from_contact")
+                && said.starts_with(left)
+                && said.contains("`user/email`, `user/phone` are read as one")
+        ),
+        "{reported:?}"
     );
     assert!(
         read(&branch, &operator, "user/reach", "text:", "one", &alice)
@@ -533,7 +545,8 @@ async fn a_branch_lists_the_rule_bodies_it_does_not_read() -> Result<()> {
         invalid(&branch, &operator).await?,
         vec![(
             older.clone(),
-            "older: the body is in format 3, which `upgrade_rules` rewrites to 4".to_string()
+            "older: the body is in format 3, which `migrate` stores again as its definition"
+                .to_string()
         )]
     );
 
@@ -587,7 +600,7 @@ async fn a_branch_lists_the_rule_bodies_it_does_not_read() -> Result<()> {
     assert_eq!(listed.len(), 3, "{listed:?}");
     assert_eq!(
         reason(&newer),
-        "newer: the body is in format 99, and this release reads up to 5"
+        "newer: the body is in format 99, and this release reads up to 6"
     );
     assert!(reason(&garbage).starts_with("undecodable: "), "{listed:?}");
     assert_eq!(
@@ -624,23 +637,13 @@ async fn errors(branch: &Branch, operator: &Operator) -> Result<Vec<(Entity, Str
     Ok(listed)
 }
 
-/// A body in the current format that decodes and does not compile: a
-/// head declared `integer:` whose variable the body binds from a field
-/// declared `text:`, which the analysis refuses.
-fn ill_typed_body() -> Result<Vec<u8>> {
-    Ok(serde_ipld_dagcbor::to_vec(&json!({
-        "format": 4,
-        "rule": {
-            "deduce": { "with": { "n": { "the": "org/n", "as": "integer:" } } },
-            "when": [{
-                "assert": { "with": { "label": { "the": "doc/label", "as": "text:" } } },
-                "where": {
-                    "this": { "?": { "name": "this" } },
-                    "label": { "?": { "name": "n" } }
-                }
-            }]
-        }
-    }))?)
+/// A definition that reads and does not compile: a head declared `integer`
+/// whose variable the body binds as a text, which the analysis refuses.
+fn ill_typed_definition() -> NamedDefinition {
+    named(
+        "(deduce {:when #{(_ dialog/claim-one {:the :doc/label :of ?0 :is (text ?1)})}
+                  :assert #{(_ dialog/claim-one {:the :org/n :of ?0 :is (integer ?1)})}})",
+    )
 }
 
 /// "A rule a branch cannot read is answered as a compile error." Every
@@ -661,7 +664,8 @@ async fn a_branch_answers_each_rule_it_does_not_read_as_an_error() -> Result<()>
         errors(&branch, &operator).await?,
         vec![(
             older.clone(),
-            "older: the body is in format 3, which `upgrade_rules` rewrites to 4".to_string()
+            "older: the body is in format 3, which `migrate` stores again as its definition"
+                .to_string()
         )]
     );
 
@@ -688,7 +692,8 @@ async fn a_branch_answers_each_rule_it_does_not_read_as_an_error() -> Result<()>
     let newer: Entity = "rule:newer".parse()?;
     let garbage: Entity = "rule:garbage".parse()?;
     let forged: Entity = "rule:forged".parse()?;
-    let ill_typed: Entity = "rule:ill-typed".parse()?;
+    let unread = ill_typed_definition();
+    let ill_typed = unread.entity().clone();
     write(
         &branch,
         &operator,
@@ -704,11 +709,7 @@ async fn a_branch_answers_each_rule_it_does_not_read_as_an_error() -> Result<()>
                 Value::Bytes(vec![0xff, 0x00]),
             ),
             ("dialog.rule/source", &forged, current.is.clone()),
-            (
-                "dialog.rule/source",
-                &ill_typed,
-                Value::Bytes(ill_typed_body()?),
-            ),
+            ("dialog.rule/source", &ill_typed, unread.value().clone()),
             ("doc/label", &doc, Value::String("draft".into())),
         ],
     )
@@ -725,7 +726,7 @@ async fn a_branch_answers_each_rule_it_does_not_read_as_an_error() -> Result<()>
     assert_eq!(listed.len(), 4, "{listed:?}");
     assert_eq!(
         reason(&newer),
-        "newer: the body is in format 99, and this release reads up to 5"
+        "newer: the body is in format 99, and this release reads up to 6"
     );
     assert!(reason(&garbage).starts_with("undecodable: "), "{listed:?}");
     assert_eq!(

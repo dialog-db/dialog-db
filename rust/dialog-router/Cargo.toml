@@ -1,0 +1,42 @@
+[package]
+name = "dialog-router"
+version.workspace = true
+edition = "2024"
+authors.workspace = true
+description = "Pages of a Dialog-DB space by address: paths written as facts, and the `view/route` form"
+license.workspace = true
+
+[dependencies]
+dialog-corpus = { workspace = true }
+dialog-notation = { path = "../dialog-notation" }
+dialog-repository = { workspace = true }
+futures-util = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+anyhow = { workspace = true }
+dialog-common = { workspace = true, features = ["helpers"] }
+dialog-html = { path = "../dialog-html" }
+# The notation's test support, which these tests share, names its types.
+dialog-notation = { path = "../dialog-notation", features = ["inspect"] }
+dialog-query = { workspace = true }
+dialog-storage = { workspace = true }
+dialog-peer = { workspace = true, features = ["helpers"] }
+dialog-repository = { workspace = true, features = ["helpers"] }
+tokio = { workspace = true, features = ["sync", "macros", "rt"] }
+wasm-bindgen-test = { workspace = true }
+
+# The replica whose round trips are counted, natively only: its remote is a
+# folder.
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+dialog-credentials = { workspace = true }
+dialog-effects = { workspace = true }
+dialog-remote-fs = { workspace = true, features = ["helpers"] }
+dialog-varsig = { workspace = true }
+tokio = { workspace = true, features = ["sync", "macros", "rt", "test-util"] }
+
+[lints.rust]
+unsafe_code = "forbid"
+# `dialog_common::test` asks whether its caller runs web integration
+# tests. This crate has none.
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("web-integration-tests"))'] }

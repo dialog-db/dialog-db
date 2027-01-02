@@ -1,12 +1,14 @@
 //! HTTP surface of the daemon: the control API used by runner shims, plus
 //! the per-run pages and per-binary assets served to the browser.
 
+use super::keepers::KEPT_SITE;
 use super::{codegen, harness, Daemon};
 use crate::protocol::{RunReport, RunRequest};
 use crate::suite::{self, TestMode};
 use anyhow::{Context, Result};
-use axum::extract::{DefaultBodyLimit, Path, State};
+use axum::extract::{DefaultBodyLimit, Path, Request, State};
 use axum::http::{header, HeaderValue, StatusCode};
+use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -14,15 +16,18 @@ use serde::Deserialize;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::oneshot;
+use tokio::sync::{broadcast, oneshot};
 
 const INDEX_TEMPLATE: &str = include_str!("index.html");
+const KEEPER_TEMPLATE: &str = include_str!("keeper.html");
 
 pub struct RunSlot {
     pub index_html: String,
     pub run_js: String,
     pub worker_js: Option<String>,
     pub report_tx: Option<oneshot::Sender<PageReport>>,
+    /// Whether a tab has loaded the page, and so runs the test.
+    pub loaded: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -39,6 +44,7 @@ pub fn router(daemon: Arc<Daemon>) -> Router {
         .route("/api/health", get(health))
         .route("/api/run", post(run))
         .route("/api/shutdown", post(shutdown))
+        .route("/k/{binary_id}/", get(keeper))
         .route("/r/{run_id}/", get(run_index))
         .route("/r/{run_id}/run.js", get(run_js))
         .route("/r/{run_id}/worker.js", get(run_worker_js))
@@ -47,15 +53,39 @@ pub fn router(daemon: Arc<Daemon>) -> Router {
         .route("/__wasm_bindgen/coverage", post(coverage))
         .route("/a/{binary_id}/{*path}", get(asset))
         .layer(DefaultBodyLimit::max(256 * 1024 * 1024))
-        .layer(axum::middleware::map_response(isolate_origin_headers))
+        .layer(axum::middleware::from_fn(origin_headers))
         .with_state(daemon)
 }
 
 /// COOP/COEP headers matching wasm-bindgen-test-runner's defaults, required
 /// for tests that use SharedArrayBuffer and friends. Opt out with
 /// WASM_BINDGEN_TEST_NO_ORIGIN_ISOLATION, same as the stock runner.
-async fn isolate_origin_headers(mut response: Response) -> Response {
-    if std::env::var_os("WASM_BINDGEN_TEST_NO_ORIGIN_ISOLATION").is_none() {
+///
+/// Pages of the [`KEPT_SITE`] are not isolated: that would keep a keeper from
+/// sharing its module with them.
+async fn origin_headers(request: Request, next: Next) -> Response {
+    let kept = request
+        .headers()
+        .get(header::HOST)
+        .and_then(|host| host.to_str().ok())
+        .is_some_and(is_kept);
+    with_origin_headers(kept, next.run(request).await)
+}
+
+/// Whether `host`, as a request names it, is below the [`KEPT_SITE`].
+fn is_kept(host: &str) -> bool {
+    host.split(':')
+        .next()
+        .and_then(|name| name.strip_suffix(KEPT_SITE))
+        .is_some_and(|name| name.ends_with('.'))
+}
+
+fn with_origin_headers(kept: bool, mut response: Response) -> Response {
+    if kept {
+        response
+            .headers_mut()
+            .insert("Origin-Agent-Cluster", HeaderValue::from_static("?0"));
+    } else if std::env::var_os("WASM_BINDGEN_TEST_NO_ORIGIN_ISOLATION").is_none() {
         response.headers_mut().insert(
             "Cross-Origin-Opener-Policy",
             HeaderValue::from_static("same-origin"),
@@ -111,6 +141,20 @@ impl RunGuard {
         }
     }
 
+    /// Moves the run to another address and gives it, unless a tab has
+    /// loaded the page where it is. A tab that comes to the old one later
+    /// finds no run there.
+    fn moves(&mut self) -> Option<String> {
+        let mut runs = self.daemon.runs.lock().unwrap();
+        if runs.get(&self.run_id)?.loaded {
+            return None;
+        }
+        let slot = runs.remove(&self.run_id)?;
+        self.run_id = self.daemon.run_counter.fetch_add(1, Ordering::SeqCst);
+        runs.insert(self.run_id, slot);
+        Some(kept_url(self.daemon.port, self.run_id))
+    }
+
     /// Hands the guard the tab to close once the run is over.
     fn owns_tab(&mut self, target: String) {
         self.target = Some(target);
@@ -129,6 +173,11 @@ impl Drop for RunGuard {
             daemon.touch();
         });
     }
+}
+
+/// Where the page of a run is that a keeper opens.
+fn kept_url(port: u16, run_id: u64) -> String {
+    format!("http://t-{run_id}.{KEPT_SITE}:{port}/r/{run_id}/")
 }
 
 struct ActiveGuard(Arc<Daemon>);
@@ -217,22 +266,44 @@ async fn execute_run(daemon: &Arc<Daemon>, request: RunRequest) -> Result<RunRep
             run_js: scripts.run_js,
             worker_js: scripts.worker_js,
             report_tx: Some(report_tx),
+            loaded: false,
         },
     );
 
+    let mut crashes = daemon.browser.crashes();
     // A unique loopback host per run: every test gets its own web origin,
     // and with it fresh IndexedDB, OPFS, localStorage, caches and cookies.
-    let url = format!("http://t-{run_id}.localhost:{}/r/{run_id}/", daemon.port);
-
-    let target = daemon
-        .browser
-        .create_tab(&url)
-        .await
-        .context("failed to open a browser tab")?;
+    let target = if mode == TestMode::DedicatedWorker {
+        let url = kept_url(daemon.port, run_id);
+        let page = format!("http://keeper.{KEPT_SITE}:{}/k/{}/", daemon.port, binary.id);
+        daemon
+            .keepers
+            .open(&daemon.browser, &binary.id, &page, url, || guard.moves())
+            .await
+    } else {
+        let url = format!("http://t-{run_id}.localhost:{}/r/{run_id}/", daemon.port);
+        daemon.browser.create_tab(&url).await
+    }
+    .context("failed to open a browser tab")?;
     guard.owns_tab(target.clone());
 
     let timeout = Duration::from_secs(request.timeout_secs.max(1));
-    let report = match tokio::time::timeout(timeout, report_rx).await {
+    let reported = tokio::select! {
+        biased;
+        reported = tokio::time::timeout(timeout, report_rx) => reported,
+        () = crash_of(&mut crashes, &target) => {
+            return Ok(RunReport {
+                ok: false,
+                output: "the browser process this test ran in crashed. Worker tests of one \
+                         binary share a process, so another of them may have crashed it: run \
+                         this one alone to tell\n"
+                    .to_string(),
+                console_output: String::new(),
+                timed_out: false,
+            });
+        }
+    };
+    let report = match reported {
         Ok(Ok(page)) => RunReport {
             ok: page.ok,
             output: page.output,
@@ -267,6 +338,18 @@ async fn execute_run(daemon: &Arc<Daemon>, request: RunRequest) -> Result<RunRep
     Ok(report)
 }
 
+/// Returns once the tab's process has crashed.
+async fn crash_of(crashes: &mut broadcast::Receiver<String>, target: &str) {
+    loop {
+        match crashes.recv().await {
+            Ok(crashed) if crashed == target => return,
+            Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {}
+            // The daemon is going away.
+            Err(broadcast::error::RecvError::Closed) => std::future::pending().await,
+        }
+    }
+}
+
 async fn ensure_binary(daemon: &Arc<Daemon>, request: &RunRequest) -> Result<Arc<codegen::Binary>> {
     let canonical = std::fs::canonicalize(&request.binary)
         .with_context(|| format!("failed to resolve {}", request.binary.display()))?;
@@ -283,28 +366,43 @@ async fn ensure_binary(daemon: &Arc<Daemon>, request: &RunRequest) -> Result<Arc
     let out_dir = daemon.work_dir.join("bins");
     let binary = cell
         .get_or_try_init(|| async {
-            let path = canonical.clone();
-            let out_dir = out_dir.clone();
-            let generated = tokio::task::spawn_blocking(move || codegen::generate(&path, &out_dir))
+            codegen::generate(&canonical, &out_dir, &daemon.room)
                 .await
-                .context("codegen task panicked")??;
-            Ok::<_, anyhow::Error>(Arc::new(generated))
+                .map(Arc::new)
         })
         .await?
         .clone();
     Ok(binary)
 }
 
+async fn keeper(State(daemon): State<Arc<Daemon>>, Path(binary_id): Path<String>) -> Response {
+    let wasm = format!(
+        "http://assets.localhost:{}/a/{binary_id}/{}_bg.wasm",
+        daemon.port,
+        codegen::MODULE_NAME
+    );
+    let html = KEEPER_TEMPLATE
+        .replace("{KEPT_SITE}", KEPT_SITE)
+        .replace("{MODULE_WASM}", &wasm);
+    ([(header::CONTENT_TYPE, "text/html")], html).into_response()
+}
+
 async fn run_index(State(daemon): State<Arc<Daemon>>, Path(run_id): Path<u64>) -> Response {
-    let html = daemon
-        .runs
-        .lock()
-        .unwrap()
-        .get(&run_id)
-        .map(|slot| slot.index_html.clone());
+    let html = daemon.runs.lock().unwrap().get_mut(&run_id).map(|slot| {
+        slot.loaded = true;
+        slot.index_html.clone()
+    });
+    let page = [(header::CONTENT_TYPE, "text/html")];
     match html {
-        Some(html) => ([(header::CONTENT_TYPE, "text/html")], html).into_response(),
-        None => StatusCode::NOT_FOUND.into_response(),
+        Some(html) => (page, html).into_response(),
+        // A tab opened too late, for a run that moved on or is over. Nobody
+        // else knows of it.
+        None => (
+            StatusCode::NOT_FOUND,
+            page,
+            "<script>window.close()</script>",
+        )
+            .into_response(),
     }
 }
 
@@ -392,12 +490,87 @@ async fn asset(
 mod test {
     use super::*;
 
-    #[tokio::test]
-    async fn it_closes_browser_connections_after_each_response() {
-        let response = isolate_origin_headers(StatusCode::OK.into_response()).await;
-        assert_eq!(
-            response.headers().get(header::CONNECTION),
-            Some(&HeaderValue::from_static("close"))
+    #[test]
+    fn it_closes_browser_connections_after_each_response() {
+        for kept in [false, true] {
+            let response = with_origin_headers(kept, StatusCode::OK.into_response());
+            assert_eq!(
+                response.headers().get(header::CONNECTION),
+                Some(&HeaderValue::from_static("close"))
+            );
+        }
+    }
+
+    /// `document.domain`, by which a test's page reads its keeper's module,
+    /// works in neither an isolated page nor one keyed by origin.
+    #[test]
+    fn it_isolates_every_page_but_those_of_the_kept_site() {
+        for (host, kept) in [
+            ("keeper.wbg.localhost:80", true),
+            ("t-1.wbg.localhost", true),
+            ("t-1.localhost:80", false),
+            ("assets.localhost:80", false),
+            ("notwbg.localhost", false),
+        ] {
+            assert_eq!(is_kept(host), kept, "{host}");
+        }
+        let kept = with_origin_headers(true, StatusCode::OK.into_response());
+        assert_eq!(kept.headers()["Origin-Agent-Cluster"], "?0");
+        assert!(!kept.headers().contains_key("Cross-Origin-Opener-Policy"));
+        let other = with_origin_headers(false, StatusCode::OK.into_response());
+        assert!(!other.headers().contains_key("Origin-Agent-Cluster"));
+        assert_eq!(other.headers()["Cross-Origin-Opener-Policy"], "same-origin");
+    }
+
+    /// A daemon, whose browser is never started, with one run.
+    fn with_a_run() -> (Arc<Daemon>, RunGuard) {
+        let daemon = Arc::new(Daemon::new(80, "state".into(), "work".into()));
+        let guard = RunGuard::new(&daemon, 0);
+        daemon.runs.lock().unwrap().insert(
+            0,
+            RunSlot {
+                index_html: "the test".to_string(),
+                run_js: String::new(),
+                worker_js: None,
+                report_tx: None,
+                loaded: false,
+            },
         );
+        (daemon, guard)
+    }
+
+    async fn page(daemon: &Arc<Daemon>, run_id: u64) -> (StatusCode, String) {
+        let response = run_index(State(daemon.clone()), Path(run_id)).await;
+        let status = response.status();
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        (status, String::from_utf8(body.to_vec()).unwrap())
+    }
+
+    /// A keeper taken for dead can still open its tab, beside the one that
+    /// its successor opened. The test must run in one of them only.
+    #[tokio::test]
+    async fn it_leaves_no_test_to_a_tab_that_comes_late() {
+        let (daemon, mut guard) = with_a_run();
+
+        let url = guard.moves().unwrap();
+        assert_eq!(url, kept_url(80, 1));
+
+        let (status, late) = page(&daemon, 0).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert!(late.contains("window.close()"), "{late}");
+        assert_eq!(
+            page(&daemon, 1).await,
+            (StatusCode::OK, "the test".to_string())
+        );
+    }
+
+    #[tokio::test]
+    async fn it_keeps_a_test_where_a_tab_has_loaded_it() {
+        let (daemon, mut guard) = with_a_run();
+        page(&daemon, 0).await;
+        assert_eq!(guard.moves(), None);
+        assert_eq!(page(&daemon, 0).await.0, StatusCode::OK);
     }
 }

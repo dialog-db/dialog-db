@@ -37,6 +37,19 @@ pub enum Premise {
 }
 
 impl Premise {
+    /// A slot this premise needs a value of that holds a blank, which binds
+    /// none: the first of a constraint's, or of a formula's by name. A rule
+    /// or a query holding the premise is refused, whatever its other premises
+    /// are.
+    pub fn blank_input(&self) -> Option<&str> {
+        let (Premise::Assert(proposition) | Premise::Unless(Negation(proposition))) = self;
+        match proposition {
+            Proposition::Constraint(constraint) => constraint.blank_input(),
+            Proposition::Formula(formula) => formula.blank_input(),
+            _ => None,
+        }
+    }
+
     /// Estimate the cost of this premise given the current environment.
     /// Returns None if the premise cannot be executed without more constraints.
     pub fn estimate(&self, env: &Environment) -> Option<usize> {
@@ -44,6 +57,36 @@ impl Premise {
             Premise::Assert(application) => application.estimate(env),
             Premise::Unless(negation) => negation.estimate(env),
         }
+    }
+
+    /// The variables this premise reads its layer by, one for each of its
+    /// reads that names one: the layer of an attribute read, or that of a
+    /// concept's field, as the query's terms name it.
+    pub(crate) fn layers(&self) -> Vec<String> {
+        let (Premise::Assert(proposition) | Premise::Unless(Negation(proposition))) = self;
+        let mut layers: Vec<String> = match proposition {
+            Proposition::Attribute(query) => query.layer().name().into_iter().collect(),
+            Proposition::OptionalAttribute(query) => {
+                query.query().layer().name().into_iter().collect()
+            }
+            Proposition::Concept(query) => query
+                .predicate
+                .with()
+                .iter()
+                .filter_map(|(_, field)| field.descriptor().layer()?.name())
+                .filter_map(|slot| match query.terms.get(slot) {
+                    Some(term) => term.name(),
+                    None => Some(slot),
+                })
+                .collect(),
+            _ => Vec::new(),
+        }
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+        layers.sort();
+        layers.dedup();
+        layers
     }
 
     /// Returns the parameter bindings for this premise

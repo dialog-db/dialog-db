@@ -2,31 +2,54 @@
 
 A git-like interface for Dialog-DB.
 
-Provides repositories with branches, remotes, push/pull, and merge, but for structured data instead of files. Each repository has its own identity (keypair), named branches with revision history, and remotes for replication. Information is stored as claims: `{ the, of, is }` facts where `the` is the relation, `of` is the entity and `is` is the value. Claims can be queried with typed concepts or deductive rules. Same name under the same profile always yields the same repository identity.
+Provides repositories with branches, upstreams, push/pull, and merge, but for structured data instead of files. Each repository has its own identity (keypair), named branches with revision history, and upstreams to replicate with. Information is stored as claims: `{ the, of, is }` facts where `the` is the relation, `of` is the entity and `is` is the value. Claims can be queried with typed concepts or deductive rules. The same name at the same peer always yields the same repository identity.
 
 ## Usage
 
 ```rust
 use dialog_capability::Subject;
+use dialog_credentials::{Ed25519Signer, SignerCredential};
 use dialog_effects::storage::Location;
-use dialog_peer::Peer;
-use dialog_repository::RepositoryExt;
-use dialog_storage::Storage;
+use dialog_identity::OpenCredential;
+use dialog_peer::{Allowance, Peer, SpaceVaultExt as _};
+use dialog_repository::{CommitError, Download, Repository, RepositoryExt as _, contact};
+use dialog_repository::secrets::PERSONA;
+use dialog_storage::provider::storage::{CredentialStore, Storage, VolatileSpace};
+use dialog_varsig::{Did, Principal as _};
 
-// Target-appropriate default storage: filesystem on native, IndexedDB on web.
-let storage = Storage::default();
+// The storage belongs to a system, and opening spaces in it takes the
+// system's grant. `Storage::default()` is the file system on native and
+// IndexedDB on the web.
+let system = SignerCredential::from(Ed25519Signer::generate().await?);
+let storage = Storage::<VolatileSpace>::volatile().owned_by(system.did());
 
-// Open (load-or-create) the peer at its location.
-let alice = Peer::new()
+// Alice's key, kept in a credential store.
+let credentials = CredentialStore::<VolatileSpace>::new().owned_by(system.did());
+let credential = OpenCredential::open("alice").perform(&credentials).await?;
+
+// The peer, its own repository at `alice`, keeping its records in that
+// repository's main branch.
+let alice = Peer::new(credential.clone())
+    .at(Location::profile("alice"))
+    .space(Repository::from(credential.did()).branch("main"))
     .with(storage)
-    .open(Location::profile("alice"))
+    .grant(Allowance::storage(&system))
+    .build()
     .await?;
+
+// Alice's persona: who Alice is across devices, and who owns the
+// repositories. A custodian guards it, such as a passkey, here one more
+// key, and it delegates to the peer on this device.
+let custodian = OpenCredential::open("custodian").perform(&credentials).await?;
+let persona = alice.state().vault(PERSONA).create().perform(&alice).await?;
+persona.add(custodian.did()).perform(&alice).await?;
+persona.delegate(alice.did()).perform(&alice).await?;
 
 // A session scoped to this application.
 let session = alice
-    .derive(b"my-app").await?
+    .session(b"my-app")
+    .space(alice.state())
     .allow(Subject::any())
-    .build()
     .await?;
 
 // Open or create a repository the peer holds.
@@ -44,21 +67,26 @@ let main = contacts
     .await?;
 
 // Define a concept with typed attributes.
-#[derive(Concept)]
-struct Employee {
+#[derive(Concept, Debug, Clone)]
+pub struct Employee {
     this: Entity,
     name: employee::Name,
     role: employee::Role,
 }
 
-// Commit data.
-main.transaction()
-    .assert(Employee {
-        this: Entity::new()?,
-        name: employee::Name("Alice".into()),
-        role: employee::Role("Engineer".into()),
+// Commit data. What the closure puts together is committed on the newest
+// revision: it runs again when another commit came first.
+let person = Entity::new()?;
+main
+    .transact(|transaction| {
+        let transaction = transaction
+            .assert(Employee {
+                this: person.clone(),
+                name: employee::Name("Alice".into()),
+                role: employee::Role("Engineer".into()),
+            });
+        async move { Ok::<_, CommitError>(transaction) }
     })
-    .commit()
     .perform(&session)
     .await?;
 
@@ -74,19 +102,25 @@ let results: Vec<Employee> = main
     .try_vec()
     .await?;
 
-// Add a remote and sync. `.create(...)` takes `impl Into<SiteAddress>`,
-// so concrete variants like UcanAddress or S3 Address can be passed
-// directly — here we point at a UCAN-gated access service in front of
-// an S3 bucket.
-use dialog_remote_ucan_s3::UcanAddress;
+// Sync through a service: a contact with an address, and the replica of
+// this repository that it holds. An address is anything that converts into
+// a `SiteAddress`, here a UCAN-gated access service in front of an S3
+// bucket.
+use dialog_remote_ucan::UcanAddress;
 
-let origin = contacts
-    .remote("origin")
-    .create(UcanAddress::new("https://access.example.com"))
+let service: Did = "did:web:access.example.com".parse()?;
+contact(&service)
+    .add_address(UcanAddress::new("https://access.example.com"))
+    .name("origin")
     .perform(&session)
     .await?;
 
-let upstream = origin
+let upstream = contact("origin")
+    .connect()
+    .repository(contacts.did())
+    .open()
+    .perform(&session)
+    .await?
     .branch("main")
     .open()
     .perform(&session)
@@ -98,5 +132,5 @@ main
     .await?;
 
 main.push().perform(&session).await?;
-main.pull(dialog_repository::Download::MinimalRanges).perform(&session).await?;
+main.pull(Download::MinimalRanges).perform(&session).await?;
 ```

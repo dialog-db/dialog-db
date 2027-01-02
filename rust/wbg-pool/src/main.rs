@@ -17,7 +17,8 @@ use anyhow::Result;
 fn main() -> Result<()> {
     let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
 
-    // `wbg-pool daemon ...` runs the shared-browser daemon. Any other
+    // `wbg-pool daemon ...` runs the shared-browser daemon, which runs
+    // `wbg-pool codegen ...` once for each test binary. Any other
     // invocation is a libtest-style runner call from a test harness
     // (cargo test / cargo nextest), where the first argument is the path
     // to a compiled wasm test binary.
@@ -25,6 +26,8 @@ fn main() -> Result<()> {
         let mut daemon_args = vec![args[0].clone()];
         daemon_args.extend_from_slice(&args[2..]);
         daemon::main(daemon_args)
+    } else if args.get(1).is_some_and(|arg| arg == "codegen") {
+        daemon::codegen::main(&args[2..])
     } else {
         shim::main(args)
     }

@@ -3,7 +3,7 @@ use crate::{Fetched, Revision, Target, TreeReference};
 use dialog_capability::access::{AuthorizationFailure, AuthorizeError};
 use dialog_capability::identity::IdentityError;
 use dialog_common::Blake3Hash;
-use dialog_corpus::{DialogCorpusError, Entity};
+use dialog_corpus::{DialogCorpusError, Entity, Fact, Value};
 use dialog_credentials::Ed25519SignerError;
 use dialog_effects::Rejection;
 use dialog_effects::archive::ArchiveError;
@@ -37,6 +37,11 @@ pub enum FetchRemoteBranchError {
     /// Persisting the fetched revision to the local cache failed.
     #[error("Failed to persist fetched revision to local cache: {0}")]
     Publish(#[from] PublishError),
+
+    /// The remote's head is one this release does not take: another release
+    /// wrote it, or it is damaged or forged. Nothing was recorded.
+    #[error("The remote's head cannot be used: {0}")]
+    Fact(#[from] DialogCorpusError),
 }
 
 /// Errors returned by the observe remote branch command.
@@ -82,7 +87,7 @@ pub enum WatchRemoteBranchError {
     Observe(#[from] ObserveRemoteBranchError),
 }
 
-/// What went wrong while replicating a branch. None of these end the
+/// What went wrong while replicating a branch or a stack. None of these end the
 /// replication: it goes on, and tries again on what comes next.
 #[derive(Error, Debug)]
 pub enum ReplicateError {
@@ -99,9 +104,41 @@ pub enum ReplicateError {
     #[error(transparent)]
     Pull(#[from] PullError),
 
+    /// Merging a durable layer of the stack two replicas wrote, or recording
+    /// where its layers stand, failed. What the pull before it brought stays,
+    /// and the layer is read on its newer side alone until it is merged: the
+    /// replication tries again on what comes next, a tick included.
+    #[error(transparent)]
+    Commit(#[from] CommitError),
+
     /// Pushing to the upstreams failed.
     #[error(transparent)]
     Push(#[from] PushError),
+}
+
+impl ReplicateError {
+    /// Whether this is refused until the branch is migrated.
+    pub(crate) fn awaits_migration(&self) -> bool {
+        match self {
+            Self::Commit(CommitError::NeedsMigration(_)) => true,
+            Self::Push(error) => error.awaits_migration(),
+            _ => false,
+        }
+    }
+}
+
+impl PushError {
+    /// Whether an upstream was refused the push until the branch is migrated.
+    pub(crate) fn awaits_migration(&self) -> bool {
+        match self {
+            PushError::NeedsMigration { .. }
+            | PushError::PublishRemoteBranch(PublishRemoteBranchError::NeedsMigration) => true,
+            PushError::Partial { unreached, .. } => {
+                unreached.iter().any(|(_, error)| error.awaits_migration())
+            }
+            _ => false,
+        }
+    }
 }
 
 /// Why where a contact is reached could not be learned.
@@ -141,6 +178,11 @@ pub enum PublishRemoteBranchError {
     /// Publishing the revision to the upstream failed.
     #[error("Failed to publish revision to upstream: {0}")]
     Publish(#[from] PublishError),
+
+    /// The revision is over what an earlier release wrote, and no migration
+    /// has run since ([`PushError::NeedsMigration`]). Nothing is sent.
+    #[error("The revision to publish needs a migration first: run `Branch::migrate`")]
+    NeedsMigration,
 
     /// The upstream cell has no edition after publish — this should
     /// not happen in normal operation.
@@ -555,6 +597,44 @@ pub enum FetchError {
     Upstreams(#[from] ResolveUpstreamsError),
 }
 
+/// A commit whose rules did not settle, by the rule it installs that keeps them
+/// firing. Its text names none of them: whoever wrote the rule wrote no
+/// identity.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Divergence {
+    /// How many rounds ran.
+    pub rounds: u32,
+    /// The rule the commit installs, where it is known which.
+    pub rule: Option<Entity>,
+    /// The rules it keeps firing and that keep firing it, a peer's among
+    /// them. None where it fires itself.
+    pub beside: Vec<Entity>,
+}
+
+impl fmt::Display for Divergence {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "Inductive rules did not settle within {} rounds",
+            self.rounds
+        )?;
+        f.write_str(match (&self.rule, self.beside.len()) {
+            (Some(_), 1) => {
+                ": a rule this commit installs and another keep firing one another. One of them \
+                 has to let what the other wrote stand"
+            }
+            (Some(_), 2..) => {
+                ": a rule this commit installs and others keep firing one another. One of them has \
+                 to let what the others wrote stand"
+            }
+            _ => {
+                ". A rule that writes a new value over one it reads, as one that counts by adding \
+                 one, has to read a command, or be a rule that counts"
+            }
+        })
+    }
+}
+
 /// Errors specific to a commit operation.
 #[derive(Error, Debug)]
 pub enum CommitError {
@@ -600,9 +680,29 @@ pub enum CommitError {
     /// Commit-time induction still emitted novelty or transients after
     /// the round bound — a self-feeding cascade (e.g. a transient
     /// ping-pong between two rules, or an unguarded rule deriving from
-    /// its own durable output).
-    #[error("Inductive rules did not settle within {0} rounds")]
-    InductionDivergence(u32),
+    /// its own durable output) — through a rule the commit installs
+    /// itself. A rule an earlier commit installed, this replica's or a
+    /// peer's, is set aside instead and reported under
+    /// `dialog.rule/set-aside`, and the commit lands.
+    #[error("{0}")]
+    InductionDivergence(Box<Divergence>),
+
+    /// An effect the commit installs acted on facts that meet it still, with
+    /// the same values, once the commit has settled: it would act on them
+    /// again for good. An effect an earlier commit installed, this replica's
+    /// or a peer's, is set aside for that match alone and reported under
+    /// `dialog.rule/set-aside`, and the commit lands.
+    #[error(
+        "the rule {effect} acted on {}, and what it reads holds as before. A rule that writes has to \
+         end what it acts on: retract a fact it reads, or say in an `unless` when nothing is \
+         left to do. A fact that should hold only while others do is deduced, not asserted", said(.held)
+    )]
+    EffectHolds {
+        /// The effect.
+        effect: Entity,
+        /// The facts it fires on, of one match.
+        held: Vec<Fact>,
+    },
 
     /// Evaluating or loading an inductive rule during commit failed.
     #[error("Commit-time induction failed: {0}")]
@@ -623,6 +723,51 @@ pub enum CommitError {
         error: FieldTypeError,
     },
 
+    /// A retraction written into a durable layer whose newest claim reads
+    /// has to read a block of an older claim's tree, one the write would
+    /// be minted beside and which may hold the fact, that this replica
+    /// does not hold and no remote it reaches serves now. A tree minted
+    /// beside another holds no retraction of what that one holds, so
+    /// landed there the retraction would take nothing out, and the fact
+    /// would be back at the next merge. A retraction that cannot read the
+    /// tree the layer stands at, its newest claim, is refused as any
+    /// write into it is, with [`CommitError::LayerUnread`]. The commit is
+    /// refused, every time it is run, until the block reads, and nothing
+    /// is written, the rest of the commit included. This is not the signal to run the commit
+    /// again ([`PublishError::VersionMismatch`]): run again, it meets the
+    /// same block.
+    #[error("A retraction in {layer} cannot read the tree {tree} it retracts from: {reason}")]
+    RetractionUnread {
+        /// The durable layer the retraction is written into.
+        layer: Entity,
+        /// The tree the retraction has to read.
+        tree: TreeReference,
+        /// What could not be read: the read's error, naming the block.
+        reason: String,
+    },
+
+    /// A write into a durable layer whose newest claim names a tree this
+    /// replica cannot read: its blocks are not held here and no store it
+    /// reaches serves them now, or they do not read. The layer stands at
+    /// that claim, and a write builds on where the layer stands, so it is
+    /// refused and nothing is written, the rest of the commit included,
+    /// until the tree reads. It is never built on an older claim or
+    /// beside the unread one. An assertion and a retraction are refused
+    /// alike, on the first run and every run after it, whatever ran
+    /// before, and so is one whose rule, fired by the write, meets the
+    /// tree first; a commit that writes nothing into the layer, whose
+    /// rule reads it, fails with [`DialogCorpusError::UnreadLayer`]
+    /// inside [`CommitError::Fact`].
+    #[error("A write into {layer} cannot read the tree {tree} the layer stands at: {reason}")]
+    LayerUnread {
+        /// The durable layer written into.
+        layer: Entity,
+        /// The tree its newest claim names.
+        tree: TreeReference,
+        /// What could not be read, naming the block.
+        reason: String,
+    },
+
     /// A write succeeding a claim under cardinality one could not
     /// read the claims of its cell to elect the one it succeeds.
     #[error("Succession failed: {0}")]
@@ -633,6 +778,21 @@ pub enum CommitError {
     /// [`Branch::migrate`](crate::Branch::migrate) first.
     #[error("The branch must be migrated before it is written: {0}")]
     NeedsMigration(String),
+
+    /// The branch has a remote, so other devices may hold it, and it was to
+    /// be migrated without them: of two devices that each migrate alone, one
+    /// can undo what a person changed on the other. Nothing is written.
+    /// Migrate it with [`Migrate::sync`](crate::Migrate::sync), or, where
+    /// nobody else has it, with [`Migrate::alone`](crate::Migrate::alone).
+    #[error(
+        "The branch `{branch}` has a remote, so it isn't migrated without it: use \
+         `migrate().sync(..)`, which pulls, migrates and pushes, or \
+         `migrate().alone()` where no other device has the branch"
+    )]
+    MigratesWithRemote {
+        /// The branch.
+        branch: String,
+    },
 
     /// Reading the registry for what a write replaces failed.
     #[error("Failed to read the registry: {0}")]
@@ -656,8 +816,9 @@ pub enum CommitError {
 
     /// A placement declaration carries a value that is not a layer, or a
     /// layer declaration one a stack cannot build: a `dialog.layer/type`
-    /// that names no layer type, or a durable layer not named
-    /// `memory:<name>`.
+    /// that names no layer type, a durable layer not named
+    /// `memory:<name>`, or a channel asked for by a name that is not
+    /// `channel:<name>` ([`Stack::channel`](crate::Stack::channel)).
     #[error("Placement of {attribute} names no layer: {value}")]
     InvalidPlacement {
         /// The attribute declared, such as `dialog.layer/type of <layer>`.
@@ -666,9 +827,10 @@ pub enum CommitError {
         value: String,
     },
 
-    /// A write is placed on a layer the stack does not hold: the
-    /// primary declares no such layer, or declares one the stack could
-    /// not build.
+    /// A write is placed on a layer there is nowhere to land: a durable
+    /// layer, `memory:<name>`, the primary declares nowhere, or a named
+    /// session layer written on a branch alone, which holds no session
+    /// layer but its own `session:`.
     #[error("Attribute {attribute} is placed on layer {layer}, which this stack does not hold")]
     UnboundLayer {
         /// The attribute written.
@@ -677,11 +839,26 @@ pub enum CommitError {
         layer: String,
     },
 
+    /// A rule being installed names a layer (`in:`) whose name is no
+    /// layer: its scheme is none of `memory:`, `session:` and
+    /// `channel:`. Refused before anything is written.
+    #[error(
+        "Rule {rule} names {layer}, which is no layer: a layer is memory:, session: or channel:"
+    )]
+    UnknownLayer {
+        /// The rule's entity.
+        rule: Entity,
+        /// The layer it names.
+        layer: Entity,
+    },
+
     /// An inductive rule fired with the layer one of its head fields is
     /// written in (`in: ?layer`) bound to no entity: text naming a
     /// layer, a number, or nothing. A layer is an entity, so there is
-    /// no layer to write the field into, and the commit is refused
-    /// before anything is written.
+    /// no layer to write the field into. The firing is set aside and reported
+    /// under `dialog.rule/set-aside`, and this is the reason it gives, but one
+    /// that answers a command refuses the commit
+    /// ([`CommandUnanswered`](Self::CommandUnanswered)).
     #[error(
         "Rule {rule} writes {attribute} into the layer its body bound to {value}, which is no entity"
     )]
@@ -692,6 +869,42 @@ pub enum CommitError {
         attribute: String,
         /// What the body bound the layer to.
         value: String,
+    },
+
+    /// An inductive rule fired with the key of a keyed head entry bound to
+    /// a value of no text type: a key is the name half of the attribute
+    /// the entry is written under, and a number names none. The
+    /// firing is set aside and reported under `dialog.rule/set-aside`, and this
+    /// is the reason it gives, but one that answers a command refuses the
+    /// commit ([`CommandUnanswered`](Self::CommandUnanswered)).
+    #[error("Rule {rule} writes an entry of {attribute} keyed by {value}, and a key is text")]
+    HeadKeyNotText {
+        /// The rule that fired.
+        rule: Entity,
+        /// The collection its head writes.
+        attribute: String,
+        /// What the body bound the key to.
+        value: String,
+    },
+
+    /// A rule that answers a command the commit sends cannot write what it
+    /// answers it with: a key its collection cannot hold, or a layer there
+    /// is none of, that the command gives or the rule writes out. Another rule
+    /// may take away for the same command what this one was to put elsewhere,
+    /// so nothing of the commit is written. Without a command, or for a key or
+    /// a layer that a stored fact gives, which may be a peer's, a rule that
+    /// cannot write is set aside instead, and reported under
+    /// `dialog.rule/set-aside`.
+    #[error("nothing of the command was written, as the rule {rule} cannot answer it: {reason}")]
+    CommandUnanswered {
+        /// The rule that fired.
+        rule: Entity,
+        /// Why it cannot write: [`Key`](Self::Key),
+        /// [`HeadKeyNotText`](Self::HeadKeyNotText),
+        /// [`HeadLayerNotEntity`](Self::HeadLayerNotEntity) or
+        /// [`UnboundLayer`](Self::UnboundLayer).
+        #[source]
+        reason: Box<CommitError>,
     },
 
     /// A [`Backup`](crate::Backup) restored on a branch other than the
@@ -705,9 +918,14 @@ pub enum CommitError {
         branch: String,
     },
 
-    /// A read the body of a [`Stack::transact`](crate::Stack::transact)
-    /// made through the stack failed: the transaction writes nothing.
-    #[error("A read in the transaction's body failed: {0}")]
+    /// A read the transaction made failed with what the rules or the data
+    /// it read raise, the store aside: one the body of a
+    /// [`Stack::transact`](crate::Stack::transact) made through the stack,
+    /// which writes nothing. A write settled against what rules derive of
+    /// its cell never fails with one: the rules are set aside for it and
+    /// reported, or, for a write an inductive rule makes, the match that
+    /// makes it.
+    #[error("A read the transaction made failed: {0}")]
     Read(#[from] dialog_query::EvaluationError),
 
     /// The body of a [`Stack::transact`](crate::Stack::transact) gave
@@ -727,6 +945,23 @@ pub enum PullError {
         landed: Option<Box<Revision>>,
         /// Each upstream that failed, and how.
         unreached: Vec<(Target, PullError)>,
+    },
+
+    /// The upstream's head is one no release can use, and this branch never
+    /// synced with a sound one of it, so what it led to is not here. The head
+    /// is set aside ([`Branch::heads_set_aside`](crate::Branch::heads_set_aside)).
+    /// A replica that did sync with the upstream puts a sound head back when it
+    /// next pushes.
+    #[error(
+        "Branch {branch} got nothing from {upstream}: the head there is damaged ({reason}), and this device never synced with a sound one, so it cannot put it right. To mend it, sync a device that did sync with {upstream} before. If there is none left, push with `replacing_damaged_head()`: the branch there then holds only what this device has, and what others alone had pushed is given up"
+    )]
+    DamagedHead {
+        /// The local branch.
+        branch: String,
+        /// The upstream whose head it is.
+        upstream: Target,
+        /// What is wrong with the head.
+        reason: String,
     },
 
     /// Branch has no configured upstream to pull from.
@@ -793,29 +1028,52 @@ pub enum PullError {
     #[error("Download after pull failed: {0}")]
     Download(#[from] DownloadError),
 
-    /// The upstream's head is another revision under the version of this
-    /// branch's own head (#705): a replica writing with this branch's key
-    /// built on the same head as this one and minted the same version over
-    /// another tree. Every context that holds one of the two claims the
-    /// other, so neither can be merged into the other without dropping a
-    /// write; the pull is refused and writes nothing (see
+    /// The upstream's head and this branch's hold different commits under one
+    /// version. Two replicas wrote with one key on one branch, a backup
+    /// restored on a second machine and its original, say, and each minted
+    /// the same versions for commits of its own: at the two heads (#705), or
+    /// below them (#1832), and then the upstream's head can be another
+    /// writer's that merged them. Every context that holds one of two such
+    /// commits claims the other, so neither head can be merged into the other
+    /// without dropping a write; the pull is refused and writes nothing (see
     /// [`PushError::WriterRacedItself`]). One key's writers must write
     /// one at a time; concurrent writers each need a key of their own.
     /// To recover, drop this head's write: pull the upstream into a
     /// replica that has not written, and write again there.
     #[error(
-        "Branch {branch}'s head {}@{} has a rival on the upstream: another replica writing as \
-         this one minted the same version over another tree (ours {:?}, theirs {:?}). One key \
-         must not write concurrently from two replicas; give each writer its own key",
-        .ours.edition, .ours.origin(), .ours.tree, .theirs.tree
+        "Branch {branch}'s head {}@{} and the upstream's {}@{} hold different commits under one \
+         version, so two replicas wrote with one key (ours {:?}, theirs {:?}). One key must not \
+         write concurrently from two replicas; give each writer its own key",
+        .ours.edition, .ours.origin(), .theirs.edition, .theirs.origin(), .ours.tree, .theirs.tree
     )]
     WriterRacedItself {
         /// The local branch whose pull was refused.
         branch: String,
         /// This branch's head.
         ours: Box<Revision>,
-        /// The upstream's head, of the same version over another tree.
+        /// The upstream's head.
         theirs: Box<Revision>,
+    },
+
+    /// The head the pull would adopt points the durable layer `layer` at
+    /// `tree`, and the pull could not bring that tree as its
+    /// [`Download`](crate::Download) asks: no store the pull reaches holds
+    /// it, or a read of it failed. The pull follows its download for every
+    /// tree it adopts, the head's and each pointed one's, so it fails and
+    /// nothing moves: no head, cell or layer state.
+    /// [`Download::MinimalRanges`](crate::Download::MinimalRanges) brings
+    /// no tree and is never refused this way.
+    #[error(
+        "The tree {tree:?} the upstream points layer {layer} at could not be brought: {reason}"
+    )]
+    Unbrought {
+        /// The durable layer the adopted head points.
+        layer: Entity,
+        /// The tree the pointer names.
+        tree: TreeReference,
+        /// Why the download of the tree failed, naming the block, blob or
+        /// value it could not bring.
+        reason: Box<DownloadError>,
     },
 
     /// The branch's upstreams could not be resolved.
@@ -836,10 +1094,39 @@ pub enum PushError {
         unreached: Vec<(Target, PushError)>,
     },
 
+    /// The upstream's head is one no release can use, and this branch never
+    /// synced with a sound one of it. Replacing it would leave nothing at the
+    /// upstream that leads to what others pushed there, so nothing was
+    /// written. A replica that did sync with the upstream replaces the head
+    /// with a push of its own; where there is none, a push made with
+    /// [`Push::replacing_damaged_head`](crate::Push::replacing_damaged_head)
+    /// does.
+    #[error(
+        "Branch {branch} is not pushed to {upstream}: the head there is damaged ({reason}), and this device never synced with a sound one, so a push would cut off what others pushed. To mend it, sync a device that did sync with {upstream} before. If there is none left, push with `replacing_damaged_head()`: the branch there then holds only what this device has, and what others alone had pushed is given up"
+    )]
+    DamagedHead {
+        /// The local branch whose push was refused.
+        branch: String,
+        /// The upstream whose head it is.
+        upstream: Target,
+        /// What is wrong with the head.
+        reason: String,
+    },
+
     /// Branch has no configured upstream to push to.
     #[error("Branch {branch} has no upstream")]
     BranchHasNoUpstream {
         /// The local branch with no configured upstream.
+        branch: String,
+    },
+
+    /// The branch holds what an earlier release wrote and has yet to be
+    /// migrated, for which a commit on it is refused too
+    /// ([`CommitError::NeedsMigration`]). Nothing is sent. Run
+    /// [`Branch::migrate`](crate::Branch::migrate) first.
+    #[error("Branch {branch} must be migrated before it is pushed")]
+    NeedsMigration {
+        /// The local branch.
         branch: String,
     },
 
@@ -884,6 +1171,23 @@ pub enum PushError {
         /// The upstream branch entity.
         upstream: String,
         /// Why its peer could not be resolved.
+        reason: String,
+    },
+
+    /// A tree a pointer claim of the head names has content no store the
+    /// push can ask holds: not this replica, not the target, not any
+    /// tracked remote. The head is not published to that upstream, and
+    /// nothing of the tree above that content lands there, so the
+    /// upstream holds no block of the tree without every block under
+    /// it. Pushes to other upstreams are not held back
+    /// ([`PushError::Partial`]).
+    #[error("The tree {tree:?} that a claim of layer {layer} names cannot be carried: {reason}")]
+    Uncarried {
+        /// The durable layer the claim points.
+        layer: Entity,
+        /// The tree the claim names.
+        tree: TreeReference,
+        /// What could not be found, naming the block, blob or value.
         reason: String,
     },
 
@@ -1032,6 +1336,48 @@ pub enum ResolveError {
     /// Failed to decode the resolved bytes.
     #[error("Decode error: {0}")]
     Decode(String),
+
+    /// What this replica keeps of a cell does not decode: its file is empty
+    /// after a power cut, for one. Nothing is read or written in its place, as
+    /// that would lose what it named without a word. The other branches of
+    /// the repository still open.
+    #[error(
+        "The cell {cell} kept here is damaged, or of a form this release does not know: {reason}"
+    )]
+    Damaged {
+        /// The cell, by its space and name: `branch/main/revision` is the head
+        /// of the branch `main`. A replica on a file system keeps it in the
+        /// file of that path under the repository's `memory`.
+        cell: String,
+        /// Why it does not decode.
+        reason: String,
+    },
+
+    /// The branch's head is at a format level past what this release
+    /// reads: a newer release wrote it, and its tree is not read here.
+    #[error(
+        "This head needs format level {level}, and this release reads up to level {reads_up_to}; upgrade dialog to read it"
+    )]
+    NewerFormat {
+        /// The head's format level.
+        level: u64,
+        /// The highest level this release reads.
+        reads_up_to: u64,
+    },
+
+    /// The branch's head carries a critical format field this release
+    /// does not know.
+    #[error(
+        "This head carries the critical format field {code:#x}, which this release does not know; upgrade dialog to read it"
+    )]
+    UnknownField {
+        /// The field's code.
+        code: u64,
+    },
+
+    /// The branch's head carries format fields that do not read.
+    #[error("Malformed head: {0}")]
+    MalformedHead(String),
 }
 
 impl AuthorizationFailure for ResolveError {
@@ -1199,6 +1545,29 @@ mod tests {
 
     use super::*;
 
+    /// Only a block a remote did not serve is one to fetch later: bytes that
+    /// do not verify, a storage that fails here and an access refused are not.
+    #[dialog_common::test]
+    fn it_tells_a_block_not_fetched_from_other_failures() {
+        let silent = || Rejection::unavailable("no network");
+        let through = |error: ArchiveError| DialogSearchTreeError::Storage(error.into());
+        let fetched = through(ArchiveError::Rejected(silent()));
+        assert!(CommitError::Tree(fetched).unfetched());
+        let fetched = through(ArchiveError::Rejected(silent()));
+        assert!(CommitError::probing("committed", fetched).unfetched());
+
+        for other in [
+            DialogStorageError::Storage("the disk".into()),
+            DialogStorageError::Verification("other bytes".into()),
+            DialogStorageError::Rejected(Rejection::Unclassified {
+                detail: "no".into(),
+            }),
+        ] {
+            let error = CommitError::probing("committed", DialogSearchTreeError::Storage(other));
+            assert!(!error.unfetched(), "{error}");
+        }
+    }
+
     fn revoked() -> AuthorizeError {
         AuthorizeError::Revoked {
             subject: dialog_capability::did!(
@@ -1302,6 +1671,15 @@ pub enum DownloadError {
     /// download.
     #[error("Download could not follow the tree: {0}")]
     Tree(DialogSearchTreeError),
+
+    /// The revision to download is one this release does not read, or what
+    /// the branch keeps for itself did not resolve.
+    #[error(transparent)]
+    Resolve(#[from] ResolveError),
+
+    /// What was found held nowhere could not be recorded.
+    #[error("Failed to record what is held nowhere: {0}")]
+    Publish(#[from] PublishError),
 }
 
 /// Errors from snapshot export and import.
@@ -1381,8 +1759,54 @@ pub enum SnapshotError {
     Storage(#[from] DialogStorageError),
 }
 
+impl CommitError {
+    /// `error`, met by the probe `what` that finds the rules a commit fires.
+    /// A block no remote served stays told apart ([`unfetched`](Self::unfetched)),
+    /// and so does a layer that does not read.
+    ///
+    /// Out of line: written into the read of a probe, it is paid for by each
+    /// commit that meets no error.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn probing(what: &str, error: impl Into<DialogCorpusError>) -> Self {
+        match error.into() {
+            error @ (DialogCorpusError::Rejected(_) | DialogCorpusError::UnreadLayer { .. }) => {
+                Self::Fact(error)
+            }
+            error => Self::Induction(format!("{what} probe: {error}")),
+        }
+    }
+
+    /// Whether the commit failed because it reads a block this replica does
+    /// not hold and the remote it would come from did not answer, as where
+    /// there is no network. Nothing was written, and the same commit may
+    /// succeed once the remote answers.
+    pub fn unfetched(&self) -> bool {
+        let rejection = match self {
+            Self::Fact(DialogCorpusError::Rejected(rejection)) => Some(rejection),
+            Self::Tree(error) => error.rejection(),
+            _ => None,
+        };
+        rejection.is_some_and(Rejection::is_transient)
+    }
+}
+
 impl From<IdentityError> for CommitError {
     fn from(error: IdentityError) -> Self {
         Self::Fact(error.into())
     }
+}
+
+/// `facts` as an error says them: the entity, the relation and the value.
+fn said(facts: &[Fact]) -> String {
+    let facts = facts.iter().map(|fact| match &fact.is {
+        Value::Entity(is) => format!("({} {} {is})", fact.of, fact.the),
+        Value::String(is) => format!("({} {} {is:?})", fact.of, fact.the),
+        Value::Boolean(is) => format!("({} {} {is})", fact.of, fact.the),
+        Value::UnsignedInt(is) => format!("({} {} {is})", fact.of, fact.the),
+        Value::SignedInt(is) => format!("({} {} {is})", fact.of, fact.the),
+        Value::Float(is) => format!("({} {} {is})", fact.of, fact.the),
+        is => format!("({} {} {is:?})", fact.of, fact.the),
+    });
+    facts.collect::<Vec<_>>().join(" and ")
 }

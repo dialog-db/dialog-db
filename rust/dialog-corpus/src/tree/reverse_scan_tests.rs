@@ -259,7 +259,7 @@ async fn it_visits_about_the_count_of_entries_for_the_greatest_entries() -> anyh
         let cache = SpillCache::with_budget(0);
         let visited = AtomicUsize::new(0);
         let walk = tree
-            .stream_range_handles_reverse(range, &store)
+            .stream_range_handles_reverse(range, &store, ())
             .inspect(|_| {
                 visited.fetch_add(1, Ordering::SeqCst);
             });

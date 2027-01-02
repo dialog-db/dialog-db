@@ -10,8 +10,8 @@
 //! key.
 //!
 //! A principal whose key is held, such as a space, is recorded two ways.
-//! Its [`SecretPrincipal`] row names the one holder the account-level
-//! operations act on: handing an account over or rotating it moves the row
+//! Its [`SecretPrincipal`] row names the one holder the persona-level
+//! operations act on: handing a persona over or rotating it moves the row
 //! of every principal held for it. Every other holder the principal is
 //! shared with keeps a copy of its key, a [`SealedKey`] recorded by
 //! [`grant`] and read by [`keys_of`], as a vault's members do; a peer's
@@ -511,6 +511,15 @@ pub async fn replace_root<Env: RegistryEnv>(
     .assert(&mut changes);
     Ok(apply(state, changes, env).await?)
 }
+
+/// The name the top-level vault of the persona a peer acts for is stored by.
+///
+/// The word is `account`, what a persona was called until 0.6, and it stays:
+/// a release looks the vault up by this name. Writing another one is a commit
+/// to the peer's state, and 0.5 opens no space of a peer whose state this
+/// release has written to, so a person would lose their other device to a
+/// word nobody sees. A vault stored by any other name is no persona's.
+pub const PERSONA: &str = "account";
 
 /// The members of `vault`: every principal a copy of its key is sealed to.
 pub async fn members<Env: RegistryEnv>(

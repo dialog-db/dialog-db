@@ -254,7 +254,8 @@ async fn it_pins_an_unversioned_tree_root() -> Result<()> {
 
 /// The root of a tree built by two version-tagged revisions: the second
 /// replaces a cardinality-one value and retracts another, so the tree holds
-/// history records with supersedes and a retraction beside the index
+/// history records with supersedes, the replacement's saying which value it
+/// replaced (#1419), and a retraction beside the index
 /// entries.
 #[dialog_common::test]
 async fn it_pins_a_versioned_tree_root() -> Result<()> {
@@ -297,7 +298,7 @@ async fn it_pins_a_versioned_tree_root() -> Result<()> {
     );
     assert_eq!(
         hex(index.root().as_ref()),
-        "e4f11a9a54ee94d39d322601ee9b370c1437398c40b37a2eb893d5981eec673f"
+        "57dfba4484465efdc08eb09a6b062fed97c4139ecf9d2ae99a2dec906e5fa31c"
     );
     Ok(())
 }

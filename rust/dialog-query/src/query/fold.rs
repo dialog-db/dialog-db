@@ -28,7 +28,7 @@
 //! # }
 //! ```
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use dialog_corpus::Entity;
@@ -36,10 +36,12 @@ use dialog_corpus::Entity;
 use crate::concept::Conclusion;
 use crate::corpus::Value;
 use crate::error::{EvaluationError, TypeError};
+use crate::pattern::Made;
 use crate::reduce::{Reduce, ReduceEntry, group_key};
 use crate::selection::{Binding, Match, Selection};
 use crate::try_stream;
 use crate::types::Any;
+use crate::unmade::{LimitsMet, Maker};
 use crate::{Pattern, Term};
 
 use super::Application;
@@ -86,21 +88,67 @@ pub struct Fold<G, Q> {
     inputs: Q,
     reduce: Reduce,
     projection: Option<Arc<(Term<Any>, Pattern)>>,
+    /// Whether both queries are one, as [`Fold::over`] makes them: its
+    /// rows are then read once, for the groups and for what they fold.
+    one: bool,
 }
 
-impl<G, Q> Fold<G, Q> {
+impl<Q: Application + Clone> Fold<Q, Q> {
+    /// Fold the rows of `query` with `reduce`, grouped by those same
+    /// rows: what [`new`](Self::new) of `query` twice gives, evaluated,
+    /// and kept by a subscription, once.
+    pub fn over(query: Q, reduce: Reduce) -> Self {
+        Self {
+            one: true,
+            ..Self::new(query.clone(), query, reduce)
+        }
+    }
+}
+
+impl<G: Application, Q: Application> Fold<G, Q> {
     /// Fold the rows of `inputs` with `reduce`, one row for each row of
     /// `groups`. The grouping fields of `reduce` are variables both
-    /// queries bind; an input row joins the group row it agrees with on
-    /// them. A group no input row joins is folded over inputs that are
-    /// all absent.
+    /// queries bind. An input row joins a group row where the two agree on
+    /// every name both bind, a grouping field or not. A group that no input
+    /// row has the grouping fields of is folded over inputs that are all
+    /// absent.
+    ///
+    /// So a group whose inputs have its grouping fields and differ from it in
+    /// another name is lost: it has no row, and no error says so. The inputs
+    /// may be a fold, and then the names `reduce` gives its folds are among
+    /// what it binds: one named as a variable of `groups` is compared with
+    /// it, a set of values with one of them. Give it a name of its own.
+    ///
+    /// The fold is over the distinct combinations of the variables the two
+    /// queries answer ([`Application::binds`], [`Reduce::over`]): however many
+    /// ways the premises of a query hold for one, it is counted and summed
+    /// once. So a sum of salaries is over the people where `inputs` answers
+    /// the person too, and over the salaries where it answers only those. A
+    /// query that does not say what it answers has each row counted.
     pub fn new(groups: G, inputs: Q, reduce: Reduce) -> Self {
+        let reduce = match (groups.binds(), inputs.binds()) {
+            (Some(groups), Some(inputs)) => {
+                let names = groups.iter().chain(&inputs);
+                reduce.over(names.map(ToString::to_string).collect::<BTreeSet<_>>())
+            }
+            _ => reduce,
+        };
         Self {
             groups,
             inputs,
             reduce,
             projection: None,
+            one: false,
         }
+    }
+}
+
+impl<G, Q> Fold<G, Q> {
+    /// Whether the groups and the inputs are the rows of one query (see
+    /// [`over`](Fold::over)), so that whoever evaluates it need evaluate
+    /// that query once.
+    pub fn is_over_one(&self) -> bool {
+        self.one
     }
 
     /// Bind a field to a value built from this fold's grouping fields
@@ -245,9 +293,11 @@ impl<G, Q> Fold<G, Q> {
     }
 
     /// Fold the group rows `groups`, each joined with the input rows
-    /// `inputs` gives for its [`key`](Self::key), or, where it gives
-    /// none, with each input absent, by [`Reduce::fold`]: one folded row
-    /// for each key among `groups` that some joined row is left for.
+    /// `inputs` gives for its [`key`](Self::key) that agree with it on every
+    /// other name both bind, or, where it gives none, with each input
+    /// absent, by [`Reduce::fold`]: one folded row for each key among
+    /// `groups` that some joined row is left for, and none for a key whose
+    /// inputs all disagree.
     ///
     /// This is the whole of a fold: [`evaluate`](Application::evaluate)
     /// calls it once with every group, and a subscription of a fold
@@ -259,18 +309,40 @@ impl<G, Q> Fold<G, Q> {
         &self,
         groups: impl IntoIterator<Item = &'r Match>,
         inputs: impl Fn(&[u8]) -> I,
+        met: &mut LimitsMet,
     ) -> Result<Vec<Match>, EvaluationError>
     where
         I: IntoIterator<Item = &'r Match>,
     {
+        // A query gives a row for each way to it, so one group can have as
+        // many equal rows as it has inputs. Joined with each of them, an
+        // equal row gives the values the first gave, which a fold that
+        // takes a value once is not changed by.
+        let once = self
+            .reduce
+            .entries
+            .iter()
+            .all(|entry| entry.aggregator.takes_a_value_once());
+        let mut joined: HashSet<Vec<(&str, &Binding)>> = HashSet::new();
         let mut rows = Vec::new();
         for group in groups {
+            if once
+                && let Some(bindings) = group.uncited()
+                && !joined.insert(bindings)
+            {
+                continue;
+            }
             let mut found = inputs(&self.key(group)?).into_iter().peekable();
             if found.peek().is_none() {
                 let mut row = group.clone();
                 for entry in &self.reduce.entries {
                     if !row.contains(&entry.input) {
                         row.bind_absent(&entry.input)?;
+                    }
+                    if let Some(by) = &entry.by
+                        && !row.contains(by)
+                    {
+                        row.bind_absent(by)?;
                     }
                 }
                 rows.push(row);
@@ -282,19 +354,24 @@ impl<G, Q> Fold<G, Q> {
                 }
             }
         }
-        self.reduce.clone().fold_rows(&rows)
+        self.reduce.clone().fold_rows_met(&rows, met)
     }
 
     /// Bind the projection in a folded row, or bind it absent where the
-    /// pattern names an absent field and so builds nothing.
-    fn project(&self, row: &mut Match) -> Result<(), EvaluationError> {
+    /// pattern names an absent field and so builds nothing. `false` for a
+    /// row that is left out, its projection past a limit, which joins `met`.
+    fn project(&self, row: &mut Match, met: &mut LimitsMet) -> Result<bool, EvaluationError> {
         if let Some((field, pattern)) = self.projection.as_deref() {
-            match pattern.build(row) {
-                Some(value) => row.bind(field, value)?,
-                None => row.bind_absent(field)?,
+            match pattern.make(row)? {
+                Made::Value(value) => row.bind(field, value)?,
+                Made::Nothing => row.bind_absent(field)?,
+                Made::Outgrown(limit) => {
+                    met.insert(limit);
+                    return Ok(false);
+                }
             }
         }
-        Ok(())
+        Ok(true)
     }
 }
 
@@ -349,18 +426,29 @@ where
         Env: crate::Scope<'a>,
     {
         try_stream! {
-            // The inputs of each group, by its key.
+            let groups = self.groups.clone().evaluate(Match::new().seed(), env).try_vec().await?;
+            // The inputs of each group, by its key: the groups' own rows
+            // where one query gives both.
+            let inputs = if self.one {
+                groups.clone()
+            } else {
+                self.inputs.clone().evaluate(Match::new().seed(), env).try_vec().await?
+            };
             let mut joined: HashMap<Vec<u8>, Vec<Match>> = HashMap::new();
-            for row in self.inputs.clone().evaluate(Match::new().seed(), env).try_vec().await? {
+            for row in inputs {
                 joined.entry(self.key(&row)?).or_default().push(row);
             }
             // Every group, with its inputs, or with each input absent.
-            let groups = self.groups.clone().evaluate(Match::new().seed(), env).try_vec().await?;
-            let mut folded = self.fold_groups(&groups, |key| joined.get(key).into_iter().flatten())?;
-            if self.projection.is_some() {
-                for row in &mut folded {
-                    self.project(row)?;
+            let mut met = LimitsMet::new();
+            let inputs = |key: &[u8]| joined.get(key).into_iter().flatten();
+            let mut folded = Vec::new();
+            for mut row in self.fold_groups(&groups, inputs, &mut met)? {
+                if self.project(&mut row, &mut met)? {
+                    folded.push(row);
                 }
+            }
+            for limit in met {
+                env.leave_out_of(&Maker::default(), limit);
             }
             // The caller's rows, each joined to the folded rows it
             // agrees with.
@@ -449,10 +537,17 @@ impl<G: Application, Q: Application> Fold<G, Q> {
     /// Realize a group from the raw bindings returned by
     /// [`fold_groups`](Self::fold_groups) or a running reduction.
     /// A standing fold uses this to apply the same projection as a
-    /// fresh evaluation.
-    pub fn realize_group(&self, mut row: Match) -> Result<FoldConclusion, EvaluationError> {
-        self.project(&mut row)?;
-        self.realize(row)
+    /// fresh evaluation. `None` for a group left out, its projection past
+    /// a limit, which joins `met`.
+    pub fn realize_group(
+        &self,
+        mut row: Match,
+        met: &mut LimitsMet,
+    ) -> Result<Option<FoldConclusion>, EvaluationError> {
+        match self.project(&mut row, met)? {
+            true => self.realize(row).map(Some),
+            false => Ok(None),
+        }
     }
 }
 
@@ -475,6 +570,7 @@ mod tests {
     use anyhow::Result;
     use dialog_peer::helpers::{test_repo, test_session_with_peer};
     use dialog_storage::provider::storage::VolatileSpace;
+    use std::cell::Cell;
 
     type Operator = dialog_peer::Peer<VolatileSpace, dialog_peer::Session>;
 
@@ -490,6 +586,60 @@ mod tests {
         };
         assert_eq!(keyed(Value::UnsignedInt(3))?, keyed(Value::Float(3.0))?);
         assert_ne!(keyed(Value::UnsignedInt(3))?, keyed(Value::Float(3.5))?);
+        Ok(())
+    }
+
+    /// A group that stands in three equal rows is joined with its inputs
+    /// once by a fold that takes a value once, and three times by one that
+    /// counts them; a row that binds something else is joined beside it.
+    #[dialog_common::test]
+    fn it_joins_equal_group_rows_once_where_none_is_counted() -> Result<()> {
+        let row = |fields: &[(&str, u128)]| -> Result<Match> {
+            let mut row = Match::new();
+            for (name, value) in fields {
+                row.bind(&Term::<Any>::var(*name), Value::UnsignedInt(*value))?;
+            }
+            Ok(row)
+        };
+        let same = row(&[("g", 1), ("n", 7)])?;
+        let groups = [
+            same.clone(),
+            same.clone(),
+            row(&[("g", 1), ("n", 8)])?,
+            same,
+        ];
+        let inputs = [row(&[("g", 1), ("x", 2)])?, row(&[("g", 1), ("x", 3)])?];
+        for (aggregator, of, joins, expected) in [
+            (Aggregator::CountDistinct, "x", 2, 2),
+            (Aggregator::Max, "x", 2, 3),
+            (Aggregator::CountDistinct, "n", 2, 2),
+            (Aggregator::Count, "x", 4, 8),
+            (Aggregator::Sum, "x", 4, 20),
+        ] {
+            let fold = Fold {
+                groups: (),
+                inputs: (),
+                reduce: Reduce::new(
+                    vec!["g".into()],
+                    vec![ReduceEntry::new("out", aggregator, Term::var(of))],
+                ),
+                projection: None,
+                one: false,
+            };
+            let asked = Cell::new(0);
+            let count = |_: &[u8]| {
+                asked.set(asked.get() + 1);
+                inputs.iter()
+            };
+            let folded = fold.fold_groups(&groups, count, &mut LimitsMet::new())?;
+            assert_eq!(asked.get(), joins, "{aggregator} of {of}");
+            assert_eq!(folded.len(), 1);
+            assert_eq!(
+                folded[0].lookup(&Term::<Any>::var("out"))?,
+                Binding::Present(Value::UnsignedInt(expected)),
+                "{aggregator} of {of}"
+            );
+        }
         Ok(())
     }
 
@@ -541,6 +691,43 @@ mod tests {
                 vec![ReduceEntry::new("tags", aggregator, Term::var("g"))],
             ),
         )
+    }
+
+    /// A fold over [`folded`], the to-dos counted again by their counts:
+    /// the inner level written as the fold it is, or held by a [`Deep`].
+    fn over<I: Application>(inner: I) -> Fold<AttributeQuery, I> {
+        Fold::new(
+            read(Term::from(the!("todo/title")), "t", "title", "c3"),
+            inner,
+            Reduce::new(
+                vec!["t".into()],
+                vec![ReduceEntry::new(
+                    "counted",
+                    Aggregator::Count,
+                    Term::var("tags"),
+                )],
+            ),
+        )
+    }
+
+    /// A [`Deep`] of two levels reads, realizes and hashes as the
+    /// `Fold<Q, Fold<Q, Q>>` it holds.
+    #[dialog_common::test]
+    async fn it_reads_and_hashes_a_deep_fold_as_the_nesting_it_holds() -> Result<()> {
+        use crate::query::{Deep, QueryHash};
+        let typed = over(folded(Aggregator::Count));
+        let deep = over(Deep::One(folded(Aggregator::Count)));
+        assert_eq!(QueryHash::of(&typed), QueryHash::of(&deep));
+        assert_eq!(deep.inputs().depth(), 1);
+        let (operator, branch, _, _) = todos().await?;
+        let source = TestEnv::new(&branch, &operator, RuleRegistry::new());
+        let mut typed = typed.perform(&source).try_vec().await?;
+        let mut deep = deep.perform(&source).try_vec().await?;
+        typed.sort_by(|one, other| one.this().cmp(other.this()));
+        deep.sort_by(|one, other| one.this().cmp(other.this()));
+        assert_eq!(typed.len(), 2);
+        assert_eq!(typed, deep);
+        Ok(())
     }
 
     async fn fold(aggregator: Aggregator) -> Result<(BTreeMap<Entity, Value>, Entity, Entity)> {
@@ -687,6 +874,110 @@ mod tests {
                 (two.clone(), card(&two, "Call mum")?),
             ])
         );
+        Ok(())
+    }
+
+    mod staff {
+        use crate::{Attribute, Concept};
+
+        /// The firm somebody works at.
+        #[derive(Attribute, Clone, PartialEq)]
+        #[domain("staff")]
+        pub struct Firm(pub String);
+
+        /// Somebody who works at a firm.
+        #[derive(Concept, Clone, Debug)]
+        pub struct Worker {
+            pub this: crate::Entity,
+            pub firm: Firm,
+        }
+    }
+
+    /// A fold of a read counts what the read names, whichever type of query
+    /// the read is written as: three people of one firm, the person read by
+    /// a blank, are one firm, and each is counted where the read names them.
+    #[dialog_common::test]
+    async fn it_counts_what_a_read_names_whatever_type_it_is_written_as() -> Result<()> {
+        use crate::Query;
+        use crate::attribute::query::all::AttributeQueryAll;
+        use crate::attribute::query::only::AttributeQueryOnly;
+        use crate::attribute::query::{DynamicAttributeQuery, StaticAttributeQuery};
+        use crate::optional::OptionalAttributeQuery;
+
+        let (operator, profile) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &profile).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let mut transaction = branch.transaction();
+        for at in 0..3 {
+            let person: Entity = format!("id:person-{at}").parse()?;
+            transaction =
+                transaction.assert(the!("staff/firm").of(person).is("Initech".to_string()));
+        }
+        let publishing = transaction.commit().publish();
+        publishing.perform(&operator).await?;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let source = TestEnv::new(&branch, &operator, RuleRegistry::new());
+
+        macro_rules! counted {
+            ($read:expr, $of:expr) => {{
+                let read = $read;
+                let count = ReduceEntry::new("many", Aggregator::Count, Term::var($of));
+                let fold = Fold::new(
+                    read.clone(),
+                    read,
+                    Reduce::new(vec!["firm".into()], vec![count]),
+                );
+                let rows = fold.perform(&source).try_vec().await?;
+                let counts: Vec<_> = rows.iter().map(|row| row.get("many").cloned()).collect();
+                counts
+            }};
+        }
+        let firm = || Term::from(the!("staff/firm"));
+        for (person, of, many) in [
+            (Term::<Entity>::blank(), "firm", 1),
+            (Term::var("person"), "person", 3),
+        ] {
+            let all = AttributeQueryAll::new(
+                firm(),
+                person.clone(),
+                Term::<Any>::var("firm"),
+                Term::blank(),
+            );
+            let only = AttributeQueryOnly::new(
+                firm(),
+                person.clone(),
+                Term::<Any>::var("firm"),
+                Term::blank(),
+            );
+            let optional = OptionalAttributeQuery::new(
+                firm(),
+                Term::var("person"),
+                Term::<Any>::var("firm"),
+                Term::blank(),
+                None,
+            );
+            assert_eq!(optional.binds(), Some(vec!["person", "firm"]));
+            let typed = StaticAttributeQuery::<staff::Firm> {
+                of: person.clone(),
+                is: Term::var("firm"),
+            };
+            let worker = Query::<staff::Worker> {
+                this: person,
+                firm: Term::var("firm"),
+            };
+            let many = vec![Some(Value::UnsignedInt(many))];
+            let counts = [
+                ("all", counted!(all.clone(), of)),
+                ("only", counted!(only.clone(), of)),
+                ("dynamic", counted!(DynamicAttributeQuery::All(all), of)),
+                ("elected", counted!(DynamicAttributeQuery::Only(only), of)),
+                ("typed", counted!(typed, of)),
+                ("concept", counted!(worker, of)),
+            ];
+            for (query, counted) in counts {
+                assert_eq!(counted, many, "{query}, the person named: {of}");
+            }
+        }
         Ok(())
     }
 

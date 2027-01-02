@@ -10,12 +10,16 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use crate::query::Application as _;
 use crate::query::Output as _;
+use crate::recall::evaluations;
 use crate::rule::DeductiveRuleDescriptor;
 use crate::session::{Absence, RuleRegistry};
 use crate::source::test::TestEnv;
 use crate::the;
 use crate::types::Any;
-use crate::{ConceptDescriptor, ConceptQuery, DeductiveRule, Match, Parameters, Term, Value};
+use crate::{
+    AttributeQuery, Cardinality, ConceptDescriptor, ConceptQuery, DeductiveRule, Environment,
+    Match, Parameters, Planner, Premise, Term, Value,
+};
 use dialog_corpus::Entity;
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_storage::provider::storage::VolatileSpace;
@@ -153,9 +157,10 @@ async fn a_concept_read_under_all_joins_the_attributes_a_rule_derives() -> anyho
 }
 
 /// Under `last` each attribute of `Member` elects one value per entity,
-/// by the standing of the fact that bound it: m1's group fact, g1, is
-/// the newest group, and m2's role fact, viewer, the newest role. So
-/// alice reads as one row, `(g1, viewer)`. While nothing is stored
+/// by the standing of the newest fact its derivation read: m2's role,
+/// viewer, is the newest fact, and both values m2 derives stand as it
+/// does, so alice reads as one row, `(g2, viewer)`, though m1's group
+/// fact is newer than m2's. While nothing is stored
 /// under `member/group` or `member/role` the engine answers through
 /// the covering rule, the one rule re-headed onto the concept, which
 /// runs no election for a multi-field concept and returns the body's
@@ -166,13 +171,13 @@ async fn a_concept_read_under_last_elects_one_value_per_attribute() -> anyhow::R
     let repo = test_repo(&operator, &profile).await;
     let branch = repo.branch("main").open().perform(&operator).await?;
     let alice: Entity = "id:alice".parse()?;
-    let (g1, _) = seed_memberships(&branch, &operator, &alice).await?;
+    let (_, g2) = seed_memberships(&branch, &operator, &alice).await?;
     let mut registry = RuleRegistry::new();
     registry.register(member_rule()?)?;
     let source = TestEnv::new(&branch, &operator, registry);
     assert_eq!(
         member_rows(&source, &alice, "one").await?,
-        vec![(Value::Entity(g1), Value::String("viewer".into()))],
+        vec![(Value::Entity(g2), Value::String("viewer".into()))],
         "one row: each attribute's newest value"
     );
     Ok(())
@@ -943,9 +948,10 @@ async fn every_last_read_of_a_cell_elects_the_same_claim() -> anyhow::Result<()>
 }
 
 /// A chain `a -> b -> tail` where the tail holds the label `end` and
-/// `b` a label of its own written later, with the rule carrying a
-/// label down the chain: `b` reads `own`, its newest candidate, and
-/// holds `end` as a losing one.
+/// `b` a label of its own written after the chain, with the rule carrying
+/// a label down the chain: `b` reads `own`, its newest candidate, and
+/// holds `end` as a losing one. Linked after `own` was written, `b` would
+/// read `end`, which stands as the link does.
 async fn chain_with_a_losing_label(
     operator: &dialog_peer::Peer<VolatileSpace, dialog_peer::Session>,
     branch: &dialog_repository::Branch,
@@ -962,16 +968,16 @@ async fn chain_with_a_losing_label(
         .await?;
     branch
         .transaction()
-        .assert(the!("x/label").of(b.clone()).is("own".to_string()))
+        .assert(the!("x/next").of(a.clone()).is(b.clone()))
+        .assert(the!("x/next").of(b.clone()).is(tail))
+        .assert(the!("x/mark").of(a).is("yes".to_string()))
         .commit()
         .publish()
         .perform(operator)
         .await?;
     branch
         .transaction()
-        .assert(the!("x/next").of(a.clone()).is(b.clone()))
-        .assert(the!("x/next").of(b).is(tail))
-        .assert(the!("x/mark").of(a).is("yes".to_string()))
+        .assert(the!("x/label").of(b).is("own".to_string()))
         .commit()
         .publish()
         .perform(operator)
@@ -1056,8 +1062,7 @@ async fn a_rule_deciding_on_a_last_value_inside_its_cycle_is_set_aside() -> anyh
     assert_eq!(set_aside.rule, decides.this());
     assert_eq!(
         set_aside
-            .tested
-            .as_ref()
+            .tested()
             .map(|tested| (&tested.by, tested.absence)),
         Some((&Some(decides.this()), Absence::Decided)),
         "the record says which rule decided, and that it did"
@@ -1317,7 +1322,7 @@ async fn a_rule_deciding_on_a_concepts_field_inside_its_cycle_is_set_aside() -> 
     };
     assert_eq!(set_aside.rule, decides.this());
     assert_eq!(
-        set_aside.tested.as_ref().map(|tested| tested.absence),
+        set_aside.tested().map(|tested| tested.absence),
         Some(Absence::Decided)
     );
     let source = TestEnv::new(&branch, &operator, registry);
@@ -1461,6 +1466,75 @@ async fn a_field_picking_last_over_a_derived_relation_reads_the_newest_derivatio
             vec![Value::Entity(entity(second))],
             "written {first} then {second}"
         );
+    }
+    Ok(())
+}
+
+/// A read that asks whether a fact of a cycle was deduced applies the cycle's
+/// rules for each entity it is asked about, and settles the cycle once for all
+/// of them.
+#[dialog_common::test]
+async fn a_read_asking_of_a_cycle_settles_it_once() -> anyhow::Result<()> {
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let reaches = serde_json::json!({ "with": {
+        "to": { "the": "path/reaches", "as": "entity:", "cardinality": "many" }
+    }});
+    let next = serde_json::json!({ "with": { "to": { "the": "path/next", "as": "entity:" } } });
+    let var = |name: &str| serde_json::json!({ "?": { "name": name } });
+    let rules = [
+        compile(serde_json::json!({
+            "deduce": reaches,
+            "when": [{ "assert": next, "where": { "this": var("this"), "to": var("to") } }]
+        }))?,
+        compile(serde_json::json!({
+            "deduce": reaches,
+            "when": [
+                { "assert": next, "where": { "this": var("this"), "to": var("by") } },
+                { "assert": reaches, "where": { "this": var("by"), "to": var("to") } }
+            ]
+        }))?,
+    ];
+
+    let read = |the, to| {
+        AttributeQuery::new(
+            Term::from(the),
+            Term::<Entity>::var("this"),
+            Term::var(to),
+            Term::blank(),
+            Some(Cardinality::Many),
+        )
+    };
+    for links in [6, 24] {
+        let branch = repo
+            .branch(format!("links-{links}").as_str())
+            .open()
+            .perform(&operator)
+            .await?;
+        let mut transaction = branch.transaction();
+        for at in 0..links {
+            let of: Entity = format!("id:n{at}").parse()?;
+            let next: Entity = format!("id:n{}", at + 1).parse()?;
+            transaction = transaction.assert(the!("path/next").of(of).is(next));
+        }
+        transaction.commit().publish().perform(&operator).await?;
+        let mut registry = RuleRegistry::new();
+        for rule in &rules {
+            registry.register(rule.clone())?;
+        }
+        let source = TestEnv::new(&branch, &operator, registry);
+        let premises = vec![
+            Premise::from(read(the!("path/next"), "next")),
+            Premise::from(read(the!("path/reaches"), "to").with_deduced(Term::from(true))),
+        ];
+        evaluations::take_settled();
+        let rows = Planner::from(premises)
+            .plan(&Environment::new())?
+            .evaluate(Match::new().seed(), &source)
+            .try_vec()
+            .await?;
+        assert_eq!(rows.len(), links * (links + 1) / 2);
+        assert_eq!(evaluations::take_settled(), 1, "{links} links");
     }
     Ok(())
 }

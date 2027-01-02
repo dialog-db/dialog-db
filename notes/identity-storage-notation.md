@@ -281,7 +281,7 @@ measured. Encoding the generic data model with its map keys as table entries
 came out larger than dag-cbor (165 bytes against 159 for a small rule) and no
 faster; the size win needs a schema-specific layout (premise kinds as opcodes,
 operands in fixed positions), which is more code and a format revision whenever
-a premise kind is added. Bodies are not identity, and `Branch::upgrade_rules`
+a premise kind is added. Bodies are not identity, and `Branch::migrate`
 rewrites bodies of earlier formats, so a later binary format costs a one-pass
 body rewrite, not a re-keying. It waits on a measurement of body sizes over
 tonk's actual rule library showing the win is worth it.
@@ -303,7 +303,7 @@ still binds the head by its own concept's field names. A compact source map
 (canonical label to authored name, canonical premise position to authored
 position) is the form to measure when display needs it.
 
-**Compatibility.** Formats 0 to 2 are still read, and `upgrade_rules` rewrites
+**Compatibility.** Formats 0 to 2 are still read, and `Branch::migrate` rewrites
 them. A body in a later format is refused by name. 0.2.0 reads up to format 2,
 so it refuses format 3 rather than reading canonical names as authored ones.
 
@@ -510,8 +510,10 @@ Types an attribute can declare, beside the stored types:
 - **`number:`** holds every number, as stored. It types an attribute or a
   slot, never a stored value or an index key.
 - **Fixed-width types**, one for each Rust number: `natural:8` to
-  `natural:128`, `integer:8` to `integer:128`, `float:32`, `float:64`. They
-  are named by kind and width rather than by Rust's names, so they read as
+  `natural:128`, `integer:8` to `integer:128`. A float has one type,
+  `float:` ([#1211](https://github.com/dialog-db/dialog-db/issues/1211)): 0.3.0
+  to 0.5.0 had `float:32` and `float:64`, and both are read as it. They are
+  named by kind and width rather than by Rust's names, so they read as
   narrowings of the kind.
 - **`natural:`, `integer:` and `float:` stay unbounded.** They are not
   aliases of the 128- and 64-bit types, so they can hold bignums later
@@ -519,7 +521,7 @@ Types an attribute can declare, beside the stored types:
 
 A fixed-width type is a view, read as [Views read and write](#views-read-and-write)
 says: it coerces where it only loses precision (a float through `natural:8`
-truncates, a decimal through `float:32` rounds to nearest), and it leaves out
+truncates, a decimal through `float:` rounds to nearest), and it leaves out
 what it cannot hold. A write refuses a value outside the type. A view reads the one band and
 stores in it.
 
@@ -527,8 +529,7 @@ stores in it.
 `natural:32`. `usize` declares `natural:`, since its width differs between
 native and WebAssembly and an identity must not.
 
-**Every target reads a view alike.** The `float:32` view gives one NaN, and
-tests pin the bits of each view's result, run on native and in WebAssembly.
+**Every target reads a view alike.** Tests pin the bits of each view's result, run on native and in WebAssembly.
 
 **Not yet:** the query type lattice keeps `natural:`, `integer:` and `float:`
 disjoint, so `natural:` does not include `natural:8`. A slot declaring a
@@ -606,7 +607,7 @@ whoever writes it.
 - 0.3.0 moves pre-0.2 identities straight to references:
   - `dialog_query::migration::*_v0` still computes the old identities;
   - tonk's seed upgrade re-keys from them as it does now;
-  - `Branch::upgrade_rules` re-installs any rule stored under a non-identity
+  - `Branch::migrate` re-installs any rule stored under a non-identity
     entity.
 - **tonk-labs/tonk#1058 must not merge pinned to `v0.2.0`.** Users would then hold
   0.2.0 identities, and we would migrate them twice. It moves to 0.3.0 instead.
@@ -616,7 +617,7 @@ whoever writes it.
     into a canonical tree, and publishes it as a revision. The rewrite is a
     pure function of the tree, so replicas that migrate the same head
     converge on the same tree.
-  - `Branch::migrate` is the storage rewrite followed by `upgrade_rules`:
+  - `Branch::migrate` is the storage rewrite and the rewrite of the rules:
     one call for everything an earlier release stored. tonk runs it, then its
     own definitions re-keying, the first time a process opens a branch.
   - A commit on a tree laid out the earlier way fails with `NeedsMigration`
@@ -682,7 +683,7 @@ Each step lands with tests and a perf sweep:
    as its value, so a constant has one identity wherever it appears.
    Attribute descriptions no longer reach rule identity.
 4. **Body format 3**: the canonical spelling in the dag-cbor envelope. Done.
-   `Branch::upgrade_rules` rewrites every body of an earlier format. Pinned by
+   `Branch::migrate` rewrites every body of an earlier format. Pinned by
    tests that two spellings store one body and retracting either leaves nothing,
    that the canonical spelling is a fixed point, that `main`'s bodies are
    rewritten, and that unencodable constants are refused at compile time.
@@ -778,7 +779,7 @@ than through `f64`, which loses it before dialog sees it.
   of 0.3.0.
 - **Types are identified by name**, and dialog's names are its type entities.
 - **`number:` is declarable**, and fixed-width number types are named by kind
-  and width (`natural:8`, `integer:64`, `float:32`). `natural:`, `integer:` and
+  and width (`natural:8`, `integer:64`). `natural:`, `integer:` and
   `float:` stay unbounded. The derive infers the sized type from the Rust field.
 - **Identity and storage use `dialog-number`:** every number is keyed in one
   band, in the encoding identity hashes, and a tree's manifest names the band

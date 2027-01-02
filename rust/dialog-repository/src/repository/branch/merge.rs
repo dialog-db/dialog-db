@@ -19,6 +19,7 @@ use dialog_effects::blob::Import as BlobImport;
 use dialog_effects::blob::Load as BlobLoad;
 use dialog_effects::blob::Read as BlobRead;
 use dialog_search_tree::nodes;
+use futures_util::{TryFutureExt as _, try_join};
 use std::collections::BTreeSet;
 use std::mem;
 use std::sync::{Arc, Mutex};
@@ -26,15 +27,16 @@ use std::sync::{Arc, Mutex};
 use dialog_capability::Provider;
 use dialog_common::Blake3Hash as NodeHash;
 use dialog_common::ConditionalSync;
-use dialog_corpus::ArchiveDelta;
 use dialog_corpus::history::{Context, RevisionRecord, region_writes};
 use dialog_corpus::merge;
 use dialog_corpus::tree::CorpusExt as _;
+use dialog_corpus::{ArchiveDelta, DialogCorpusError};
 use dialog_effects::archive::{Get, Import, Put};
 use dialog_effects::authority::{Attest, Identify, OperatorExt as _};
 use dialog_effects::memory::{Publish, Resolve};
 
-use super::context::{held, own_count, published_context};
+use super::context::{Known, Whose, held, own_count, published_context, recalled};
+use super::repair::repaired;
 use crate::repository::archive::erased;
 use crate::repository::archive::persist;
 use crate::{Branch, CommitError, Index, PublishError, Revision, TreeReference};
@@ -77,7 +79,7 @@ where
 {
     let mut lost = lost;
     for _ in 0..RETRY_LIMIT {
-        branch.revision.resolve().perform(env).await?;
+        super::resolve_readable(&branch.revision, branch.shown(), env).await?;
         let head = branch.revision.checkpoint();
         let Some(theirs) = branch.revision() else {
             // The head was emptied under the commit; there is nothing to
@@ -86,13 +88,30 @@ where
         };
         let store = erased(env);
         let subject = branch.subject();
-        let Some(context) =
-            published_context(&theirs, &branch.contexts(), &subject, &store).await?
-        else {
+        // The writer of a head that drops a merge saves the merge's record
+        // before the head, so the bases cell is read after the head, and
+        // beside the context, which has reads of its own to wait for.
+        let contexts = branch.contexts();
+        let (context, (), ()) = try_join!(
+            published_context(&theirs, Whose::Ours, &contexts, &subject, &store)
+                .map_err(CommitError::from),
+            branch
+                .bases
+                .resolve()
+                .perform(env)
+                .map_err(CommitError::from),
+            branch
+                .owed()
+                .settle(branch.induction_cell(), Some(&theirs), env)
+                .map_err(CommitError::from),
+        )?;
+        branch.load_dropped();
+        let Some(known) = context else {
             // A head minted before heads carried their context: its
             // ancestry is not known without a walk, so it is not merged.
             return Err(lost.into());
         };
+        let Known { context, sound, .. } = recalled(known, &theirs, &subject, store).await?;
         if context.observes(&mine.version()) {
             // The winner already holds this version: the same writer raced
             // itself, and the edition this commit minted is taken.
@@ -100,9 +119,11 @@ where
         }
 
         let (merged, merged_context) =
-            merged(branch, base.as_ref(), &mine, &theirs, context, env).await?;
-        match head.publish(merged.clone(), env).await {
+            merged(branch, base.as_ref(), &mine, (&theirs, sound), context, env).await?;
+        let moved = |landed: &mut dyn FnMut()| branch.shown().moved(&merged, landed);
+        match head.publish_as(merged.clone(), env, moved).await {
             Ok(()) => {
+                branch.owed().pass(&merged);
                 branch.contexts().insert(merged.version(), merged_context);
                 return Ok(merged);
             }
@@ -120,7 +141,7 @@ async fn merged<Env>(
     branch: &Branch,
     base: Option<&Revision>,
     mine: &Revision,
-    theirs: &Revision,
+    (theirs, sound): (&Revision, bool),
     context: Arc<Context>,
     env: &Env,
 ) -> Result<(Revision, Context), CommitError>
@@ -158,6 +179,17 @@ where
     };
     let mine_tree = tree(&mine.tree);
     let mut merged = tree(&theirs.tree);
+    if !sound {
+        merged = Box::pin(repaired(
+            &branch.subject(),
+            merged,
+            theirs,
+            &context,
+            store,
+            env,
+        ))
+        .await?;
+    }
 
     // What this commit changed since its base, history first so its
     // supersession records retire the claims they cover before its data
@@ -194,23 +226,28 @@ where
         context.clone(),
     );
     let mut delta = ArchiveDelta::zero();
-    merged = Box::pin(
-        merged
-            .edit()
-            .integrate(futures_util::StreamExt::chain(history, data), &tree_store),
-    )
-    .await?
-    .persist(delta.nodes())?;
+    merged = Box::pin(merged.edit().integrate_in_turn(history, data, &tree_store))
+        .await?
+        .persist(delta.nodes())?;
 
     // The merged tree started as theirs, so its context region is what
     // theirs held.
     let theirs_full = Arc::clone(&context);
+    // The writer of a merge this commit is built on may have settled on a
+    // rival of it. The commit names the merge, so its record comes along,
+    // and with it those the merge carried (see `dropped`).
+    let carried = match base.map(Revision::version) {
+        Some(base) if !context.observes(&base) => branch.dropped().behind(&base, &context),
+        _ => Vec::new(),
+    };
     let mut merged_context = Arc::unwrap_or_clone(context);
-    merged_context.absorb(mem::take(
+    let mut observed = mem::take(
         &mut *observed
             .lock()
             .expect("the revision observer mutex is never poisoned"),
-    ));
+    );
+    observed.extend(carried.iter().map(RevisionRecord::version));
+    merged_context.absorb(observed);
 
     // The merge revision, minted as pull mints one: no skip table, the
     // record signed before it enters the tree, the head once its root is
@@ -219,7 +256,9 @@ where
     let branch_entity = crate::branch_of(branch.of(), authority.profile(), branch.name());
     // The tree is the head's for now; it is replaced once the merged
     // root is final, below.
-    let mut revision = theirs.merge(mine, theirs.tree.clone(), branch_entity, authority.did());
+    let mut revision = theirs
+        .merge(mine, theirs.tree.clone(), branch_entity, authority.did())
+        .map_err(DialogCorpusError::from)?;
     let mut record = RevisionRecord::create(
         &revision,
         authority.profile(),
@@ -236,6 +275,10 @@ where
         &[held(theirs, &theirs_full)],
     ));
     merged.record(&store, &mut delta, entries).await?;
+    for record in &carried {
+        let entries = record.entries(&manifest)?;
+        merged.record(&store, &mut delta, entries).await?;
+    }
     revision.tree = TreeReference::from(*merged.root().as_bytes());
     revision.publish_region(own_count(&revision, &merged_context));
     revision.signature = Attest::new(revision.payload()).perform(env).await?;
@@ -317,6 +360,35 @@ mod tests {
             names(&fresh, &peer).await?,
             vec![Value::String("Alice".into()), Value::String("Bob".into())]
         );
+        Ok(())
+    }
+
+    /// A commit that lost the race to a head at a higher format level (the test
+    /// level) is merged into a head at that level.
+    #[dialog_common::test]
+    async fn it_takes_the_winner_level_at_a_race_merge() -> Result<()> {
+        use dialog_capability::identity::{Fields, READS_UP_TO};
+        use dialog_effects::authority::Attest;
+
+        let (worker, peer) = test_session_with_peer().await;
+        let repo = test_repo(&worker, &peer).await;
+        let first = repo.branch("main").open().perform(&worker).await?;
+        let second = repo.branch("main").open().perform(&peer).await?;
+
+        let mut won = first
+            .commit(stream::iter(vec![name("user:a", "Alice")?]))
+            .perform(&worker)
+            .await?;
+        won.format = Fields::at_level(READS_UP_TO);
+        won.signature = Attest::new(won.payload()).perform(&worker).await?;
+        first.reset(won).perform_unchecked(&worker).await?;
+
+        let merged = second
+            .commit(stream::iter(vec![name("user:b", "Bob")?]))
+            .merge()
+            .perform(&peer)
+            .await?;
+        assert_eq!(merged.format.level().ok(), Some(READS_UP_TO));
         Ok(())
     }
 

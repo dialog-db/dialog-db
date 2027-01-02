@@ -51,9 +51,11 @@ use std::iter::repeat_n;
 
 use crate::history::{EDITION_LENGTH, ORIGIN_LENGTH, VERSION_LENGTH, Version};
 use crate::key::value_payload;
-use crate::key::varkey::{KeyParts, ValuePayload, build_key};
-use crate::model::encode_bytes;
-use crate::{Entity, Key, Relation, ValueDataType};
+use crate::key::varkey::{
+    KeyParts, ValuePayload, ValueRef, build_key, parse_key, parse_key_ref, value_spill_hash,
+};
+use crate::model::{encode_bytes, encode_key_value_owned};
+use crate::{Blake3Hash, ENTITY_KEY_TAG, Entity, Key, Relation, ValueDataType, decode_value};
 
 /// The leading tag byte of history region keys
 pub const HISTORY_KEY_TAG: u8 = 3;
@@ -97,37 +99,181 @@ pub fn history_key(
 }
 
 /// The key at which the coverage entry mirroring a covering record is
-/// stored: the same layout as [`history_key`] under [`COVERAGE_KEY_TAG`].
-pub fn coverage_key(version: &Version, of: &Entity, the: &Relation, value: &crate::Value) -> Key {
-    // Coverage stays value-free: it matches claims by VERSION, never by
-    // content, so the key carries the whole-value hash rather than the value.
-    // That is what keeps "every deletion or replacement since the sync base"
-    // a cheap scoped diff instead of one that streams values.
-    //
-    // Under the in-band spill encoding the "hash only" form is a spilled
-    // payload whose in-key prefix is EMPTY: the value slot holds the encoding
-    // of zero raw bytes (a lone terminator), and the whole-value hash trails
-    // the key as the spill signal. The type byte is FIXED at `Bytes`, not
-    // the covered value's own type: an empty prefix only self-delimits for
-    // terminated encodings, and a fixed-width type byte (int, float) would
-    // make the parser consume a full-width slot out of the 1-byte prefix,
-    // eating into the trailing hash. Nothing reads a coverage entry's value
-    // type — the key exists for enumerability and per-value uniqueness (the
-    // hash), and readers recover the reference through `ValueRef::spill_hash`.
-    let mut prefix = Vec::new();
-    encode_bytes(&[], &mut prefix);
+/// stored: the same layout as [`history_key`] under [`COVERAGE_KEY_TAG`],
+/// with the hash of the value, marked with its type, in the place of the value.
+///
+/// `manifest` is the target tree's format, as for [`history_key`]: it says
+/// which numbers are one value.
+pub fn coverage_key(
+    version: &Version,
+    of: &Entity,
+    the: &Relation,
+    value: &crate::Value,
+    manifest: &Manifest,
+) -> Key {
+    coverage_key_by(version, of, the, value, manifest, CoverageNames::Typed)
+}
+
+/// What a coverage key names its value by.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum CoverageNames {
+    /// The hash, marked with the type of the value.
+    Typed,
+    /// The hash alone, as 0.5 writes and reads it: for a tree that a release
+    /// that reads format level 0 alone goes on reading.
+    HashAlone,
+}
+
+/// The [`coverage_key`] that names its value by `names`.
+pub(crate) fn coverage_key_by(
+    version: &Version,
+    of: &Entity,
+    the: &Relation,
+    value: &crate::Value,
+    manifest: &Manifest,
+    names: CoverageNames,
+) -> Key {
+    let value_type = value.data_type().band(manifest.value_encoding);
+    let reference = if value_type == ValueDataType::Number {
+        // As a reader finds the number in the key of a claim.
+        let encoded = encode_key_value_owned(value, manifest.value_encoding);
+        ValueReference::inline(value_type, &encoded)
+    } else {
+        None
+    };
+    let reference = reference.unwrap_or_else(|| ValueReference {
+        value_type: value_type.into(),
+        hash: value.to_reference(),
+    });
     let parts = tagged_parts(
         COVERAGE_KEY_TAG,
         version,
         of,
         the,
         ValueDataType::Bytes,
-        ValuePayload::Spilled {
-            prefix,
-            hash: value.to_reference().as_ref().to_vec(),
-        },
+        reference.payload(names),
     );
     Key::from(build_key(&parts))
+}
+
+/// What a coverage key tells the value of a claim by: its type, and the hash
+/// of its bytes. Values of two types can have the same bytes, as a text and
+/// an entity spelled the same do, and so have the same hash.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct ValueReference {
+    value_type: u8,
+    hash: Blake3Hash,
+}
+
+impl ValueReference {
+    /// The reference to the value that the key of a claim holds, read off the
+    /// key: `None` when the key or an inline value of it does not parse.
+    pub(crate) fn of(key: &Key) -> Option<Self> {
+        let parts = parse_key_ref(key.as_ref())?;
+        match parts.value {
+            ValueRef::Spilled { hash, .. } => Some(Self {
+                value_type: parts.value_type.into(),
+                hash: hash.try_into().ok()?,
+            }),
+            ValueRef::Inline(bytes) => Self::inline(parts.value_type, bytes),
+        }
+    }
+
+    /// The reference to the value that `bytes` hold inline in a key.
+    fn inline(value_type: ValueDataType, bytes: &[u8]) -> Option<Self> {
+        let (value, rest) = decode_value(value_type, bytes)?;
+        // Numbers of every type share one type byte in a key, and two of them
+        // can have the same bytes, so a number goes by its own type.
+        let value_type = match value_type {
+            ValueDataType::Number => value.data_type(),
+            keyed => keyed,
+        };
+        rest.is_empty().then(|| Self {
+            value_type: value_type.into(),
+            hash: value.to_reference(),
+        })
+    }
+
+    /// Whether the coverage record at `coverage` is of this value.
+    pub(crate) fn is_covered_by(&self, coverage: &Key) -> bool {
+        self.is_named_by(coverage)
+            // 0.5.0, and 0.6 before #1834, stored the hash alone.
+            || value_spill_hash(coverage.as_ref(), COVERAGE_KEY_TAG) == Some(&self.hash[..])
+    }
+
+    /// Whether the coverage record at `coverage` is of this value, by the
+    /// type of the value too.
+    pub(crate) fn is_named_by(&self, coverage: &Key) -> bool {
+        value_spill_hash(coverage.as_ref(), COVERAGE_KEY_TAG) == Some(&self.name()[..])
+    }
+
+    /// The hash, its first byte marked with the type.
+    ///
+    /// One byte is enough. What has to be told apart are values with the same
+    /// hash, which have the same bytes and differ in their type alone. Each type
+    /// changes the byte by a number of its own, so they get different names. None
+    /// changes it by zero, so no name is the hash alone, which is what 0.5.0
+    /// stored. Two values of different bytes are told apart by the 31 bytes left,
+    /// as they were by 32.
+    ///
+    /// The key keeps its length, and nothing is hashed for it.
+    fn name(&self) -> Blake3Hash {
+        let mut name = self.hash;
+        name[0] ^= self.value_type + 1;
+        name
+    }
+
+    /// The value slot of a coverage key. Coverage stays value-free, which
+    /// keeps "every deletion or replacement since the sync base" a cheap
+    /// scoped diff instead of one that streams values.
+    ///
+    /// It has the form of a spilled value whose prefix is EMPTY: the slot
+    /// holds the encoding of zero raw bytes (a lone terminator), and the hash
+    /// trails the key. The type byte is FIXED at `Bytes`: an empty prefix only
+    /// ends itself in the encodings that have a terminator, and under the type
+    /// of an integer or a float the parser would take a slot of fixed width,
+    /// and eat into the hash.
+    fn payload(&self, names: CoverageNames) -> ValuePayload {
+        let mut prefix = Vec::new();
+        encode_bytes(&[], &mut prefix);
+        let name = match names {
+            CoverageNames::Typed => self.name(),
+            CoverageNames::HashAlone => self.hash,
+        };
+        ValuePayload::Spilled {
+            prefix,
+            hash: name.to_vec(),
+        }
+    }
+}
+
+/// The [`history_key`] at `version` of the claim whose entity-ordered key is
+/// `claim`: the two are the same bytes after the tag and the version.
+pub(crate) fn history_key_of(claim: &Key, version: &Version) -> Key {
+    let mut key = vec![HISTORY_KEY_TAG];
+    key.extend_from_slice(&version_prefix(version));
+    key.extend_from_slice(claim.as_ref().get(1..).unwrap_or_default());
+    Key::from(key)
+}
+
+/// The entity-ordered key of the claim that the history record at `key` is
+/// of: the reverse of [`history_key_of`].
+pub(crate) fn claim_of_record(key: &Key) -> Option<Key> {
+    let mut claim = vec![ENTITY_KEY_TAG];
+    claim.extend_from_slice(key.as_ref().get(1 + VERSION_LENGTH..)?);
+    Some(Key::from(claim))
+}
+
+/// The [`coverage_key`] at `version` of the claim whose entity-ordered key is
+/// `claim`, read off that key: `None` when it does not parse.
+pub(crate) fn coverage_key_of(claim: &Key, version: &Version, names: CoverageNames) -> Option<Key> {
+    let reference = ValueReference::of(claim)?;
+    let mut parts = parse_key(claim.as_ref())?;
+    parts.tag = COVERAGE_KEY_TAG;
+    parts.version = Some(version_prefix(version));
+    parts.value_type = ValueDataType::Bytes;
+    parts.value = reference.payload(names);
+    Some(Key::from(build_key(&parts)))
 }
 
 /// The version bytes as they appear in a history/coverage key:
@@ -138,7 +284,7 @@ pub fn coverage_key(version: &Version, of: &Entity, the: &Relation, value: &crat
 /// contiguous span ordered by edition, so a graft merge adopts a peer's log
 /// as a range rather than gathering scattered entries. Ordering by edition
 /// first would interleave every writer.
-fn version_prefix(version: &Version) -> [u8; VERSION_LENGTH] {
+pub(crate) fn version_prefix(version: &Version) -> [u8; VERSION_LENGTH] {
     let mut bytes = [0u8; VERSION_LENGTH];
     bytes[..ORIGIN_LENGTH].copy_from_slice(version.origin.key_bytes());
     bytes[ORIGIN_LENGTH..].copy_from_slice(&version.edition.key_bytes());
@@ -290,7 +436,9 @@ pub fn history_key_version(key: &Key) -> Result<Version, crate::DialogCorpusErro
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::HASH_SIZE;
     use crate::key::varkey::parse_key;
+    use std::collections::BTreeSet;
     use std::str::FromStr;
     use std::str::from_utf8;
 
@@ -321,7 +469,7 @@ mod tests {
             crate::Value::Symbol(Relation::from_str("some/symbol")?),
             crate::Value::Record(vec![9, 9]),
         ] {
-            let key = coverage_key(&version(2, 7), &of, &the, &value);
+            let key = coverage_key(&version(2, 7), &of, &the, &value, &Manifest::default());
             let parts = parse_key(key.as_ref()).unwrap_or_else(|| {
                 panic!("coverage key for {:?} did not parse", value.data_type())
             });
@@ -344,9 +492,76 @@ mod tests {
         let of = Entity::from_str("test:task")?;
         let the = Relation::from_str("task/label")?;
         let at = version(3, 9);
-        let left = coverage_key(&at, &of, &the, &crate::Value::String("urgent".into()));
-        let right = coverage_key(&at, &of, &the, &crate::Value::String("blocked".into()));
+        let key = |value| coverage_key(&at, &of, &the, &value, &Manifest::default());
+        let left = key(crate::Value::String("urgent".into()));
+        let right = key(crate::Value::String("blocked".into()));
         assert_ne!(left, right);
+        // The same bytes under two types are two values.
+        let text = key(crate::Value::String("id:a".into()));
+        let entity = key(crate::Value::Entity(Entity::from_str("id:a")?));
+        assert_ne!(text, entity);
+        let below = key(crate::Value::SignedInt(-1));
+        let most = key(crate::Value::UnsignedInt(u128::MAX));
+        assert_ne!(below, most);
+        Ok(())
+    }
+
+    /// Of values with the same bytes, each type gets a name of its own, and
+    /// none gets the hash alone, which 0.5.0 stored.
+    #[test]
+    fn it_names_a_hash_differently_for_every_type() {
+        let types = ValueDataType::ALL.map(u8::from);
+        for first in [u8::MIN, 0x17, u8::MAX] {
+            let mut hash = [7; HASH_SIZE];
+            hash[0] = first;
+            let names: BTreeSet<_> = types
+                .iter()
+                .map(|&value_type| ValueReference { value_type, hash }.name())
+                .collect();
+            assert_eq!(names.len(), types.len(), "two types share a name");
+            assert!(!names.contains(&hash), "a type's name is the hash alone");
+        }
+    }
+
+    /// The coverage key of a claim is the same read off its key and made of
+    /// its value, whichever way the tree keys numbers and spills values.
+    #[test]
+    fn it_makes_one_coverage_key_of_a_claim_and_of_its_key() -> anyhow::Result<()> {
+        let of = Entity::from_str("test:sensor")?;
+        let the = Relation::from_str("sensor/reading")?;
+        let at = version(2, 7);
+        for value_encoding in [0, crate::NUMBER_BAND] {
+            let manifest = Manifest {
+                value_encoding,
+                ..Manifest::default()
+            };
+            for value in [
+                crate::Value::UnsignedInt(4),
+                crate::Value::SignedInt(4),
+                crate::Value::Float(4.0),
+                crate::Value::Float(1.5),
+                crate::Value::SignedInt(-1),
+                crate::Value::decimal(dialog_number::Number::from(4u128))?,
+                crate::Value::Boolean(true),
+                crate::Value::String("text".into()),
+                crate::Value::String("long".repeat(4096)),
+                crate::Value::Bytes(vec![0, 1, 2]),
+                crate::Value::Entity(of.clone()),
+                crate::Value::Symbol(the.clone()),
+                crate::Value::Record(vec![9, 9]),
+            ] {
+                let record = history_key(&at, &of, &the, &value, &manifest);
+                let claim = claim_of_record(&record).expect("the record is of a claim");
+                for names in [CoverageNames::Typed, CoverageNames::HashAlone] {
+                    let made = coverage_key_by(&at, &of, &the, &value, &manifest, names);
+                    let read = coverage_key_of(&claim, &at, names);
+                    assert_eq!(read, Some(made.clone()), "{value:?}");
+                    let reference = ValueReference::of(&claim).expect("it parses");
+                    assert!(reference.is_covered_by(&made), "{value:?}");
+                    assert_eq!(reference.is_named_by(&made), names == CoverageNames::Typed);
+                }
+            }
+        }
         Ok(())
     }
 
