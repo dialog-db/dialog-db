@@ -2244,6 +2244,14 @@ impl Clone for QueryEnv<'_> {
     }
 }
 
+/// Whether `descriptor` reads the relation a query concludes its answer in,
+/// `(query (deduce FACT) premise…)`.
+fn concludes_a_query(descriptor: &ConceptDescriptor) -> bool {
+    descriptor.attribute_field().is_some_and(|(_, field)| {
+        matches!(field.the(), The::Relation(the) if is_queried(the.as_str()))
+    })
+}
+
 /// Execute a select against a single line, transparently routing through
 /// a branch's remote upstream when configured. Extracted as a freestanding
 /// helper so every line in a [`QueryEnv`] shares the exact same read path
@@ -4759,9 +4767,18 @@ impl QueryEnv<'_> {
             .resolve_bundles(input, plan_cache, &mut skipped)
             .await?;
         // The analysis draws its graph over the rules of every type.
-        let program = self
-            .program_of(input, every.as_deref().unwrap_or(&bundle))
-            .await?;
+        let whole = every.as_deref().unwrap_or(&bundle);
+        let program = match concludes_a_query(input) {
+            false => self.program_of(input, whole).await?,
+            // Nothing reads what a query concludes, so it is on no cycle, and
+            // each read of its body is analysed as it is made. What the walk
+            // adds is which of them are made together: where that is not at
+            // hand it is not waited for, and the body is read at once.
+            true => match Box::pin(self.program_of(input, whole)).now_or_never() {
+                Some(program) => program?,
+                None => return Ok((bundle, skipped)),
+            },
+        };
         let node = program.root();
         let sources = program.sources();
         let analysis = program.analysis();
@@ -7138,8 +7155,12 @@ impl<'a> QueryEnv<'a> {
                     };
                     return Ok((bundle, None));
                 }
+                // Nothing reads what a query concludes, so no recursion goes
+                // through it, and its reads find their collections as they
+                // are evaluated: what they name is not asked ahead of them.
+                let queried = concludes_a_query(descriptor);
                 for (rule, installed) in rules {
-                    let reads = ProgramAnalysis::reads_relations(&rule);
+                    let reads = !queried && ProgramAnalysis::reads_relations(&rule);
                     let Some(heads) = self.head_for(&rule, &on, skipped) else {
                         continue;
                     };

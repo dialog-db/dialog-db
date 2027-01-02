@@ -39,8 +39,10 @@ pub fn asking(premises: &str) -> String {
 /// [`asking`]'s rows as the fact each is of.
 pub fn as_facts(rows: Vec<String>) -> Vec<String> {
     let said = |row: &str| {
-        let list = row.strip_prefix("(my:row :my/row* [")?;
-        list.strip_suffix("])").map(str::to_string)
+        let whole = row.strip_prefix("(my:row :my/row* ");
+        let list = whole.map_or(Some(row), |row| row.strip_suffix(')'))?;
+        let list = list.strip_prefix('[')?.strip_suffix(']')?;
+        Some(list.to_string())
     };
     let fact = |row: String| match said(&row) {
         Some(said) => format!("({said})"),
