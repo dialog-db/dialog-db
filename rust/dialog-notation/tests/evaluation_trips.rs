@@ -1949,11 +1949,12 @@ async fn it_waits_no_longer_to_follow_a_view_than_to_keep_one() -> Result<()> {
     Ok(())
 }
 
-/// A page over a record with two rules, on a replica that holds nothing, waits
-/// as long as one over a record with one rule, where the page shows what the
-/// rules count. The two rules are read side by side. A page of every subject
-/// that shows another field waits one trip more: with one rule the count is not
-/// read, and with two it says which of them gives a subject its record.
+/// A page over a record with two rules reads them side by side. On a replica
+/// that holds nothing, a page of one subject waits as long as over one rule. A
+/// page of every subject waits one trip more where it does not show what the
+/// rules count: with one rule the count is not read, and with two it says which
+/// of them gives a subject its record. A session that knows the one rule asks
+/// for what it reads at once; of two it reads the subjects first.
 #[tokio::test(start_paused = true)]
 async fn it_reads_two_rules_of_a_record_side_by_side_for_a_page() -> Result<()> {
     let _alone = simulation::counting().await;
@@ -1962,11 +1963,15 @@ async fn it_reads_two_rules_of_a_record_side_by_side_for_a_page() -> Result<()> 
     let one = "(rule (deduce (?t :k400/card {:n ?v :all (count ?x)})) (?t :k7/v ?v) (?t :k8/v ?x))";
     let two = "(rule (deduce (?t :k400/card {:n ?v :all (count ?x)})) (?t :k7/v ?v) (?t :k9/v ?x))";
     let mut wrong = Vec::new();
-    for (field, of, waits) in [
-        (":n", "id:7-3", [5, 5]),
-        (":n", "?t", [5, 6]),
-        (":all", "id:7-3", [5, 5]),
-        (":all", "?t", [6, 6]),
+    for (field, of, known, waits) in [
+        (":n", "id:7-3", false, [5, 5]),
+        (":n", "id:7-3", true, [2, 2]),
+        (":n", "?t", false, [5, 6]),
+        (":n", "?t", true, [2, 4]),
+        (":all", "id:7-3", false, [5, 5]),
+        (":all", "id:7-3", true, [2, 2]),
+        (":all", "?t", false, [6, 6]),
+        (":all", "?t", true, [3, 4]),
     ] {
         let page = format!("(view/html (?t :k400/view [:p ?n]) (?t :k400/card {{{field} ?n}}))");
         let mut waited = Vec::new();
@@ -1974,7 +1979,8 @@ async fn it_reads_two_rules_of_a_record_side_by_side_for_a_page() -> Result<()> 
             let text = format!("{claims}\n{rules}\n{page}");
             let device = device(Before::Evaluated, &text, 1, true).await?;
             let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
-            for told in [device.claims.as_str(), claims] {
+            let written = if known { text.as_str() } else { claims };
+            for told in [device.claims.as_str(), written] {
                 let told = compiler::check(&analyzer, told);
                 assert_eq!(told.refusals().next(), None);
                 analyzer.applied(&told);
@@ -1990,7 +1996,7 @@ async fn it_reads_two_rules_of_a_record_side_by_side_for_a_page() -> Result<()> 
             simulation::lockstep(false);
         }
         if waited != waits {
-            wrong.push((field, of, waited, waits));
+            wrong.push((field, of, known, waited, waits));
         }
     }
     assert!(wrong.is_empty(), "{wrong:?}");

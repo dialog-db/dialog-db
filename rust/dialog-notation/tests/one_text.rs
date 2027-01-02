@@ -298,7 +298,7 @@ fn it_stores_a_rule_that_reads_itself_as_one_rule() -> Result<()> {
             let mut program = program(&known)?;
             let mut pages = Vec::new();
             let gathers = |rule: &&str| rule.contains("{:all [") && text.contains(&through);
-            if known.iter().any(|rule| gathers(rule)) {
+            if known.iter().any(gathers) {
                 let refused = check(&program, &text);
                 let refused: Vec<_> = refused.refusals().map(|it| &it.refusal).collect();
                 let own = |it: &&Option<Error>| {
