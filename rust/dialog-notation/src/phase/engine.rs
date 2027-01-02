@@ -41,7 +41,10 @@ use super::{arguments, member, option, typed};
 const ENTITY_FROM: &str = "entity-from";
 
 fn refused(what: &str, error: impl std::fmt::Display) -> Error {
-    Error::Refused(format!("{what}: {}", respelled(&error.to_string())))
+    Error::Refused(format!(
+        "{what}: {}",
+        crate::compile::two_kinds(respelled(&error.to_string()))
+    ))
 }
 
 /// The engine's spelling of `proposition`, its cells.

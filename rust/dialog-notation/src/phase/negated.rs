@@ -254,16 +254,16 @@ fn instead(fact: &Syntax, bound: &[String], taken: &[String]) -> Option<String> 
 }
 
 /// Whether `value` can be written out before it is asked for: it holds no
-/// `_`, no `...` and no variable but those `bound`.
+/// `_`, no `...` and no variable but those `bound`. A record can't, however
+/// known its members are: a fact reads every record that has them, and `=`
+/// only the one that has no other.
 fn is_known(value: &Syntax, bound: &[String]) -> bool {
     match value {
         Syntax::Constant(_) => true,
         Syntax::Variable(name) => bound.contains(name),
-        Syntax::Map(entries) => entries.iter().all(|(key, value)| {
-            !matches!(key, Syntax::Reference(name) if name == crate::pattern::REST)
-                && !matches!(key, Syntax::Variable(_))
-                && is_known(value, bound)
-        }),
+        Syntax::Map(entries) if crate::select::is_set(value) => {
+            entries.iter().all(|(_, value)| is_known(value, bound))
+        }
         Syntax::Tuple(items) => items.iter().all(|item| is_known(item, bound)),
         _ => false,
     }
