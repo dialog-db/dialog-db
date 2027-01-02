@@ -388,7 +388,7 @@ async fn it_keeps_a_select_standing_through_a_retract_of_every_claim() -> Result
 /// kept standing, follows the claims it elects among: each poll after a write
 /// or a retract answers what a select asked once answers, one row an account.
 /// The statuses are entities, which go by their names. Over a listing of cases
-/// the election is refused (`unranked_listing.rs`).
+/// the election goes by its order (`ranked_choices.rs`).
 #[dialog_common::test]
 async fn it_keeps_a_select_of_a_premise_election_standing() -> Result<()> {
     let select = "(select (?a :account/standing {:status ?s}))";

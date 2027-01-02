@@ -24,6 +24,8 @@ struct Folded<'a> {
     /// The variable of the entity it concludes the fold of.
     of: &'a str,
     is: &'a Term,
+    /// What one is taken by, where not by itself.
+    by: Option<&'a Term>,
     into: Collection,
 }
 
@@ -42,17 +44,17 @@ impl<'a> Folded<'a> {
         else {
             return None;
         };
-        let (is, into) = match fold {
-            Fold::Count(is) => (is, Collection::Count),
-            Fold::Distinct(is) => (is, Collection::Distinct),
+        let (is, by, into) = match fold {
+            Fold::Count(is) => (is, None, Collection::Count),
+            Fold::Distinct(is) => (is, None, Collection::Distinct),
             Fold::Pick {
                 greatest,
                 of,
-                by: None,
+                by,
                 fits,
             } if fits.iter().all(|fits| typed(when, of, fits)) => match greatest {
-                true => (of, Collection::Max),
-                false => (of, Collection::Min),
+                true => (of, by.as_ref(), Collection::Max),
+                false => (of, by.as_ref(), Collection::Min),
             },
             _ => return None,
         };
@@ -60,6 +62,7 @@ impl<'a> Folded<'a> {
             when,
             of: name,
             is,
+            by,
             into,
         })
     }
@@ -94,6 +97,8 @@ impl<'a> Folded<'a> {
         }
         let mut is = self.is.clone();
         rename(&mut is);
+        let mut order: Vec<Term> = self.by.cloned().into_iter().collect();
+        order.iter_mut().for_each(&mut rename);
         Collected {
             of: Shape::Term(is),
             per: match of {
@@ -103,7 +108,7 @@ impl<'a> Folded<'a> {
                 }],
                 _ => Vec::new(),
             },
-            order: Vec::new(),
+            order,
             when,
             into: self.into,
             gives,

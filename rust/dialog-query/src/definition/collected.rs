@@ -323,8 +323,8 @@ impl Steps {
         let (word, fold) = match held.into {
             Collection::Count => ("count", Fold::Count(row)),
             Collection::Distinct => ("distinct", Fold::Distinct(row)),
-            Collection::Max => ("max", pick(true, row)),
-            Collection::Min => ("min", pick(false, row)),
+            Collection::Max => ("max", pick(true, row, &held.order)),
+            Collection::Min => ("min", pick(false, row, &held.order)),
             Collection::List | Collection::First => {
                 let by = self.told(&held.order, &held.when, &mut when);
                 let by = self.named(by, &mut when);
@@ -436,11 +436,11 @@ impl Steps {
 }
 
 /// The greatest or the least of `of`, ranked by itself.
-fn pick(greatest: bool, of: Term) -> Fold {
+fn pick(greatest: bool, of: Term, order: &[Term]) -> Fold {
     Fold::Pick {
         greatest,
         of,
-        by: None,
+        by: order.first().cloned(),
         fits: None,
     }
 }

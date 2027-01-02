@@ -414,7 +414,7 @@ fn folds(premise: &Syntax) -> bool {
 /// members of the `:when` set of a `deduce` or an `induce` written as a
 /// map.
 #[derive(Clone, Copy)]
-enum Premises {
+pub(super) enum Premises {
     Items(usize),
     When,
     /// Those of a rule that writes, `(rule premise… (assert FACT))`: every
@@ -424,9 +424,9 @@ enum Premises {
 
 /// The parts of a rule that writes: its premises, each with its place, and the
 /// others.
-type Parted<'a> = (Vec<(usize, &'a Syntax)>, Vec<&'a Syntax>);
+pub(super) type Parted<'a> = (Vec<(usize, &'a Syntax)>, Vec<&'a Syntax>);
 
-fn before_writes(items: &[Syntax]) -> Parted<'_> {
+pub(super) fn before_writes(items: &[Syntax]) -> Parted<'_> {
     let (mut premises, mut others) = (Vec::new(), Vec::new());
     let mut items = items.iter().enumerate();
     while let Some((at, item)) = items.next() {
@@ -442,7 +442,7 @@ fn before_writes(items: &[Syntax]) -> Parted<'_> {
     (premises, others)
 }
 
-fn premises_of(tree: &Syntax, display: &dyn Fn(&str) -> bool) -> Option<Premises> {
+pub(super) fn premises_of(tree: &Syntax, display: &dyn Fn(&str) -> bool) -> Option<Premises> {
     let operand = tree.operand()?;
     match tree.applies()? {
         "select" => Some(Premises::Items(usize::from(
@@ -487,7 +487,7 @@ fn when(operand: &crate::syntax::Parameters) -> Option<&Syntax> {
 }
 
 /// The `:when` of `operand`, to be replaced ([`when`]).
-fn when_mut(operand: &mut crate::syntax::Parameters) -> Option<&mut Syntax> {
+pub(super) fn when_mut(operand: &mut crate::syntax::Parameters) -> Option<&mut Syntax> {
     if operand.terms.contains_key("when") {
         return operand.terms.get_mut("when");
     }
@@ -965,7 +965,9 @@ impl Folding {
     /// The read of the fold's relation binding `into`, a subject with no
     /// value left out.
     fn read(&self, into: &str) -> Result<Syntax, Error> {
-        parsed(&format!("({} :{} ?{into})", self.subject, self.folded))
+        let read = parsed(&format!("(?s :{} ?o)", self.folded))?;
+        let read = placed(read, "s", &self.subject);
+        Ok(placed(read, "o", &Syntax::Variable(into.to_string())))
     }
 
     /// The premises binding `into` to the fold of a group, its identity

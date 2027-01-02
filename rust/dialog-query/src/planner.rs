@@ -6,6 +6,7 @@ pub(crate) mod fit;
 mod order;
 mod plan;
 mod segments;
+mod tables;
 
 pub use conclusion::Conclusion;
 pub use conjunction::*;
@@ -34,7 +35,7 @@ use crate::selection::Match;
 use crate::type_system::Type as Kind;
 use crate::types::Any;
 use crate::{Environment, Premise, Term};
-use core::mem;
+use core::{iter, mem};
 use dialog_corpus::Relation;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -289,7 +290,7 @@ impl Planner {
         let costs = Costs {
             planner: &self,
             premises: &premises,
-            awaited: awaited_layers(&premises),
+            awaited: awaited(&premises),
             proved,
             relative,
         };
@@ -500,6 +501,22 @@ fn widened_layer(premise: &Premise) -> Option<&str> {
         }
         _ => None,
     }
+}
+
+/// The variable each premise waits for: the layer one that widens reads
+/// ([`awaited_layers`]), or what a table is looked up by
+/// ([`tables::looked_up`]). Empty where none waits.
+fn awaited(premises: &[Premise]) -> Vec<Option<&str>> {
+    let layers = awaited_layers(premises);
+    let tables: Vec<_> = (premises.iter())
+        .map(|premise| tables::looked_up(premise, premises))
+        .collect();
+    if tables.iter().all(Option::is_none) {
+        return layers;
+    }
+    let layers = layers.into_iter().chain(iter::repeat(None));
+    let either = layers.zip(tables).map(|(layer, table)| layer.or(table));
+    either.collect()
 }
 
 /// Of each of `premises`, the layer it waits for: that of an optional read,

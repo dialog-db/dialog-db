@@ -4021,6 +4021,14 @@ fn fixes(premise: &Syntax, fixed: &BTreeSet<String>) -> Vec<String> {
             return inputs;
         }
     }
+    // A choice has each case in one place, and a place has one case.
+    if let Some((place, of, _)) = crate::phase::ranked::placed(premise) {
+        let given = |name: &str| fixed.contains(name);
+        return match given(place) || given(of) {
+            true => vec![place.to_string(), of.to_string()],
+            false => Vec::new(),
+        };
+    }
     if let Syntax::Application(operator, operand) = premise
         && matches!(&**operator, Syntax::Constant(Value::Entity(_)))
         && let Some(output) = operand.terms.get("is")
@@ -4693,6 +4701,14 @@ fn told(
                     && own(&key.to_string())
                     && !fixed.contains(key)
                     && !is_entity(&line_reads, key) =>
+            {
+                vec![key.to_string()]
+            }
+            // The place of a case in its choice is as much the row's as the case.
+            Some(key)
+                if !introduces
+                    && crate::phase::ranked::place_of(&parts[at].premises, key)
+                        .is_some_and(|case| own(&case) && !fixed.contains(&case)) =>
             {
                 vec![key.to_string()]
             }

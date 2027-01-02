@@ -493,10 +493,9 @@ pub(crate) fn saying(tree: &Syntax) -> Option<Syntax> {
     if shown.is_empty() {
         return None;
     }
-    let gathers = shown.iter().map(|(_, one)| {
-        let gather = apply(one.word, vec![Syntax::Variable(one.of.clone())]);
-        (one.name.clone(), gather)
-    });
+    let gathers = shown
+        .iter()
+        .map(|(_, one)| (one.name.clone(), one.gather()));
     let head = crate::pattern::replaced(head, &gathers.collect());
     let left = premises.iter().enumerate();
     let left = left.filter(|(at, _)| !shown.iter().any(|(other, _)| other == at));
