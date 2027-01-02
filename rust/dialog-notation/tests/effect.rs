@@ -516,7 +516,7 @@ where
          (concept :todo/count :the app.todo/count :as integer)
          (rule (assert (?t :todo/label ?n)) (?t :todo/title ?n) (?t :todo/status true)
             (unless (?t :todo/hidden true)) (unless (?t :todo/label _)))
-         (rule (?t :todo/asked true) (?t :todo/count ?n) ({:of ?n :with 1} math-sum ?m)
+         (rule (?t :todo/asked true) (?t :todo/count ?n) ([?n 1] math-sum ?m)
             (assert (?t :todo/count ?m)) (retract (?t :todo/asked true)))",
     )
     .await?;
@@ -568,13 +568,13 @@ where
 /// The three ways an effect of several relations goes round: it feeds itself,
 /// two feed each other, and one feeds a rule whose conclusion it reads.
 const ROUND: [&str; 3] = [
-    "(rule (?t :todo/status true) (?t :todo/count ?n) ({:of ?n :with 1} math-sum ?m)
+    "(rule (?t :todo/status true) (?t :todo/count ?n) ([?n 1] math-sum ?m)
         (assert (?t :todo/count ?m)))",
-    "(rule (?t :todo/status true) (?t :todo/count ?n) ({:of ?n :with 1} math-sum ?m)
+    "(rule (?t :todo/status true) (?t :todo/count ?n) ([?n 1] math-sum ?m)
         (assert (?t :todo/next ?m)))
-     (rule (?t :todo/status true) (?t :todo/next ?n) ({:of ?n :with 1} math-sum ?m)
+     (rule (?t :todo/status true) (?t :todo/next ?n) ([?n 1] math-sum ?m)
         (assert (?t :todo/count ?m)))",
-    "(rule (deduce (?t :todo/next ?m)) (?t :todo/count ?n) ({:of ?n :with 1} math-sum ?m))
+    "(rule (deduce (?t :todo/next ?m)) (?t :todo/count ?n) ([?n 1] math-sum ?m))
      (rule (?t :todo/status true) (?t :todo/next ?m) (assert (?t :todo/count ?m)))",
 ];
 
@@ -854,7 +854,7 @@ const TITLED_BY_TRIGGER: &str = "(induce {:on :todo/title
 #[dialog_common::test]
 async fn an_effect_its_own_write_fires_comes_to_rest_or_fails_its_commit() -> Result<()> {
     let count = "(concept :todo/count :the app.todo/count :as integer)";
-    let to_three = "(rule (?t :todo/count ?n) (?n < 3) ({:of ?n :with 1} math-sum ?m)
+    let to_three = "(rule (?t :todo/count ?n) (?n < 3) ([?n 1] math-sum ?m)
         (assert (?t :todo/count ?m)))";
     let mut notebook = Notebook::open().await?;
     notebook.submit(count).await?;

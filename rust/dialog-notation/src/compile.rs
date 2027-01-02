@@ -609,6 +609,9 @@ pub struct Query {
     /// What the select says an answer is, `{:name ?name}`, filled from each
     /// row ([`crate::phase::answer`]).
     pub(crate) answer: Option<Syntax>,
+    /// The relations of a query that concludes several facts, in the order its
+    /// rows number them ([`crate::phase::query`]). Empty for any other.
+    pub(crate) several: Vec<String>,
     /// The rules that build what it reads, where this program defined them.
     /// What it answers comes of the rules the store holds: these only tell
     /// what those will read, so it is asked for beside them and not after.
@@ -1297,6 +1300,29 @@ impl Query {
         self.reported(fill)
     }
 
+    /// Answer with `facts`, what a rule asked once concludes, `(query (deduce
+    /// FACT) premise…)`, each row as what one of them is there.
+    pub(crate) fn shows(&mut self, facts: &[&Syntax]) {
+        if let ([fact], true) = (facts, self.asked.is_some()) {
+            self.answer = Some((*fact).clone());
+            return;
+        }
+        let mut names: Vec<String> = Vec::new();
+        for fact in facts {
+            let relation = crate::phase::fact_parts(fact);
+            let name = relation.and_then(|(_, relation, _)| Some(relation.as_label()?.to_string()));
+            let bare = |name: &str| name.trim_end_matches('*').to_string();
+            names.extend(name.filter(|name| !names.iter().any(|held| bare(held) == bare(name))));
+        }
+        match (facts, names.as_slice()) {
+            ([_], [relation]) => {
+                let value = Syntax::Variable(crate::syntax::tagged("", "shown"));
+                self.said = vec![(relation.clone(), value)];
+            }
+            _ => self.several = names,
+        }
+    }
+
     /// The head the query reports, each slot as `fill` says it: as the
     /// fact an author could write back where the select reports a fact
     /// ([`row`](Self::row)), and as the head otherwise.
@@ -1311,6 +1337,9 @@ impl Query {
                 let field = fields.clone().find(|(held, _, _)| held == label);
                 field.map_or(Ok(None), |(_, _, slot)| fill(slot))
             });
+        }
+        if !self.several.is_empty() {
+            return self.one_of_several(fill);
         }
         if self.said.is_empty() {
             return self.filled(fill);
@@ -1387,6 +1416,38 @@ impl Query {
             Box::new(present(&self.entity)?),
             Parameters {
                 items,
+                ..Parameters::default()
+            },
+        ))
+    }
+
+    /// The fact that a row of a query of several says: of the relation it says
+    /// it is of, and what it holds ([`crate::phase::query`]).
+    fn one_of_several(
+        &self,
+        fill: impl Fn(&Slot) -> Result<Option<Syntax>, Error>,
+    ) -> Result<Syntax, Error> {
+        use crate::phase::query::{HELD, WHICH};
+        let nothing = || Error::Refused("a row of a query says none of its facts".into());
+        let (_, _, slot) = self.fields.first().ok_or_else(nothing)?;
+        let (of, row) = (fill(&self.entity)?, fill(slot)?);
+        let (Some(of), Some(Syntax::Map(members))) = (of, row) else {
+            return Err(nothing());
+        };
+        let member = |name: &str| {
+            let mut members = members.iter();
+            let found = members.find(|(key, _)| crate::phase::member(key) == Some(name));
+            found.map(|(_, held)| held.clone())
+        };
+        let which = member(WHICH).and_then(|which| which.to_string().parse::<usize>().ok());
+        let relation = which.and_then(|which| self.several.get(which));
+        let (Some(relation), Some(held)) = (relation, member(HELD)) else {
+            return Err(nothing());
+        };
+        Ok(Syntax::Application(
+            Box::new(of),
+            Parameters {
+                items: vec![crate::phase::keyword(relation), held],
                 ..Parameters::default()
             },
         ))
@@ -3639,7 +3700,7 @@ impl Scope {
     }
 
     /// The one place arithmetic is compiled, written infix, `(+ ?x : 1)`,
-    /// or by the engine's name, `({:of ?x :with 1} math-sum ?r)`, where it
+    /// or by the engine's name, `([?x 1] math-sum ?r)`, where it
     /// must hold and where it must not: the engine's formula `selector` of
     /// `cells`, its operands by cell, that is `is`. Each operand of a
     /// quotient is read as a float ([`Self::operand`]), and what it makes
@@ -3672,7 +3733,7 @@ impl Scope {
     /// arithmetic must hold and `is` is a variable an author wrote, a
     /// variable of its own that an `==` sets equal to it. Written infix,
     /// `(?r = (+ ?x : 1))`, arithmetic makes a variable of its own that an
-    /// `==` sets equal to `?r`; by name, `({:of ?x :with 1} math-sum ?r)`,
+    /// `==` sets equal to `?r`; by name, `([?x 1] math-sum ?r)`,
     /// it is given the same shape, so a stored rule of either, which
     /// reads back by name, compiles to the rule it was. A number written
     /// out, a blank, a variable of the compile's own and what must not
@@ -5331,6 +5392,7 @@ fn report(rule: &Rule, read: &Read, site: &str, to: For) -> Result<Step, Error> 
                     variables: scope.names,
                     said: Vec::new(),
                     answer: None,
+                    several: Vec::new(),
                     known: Vec::new(),
                 })));
             }
@@ -5551,6 +5613,7 @@ fn report(rule: &Rule, read: &Read, site: &str, to: For) -> Result<Step, Error> 
             variables,
             said: Vec::new(),
             answer: None,
+            several: Vec::new(),
             known: Vec::new(),
         })));
     }
@@ -5577,6 +5640,7 @@ fn report(rule: &Rule, read: &Read, site: &str, to: For) -> Result<Step, Error> 
         variables,
         said: Vec::new(),
         answer: None,
+        several: Vec::new(),
         known: Vec::new(),
     })))
 }

@@ -208,6 +208,8 @@ mod follows_the_winner;
 mod form_values;
 #[path = "forms.rs"]
 mod forms;
+#[path = "formula_arguments.rs"]
+mod formula_arguments;
 #[path = "formula_names.rs"]
 mod formula_names;
 #[path = "fresh.rs"]
@@ -495,6 +497,8 @@ mod premised;
 mod primitive_writes;
 #[path = "query.rs"]
 mod query;
+#[path = "query_rules.rs"]
+mod query_rules;
 #[path = "query_word.rs"]
 mod query_word;
 #[path = "quoted_symbols.rs"]

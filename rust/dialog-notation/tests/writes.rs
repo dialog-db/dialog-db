@@ -456,7 +456,7 @@ async fn it_writes_what_a_concepts_read_binds() -> Result<()> {
             4,
         ),
         (
-            "(concept :app-k/w :the app.k/w :as any) (rule (deduce (?x :app-k/w ?v)) (?x :c/n ?n) ({:of ?n :with 1} math-sum ?v))",
+            "(concept :app-k/w :the app.k/w :as any) (rule (deduce (?x :app-k/w ?v)) (?x :c/n ?n) ([?n 1] math-sum ?v))",
             5,
         ),
         (
@@ -1392,7 +1392,7 @@ async fn it_takes_a_value_computed_from_a_concepts() -> Result<()> {
     let write = |target| {
         format!(
             r#"{concept} (rule (deduce (?t {target} ?v)) (?t :app-k/w ?u)
-                 ({{:source ?u :fallback "none"}} coalesce ?v))"#
+                 ({{:value ?u :default "none"}} coalesce ?v))"#
         )
     };
     assert!(refused(&write(":out/text*"))?.is_none());

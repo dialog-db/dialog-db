@@ -20,7 +20,7 @@ use crate::phase::document::UNINSTALL;
 use crate::primitive::QUOTE;
 #[cfg(feature = "repository")]
 use crate::supplied::stored::written::Sources;
-use crate::syntax::WHILE;
+use crate::syntax::{ASK, WHILE};
 #[cfg(feature = "repository")]
 use crate::syntax_rules::{Origin, Origins};
 use crate::written::{Path, Segment, Written};
@@ -932,7 +932,13 @@ fn said(steps: &mut [Step], forms: &[usize], trees: &[Syntax]) {
         let Some(tree) = trees.get(*at) else {
             continue;
         };
-        if tree.applies() != Some("select") {
+        if let Some(facts) = crate::phase::query::shown(tree) {
+            if let Step::Query(query) = step {
+                query.shows(&facts);
+            }
+            continue;
+        }
+        if tree.applies() != Some(ASK) {
             continue;
         }
         let Some(first) = tree.operand().and_then(|operand| operand.items.first()) else {
@@ -1635,7 +1641,8 @@ fn names(trees: &[Syntax]) -> BTreeMap<String, String> {
 
 /// Each form of `steps` whose report relation is named as one of an
 /// earlier form's is, after another site: the two would derive into one
-/// relation, and the later is refused, naming both.
+/// relation, and the later is refused, naming both. And each query that
+/// takes away what it gives ([`Error::TestsItself`]).
 fn clashes<'s>(
     steps: impl IntoIterator<Item = (&'s Step, usize)>,
     trees: &[Syntax],
@@ -1644,7 +1651,23 @@ fn clashes<'s>(
     let mut named: BTreeMap<String, (String, usize)> = BTreeMap::new();
     let mut shapes: BTreeMap<String, usize> = BTreeMap::new();
     let mut clashes = Vec::new();
+    let mut untrue: BTreeSet<usize> = BTreeSet::new();
     for (step, origin) in steps {
+        // The engine refuses such a rule where it is saved, and a query's is
+        // not, so it is asked here.
+        let laid: &[dialog_query::DeductiveRule] = match step {
+            Step::Deduce(rule) => std::slice::from_ref(&***rule),
+            Step::Query(query) => &query.laid,
+            _ => &[],
+        };
+        let asks = trees.get(origin).and_then(Syntax::applies) == Some(crate::syntax::QUERY);
+        if asks
+            && (laid.iter())
+                .any(|rule| dialog_query::session::ProgramAnalysis::tests_itself(rule).is_some())
+            && untrue.insert(origin)
+        {
+            clashes.push((origin, Error::TestsItself(form(origin))));
+        }
         // Two forms of one document that keep one relation as a shape
         // are two shapes of one value, which no subscription keeps.
         if let Step::Shaped(shaped) = step {
@@ -1992,6 +2015,7 @@ mod tests {
             Error::MisplacedSaid(_) => "misplaced-said",
             Error::NameWithin(_) => "name-within",
             Error::Unknown(_) => "unknown",
+            Error::TestsItself(_) => "tests-itself",
             Error::Unshown(..) => "unshown",
             Error::Conditioned(..) => "conditioned",
             Error::SeveralUnless(..) => "several-unless",

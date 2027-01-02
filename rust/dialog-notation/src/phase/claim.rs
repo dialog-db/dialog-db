@@ -1467,6 +1467,12 @@ impl Claim {
         }
     }
 
+    /// The claim under the short name `name`, and its star where it has one.
+    pub(super) fn called_short(&self, name: &str) -> Claim {
+        let star = if self.starred() { "*" } else { "" };
+        self.named(&format!("{name}{star}"), self.cardinality)
+    }
+
     /// The claim under the name `name`, a use of which reads `cardinality`.
     fn named(&self, name: &str, cardinality: Cardinality) -> Claim {
         if self.name == name {
@@ -3041,6 +3047,16 @@ impl Relations {
     pub(crate) fn declare_transient(&mut self, claim: Claim) {
         self.transient.push(claim.name.clone());
         self.declare_name(claim);
+    }
+
+    /// Forget what the relation `name` is, for a query that concludes one of
+    /// its own under it ([`super::query`]).
+    pub(super) fn set_aside(&mut self, name: &str) {
+        let bare = name.trim_end_matches(['*', '!']);
+        for name in [bare.to_string(), format!("{bare}*")] {
+            self.claims.remove(&name);
+            self.rechannel_name(&name);
+        }
     }
 
     /// Forget the claims [`declare_transient`]

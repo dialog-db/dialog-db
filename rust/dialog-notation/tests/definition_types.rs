@@ -725,7 +725,7 @@ async fn it_stores_only_values_of_the_type_through_a_coalesce() -> Result<()> {
                    (rule (deduce (?x :app-k/p* ?v)) (?x :c/any ?v))
                    (rule (deduce (?x :app-k/m* {{:m ?v}})) (?x :c/any ?v))
                    (rule (deduce (?x :out/w* ?v)) {read}
-                     ({{:source ?u :fallback "none"}} coalesce ?v))"#
+                     ({{:value ?u :default "none"}} coalesce ?v))"#
             ))
             .await?;
         assert_eq!(

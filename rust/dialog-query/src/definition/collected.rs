@@ -13,7 +13,7 @@
 //! (deduce {:when #{(?0 :list/item ?2) (?at = [?2])}
 //!          :assert #{(?0 :<step> (list ?2 :by ?at))}})
 //! (deduce {:when #{(?0 :list/name ?1)
-//!                  (?0 :<step> (option ?held)) ({:source ?held :fallback []} coalesce ?3)}
+//!                  (?0 :<step> (option ?held)) ({:value ?held :default []} coalesce ?3)}
 //!          :assert #{(?0 :app/page {:name ?1 :items [... ?3]})}})
 //! ```
 //!
@@ -257,8 +257,8 @@ impl Steps {
     fn or(&mut self, source: Term, fallback: Shape, gives: Term) -> Member {
         Member::Holds(Premise::Formula(Formula {
             input: record(vec![
-                (text("source"), Shape::Term(source)),
-                (text("fallback"), fallback),
+                (text("value"), Shape::Term(source)),
+                (text("default"), fallback),
             ]),
             name: "dialog/coalesce".into(),
             output: Shape::Term(gives),

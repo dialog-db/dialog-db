@@ -397,6 +397,7 @@ fn word(error: &Error) -> &str {
         Error::MisplacedSaid(_) => "misplaced-said",
         Error::NameWithin(_) => "name-within",
         Error::Unknown(_) => "unknown",
+        Error::TestsItself(_) => "tests-itself",
         Error::Unshown(..) => "unshown",
         Error::Conditioned(..) => "conditioned",
         Error::SeveralUnless(..) => "several-unless",

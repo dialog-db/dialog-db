@@ -15,7 +15,7 @@
 //!
 //! ```clj
 //! (?whole[seen1] = {:v0 (option ?note) :v1 (option ?unit)})
-//! ({:of ?whole[seen1] :with ["v0" "v1"]} collection-whole ?drawn[seen1])
+//! ({:record ?whole[seen1] :keys ["v0" "v1"]} collection-whole ?drawn[seen1])
 //! (?drawn[seen1] = {:v0 (option ?note[seen1]) :v1 (option ?unit[seen1])})
 //! ```
 
@@ -373,9 +373,9 @@ impl Telling<'_> {
             equal(variable("whole"), Syntax::Map(whole.collect())),
             Premise::Formula {
                 input: Syntax::Map(vec![
-                    (Syntax::Reference("of".into()), variable("whole")),
+                    (Syntax::Reference("record".into()), variable("whole")),
                     (
-                        Syntax::Reference("with".into()),
+                        Syntax::Reference("keys".into()),
                         Syntax::Constant(with.into()),
                     ),
                 ]),

@@ -510,8 +510,8 @@ async fn sharing_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<
         "(deduce {:when #{(_ dialog/claim-one {:the :x/a :of ?0 :is (text ?1)})
                           (?2 dialog/claim-one {:the :x/nick :of ?0 :is (option (text ?3))})
                           (?2 dialog/claim-one {:the :x/email :of ?0 :is (option (text ?4))})
-                          ({:source ?3 :fallback \"none\"} dialog/coalesce ?5)
-                          ({:source ?4 :fallback \"none\"} dialog/coalesce ?6)}
+                          ({:value ?3 :default \"none\"} dialog/coalesce ?5)
+                          ({:value ?4 :default \"none\"} dialog/coalesce ?6)}
                   :assert #{(_ dialog/claim-one {:the :z/a :of ?0 :is (text ?1)})}})",
     );
     let rule = sharing.entity().clone();

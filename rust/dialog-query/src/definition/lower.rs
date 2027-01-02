@@ -44,6 +44,7 @@ use crate::concept::query::ConceptQuery;
 use crate::constraint::{self, Coalesce, Equality};
 use crate::corpus::{Composite, Entity, Type as ValueType, Value};
 use crate::error::TypeError;
+use crate::formula::arguments::{Arguments, arguments};
 use crate::formula::{name, query::FormulaQuery};
 use crate::notation::fold::is_fold;
 use crate::parameters::Parameters;
@@ -306,6 +307,16 @@ pub enum LowerError {
         cell: String,
         /// The cells it has.
         cells: String,
+    },
+    /// A formula is given other arguments than it takes.
+    #[error("`{formula}` takes {takes}, and is given {found}")]
+    Arguments {
+        /// The formula.
+        formula: String,
+        /// How its arguments are written.
+        takes: String,
+        /// What it is given.
+        found: String,
     },
     /// A formula lacks a cell it needs.
     #[error("`{formula}` is given no `:{cell}`")]
@@ -687,7 +698,7 @@ fn present(shape: &mut Shape, alone: bool, each: &mut dyn FnMut(&mut Term, bool)
 /// Names each constant among `members` that stands in a cell the engine takes
 /// a variable of its value in and not the value itself, the source of a
 /// `coalesce` and the whole number a formula of [`WHOLE`] gives, and says in
-/// `made` what it equals. So `(4.0 = ?0)` beside `({:source ?0 :fallback 4.0}
+/// `made` what it equals. So `(4.0 = ?0)` beside `({:value ?0 :default 4.0}
 /// coalesce ?1)` is lowered with the number in the place of `?0` as it is
 /// without. The fallback of a `coalesce` that must hold is named where it and
 /// the result are numbers the engine holds as two types: it takes no such two,
@@ -723,10 +734,10 @@ fn name_constants(members: &mut [Member], taken: &mut BTreeSet<String>, made: &m
                 };
                 for (key, held) in entries {
                     let named = match key {
-                        Value::String(key) if key == "source" => {
+                        Value::String(key) if key == "value" => {
                             matches!(held, Shape::Term(Term::Constant(_)))
                         }
-                        Value::String(key) if key == "fallback" => {
+                        Value::String(key) if key == "default" => {
                             must_hold && numbers_of_two_types(held, &formula.output)
                         }
                         _ => false,
@@ -1300,6 +1311,8 @@ impl Body {
         let Some(name) = engine_name(formula) else {
             return Err(LowerError::UnknownFormula(said()));
         };
+        let named = in_cells(formula)?;
+        let formula = named.as_ref().unwrap_or(formula);
         if name == COALESCE {
             return self.coalesce(formula);
         }
@@ -1527,7 +1540,8 @@ impl Body {
         EngineTerm::var(name)
     }
 
-    /// `({:source ?0 :fallback ?1} coalesce ?2)`.
+    /// `({:value ?0 :default ?1} coalesce ?2)`, its arguments in their cells
+    /// ([`in_cells`]).
     fn coalesce(&mut self, formula: &Formula) -> Result<Proposition, LowerError> {
         let name = || formula.name.clone();
         let Shape::Record {
@@ -1898,6 +1912,65 @@ fn schema_of(name: &str) -> Option<Cow<'static, Schema>> {
         Some(resolver) => Some(Cow::Owned(resolver.schema())),
         None => FormulaQuery::registered_as(name).map(Cow::Borrowed),
     }
+}
+
+/// `formula` with its arguments by the engine's cells, where they are written
+/// otherwise ([`arguments`]), each of them given and no other. `None` where
+/// they have the names of their cells.
+fn in_cells(formula: &Formula) -> Result<Option<Formula>, LowerError> {
+    let Some(arguments) = arguments(&formula.name) else {
+        return Ok(None);
+    };
+    let other = || LowerError::Arguments {
+        formula: formula.name.clone(),
+        takes: arguments.spelled("?a", "?b"),
+        found: spelled_shape(&formula.input),
+    };
+    let given = match (&arguments, &formula.input) {
+        (Arguments::Listed(_), Shape::Tuple(Items { first, rest: None })) => first.clone(),
+        (Arguments::Listed(_), Shape::Term(Term::Constant(Value::Composite(held))))
+            if held.is_tuple() =>
+        {
+            let items = held.items();
+            items
+                .map(|item| Shape::Term(Term::Constant(item)))
+                .collect()
+        }
+        (
+            Arguments::Named(names),
+            Shape::Record {
+                entries,
+                each: None,
+                rest: None,
+            },
+        ) if entries.len() == names.len() => {
+            let held = |name: &str| {
+                let mut entries = entries.iter();
+                entries.find_map(|(key, held)| match key {
+                    Value::String(key) if key == name => Some(held.clone()),
+                    _ => None,
+                })
+            };
+            names.iter().filter_map(|(name, _)| held(name)).collect()
+        }
+        _ => return Err(other()),
+    };
+    let [first, second]: [Shape; 2] = given.try_into().map_err(|_| other())?;
+    if matches!(first, Shape::Spread(_)) || matches!(second, Shape::Spread(_)) {
+        return Err(other());
+    }
+    let [one, two] = arguments.cells();
+    Ok(Some(Formula {
+        input: Shape::Record {
+            entries: vec![
+                (Value::String(one.into()), first),
+                (Value::String(two.into()), second),
+            ],
+            each: None,
+            rest: None,
+        },
+        ..formula.clone()
+    }))
 }
 
 /// The cells of `schema` that have to be given.

@@ -44,6 +44,7 @@
 //! ([`resolve::body`]), and given to the analyzer as the reads
 //! Dialog-DB is asked ([`ask`]).
 
+pub(crate) mod arguments;
 pub mod claim;
 pub mod compile;
 pub mod core;
@@ -66,6 +67,7 @@ pub(crate) mod marked;
 pub(crate) mod negated;
 pub mod optional;
 pub(crate) mod place;
+pub(crate) mod query;
 pub(crate) mod subject;
 pub(crate) mod unmarked;
 pub(crate) mod unranked;
@@ -345,8 +347,9 @@ pub(crate) fn applied_layer(form: &Syntax) -> Option<&Syntax> {
 
 /// The input, the name and the output of a formula or a constraint
 /// written `(input name output)`: `(?d boolean-not ?f)`, `(?a = ?b)`. A
-/// list is the input of an equality alone, whose sides say one thing
-/// whichever is written first: `([1 2] = ?a)` is `(?a = [1 2])`. The name
+/// list is the input of a formula that takes its two arguments in one, `([?a
+/// ?b] math-sum ?c)`, and of an equality, whose sides say one thing whichever
+/// is written first: `([1 2] = ?a)` is `(?a = [1 2])`. The name
 /// is given short, `boolean-not`, also where it is written in full,
 /// `dialog/boolean-not` ([`dialog_query::formula::name`]).
 pub(crate) fn formula_parts(tree: &Syntax) -> Option<(&Syntax, &str, &Syntax)> {
@@ -364,7 +367,7 @@ pub(crate) fn formula_parts(tree: &Syntax) -> Option<(&Syntax, &str, &Syntax)> {
         Syntax::Variable(_) | Syntax::Blank | Syntax::Constant(_) | Syntax::Map(_) => {
             Some((&**input, name, output))
         }
-        Syntax::Tuple(_) if name == "=" => Some((&**input, name, output)),
+        Syntax::Tuple(_) if name == "=" || arguments::two(name) => Some((&**input, name, output)),
         symbol if is_symbol(symbol) => Some((&**input, name, output)),
         _ => None,
     }

@@ -265,6 +265,7 @@ pub use parse::{Parsed, parse, parse_document, parse_written};
 pub use pattern::collected::CollectedError;
 pub use print::print;
 pub use relate::Meta;
+pub use rule::is_question;
 pub use syntax::{Parameters, Said, Syntax};
 #[cfg(feature = "repository")]
 pub use syntax_rules::{StoredRules, check, check_forms, check_trees};
@@ -382,6 +383,7 @@ impl Error {
             Error::SeveralUnless(written, each, both) => {
                 Error::SeveralUnless(say(&written), say(&each), both.map(|both| say(&both)))
             }
+            Error::TestsItself(a) => Error::TestsItself(a),
             Error::Unshown(a, fact) => Error::Unshown(say(&a), fact.map(|fact| say(&fact))),
             Error::Lacking(a, keys) => Error::Lacking(say(&a), keys),
             // A relation is shown as it was written.
@@ -1107,6 +1109,13 @@ pub enum Error {
         }
     )]
     Unshown(String, Option<String>),
+    /// A query that tests, under `unless`, for a fact that it concludes: it
+    /// would take away what it gives, so it answers nothing.
+    #[error(
+        "`{0}` concludes what its own `unless` tests for, and so takes away what it just gave: \
+         conclude it under another name, or test there for a relation the query does not conclude"
+    )]
+    TestsItself(String),
     /// A `select` of a fact with conditions after it, the fact as written,
     /// and the select that says what each answer is in its place.
     #[error(
@@ -1834,8 +1843,8 @@ pub enum Error {
     /// fallback has a value where the source has one and none where it has
     /// none, so it never stands in for it.
     #[error(
-        "{0} has its own source as its fallback, by the same variable or one an `=` makes equal \
-         to it: `?{1}` can never stand in for `?{1}`; write a value as the `:fallback`, or a \
+        "{0} has its own value as its default, by the same variable or one an `=` makes equal \
+         to it: `?{1}` can never stand in for `?{1}`; write a value as the `:default`, or a \
          variable that another premise binds, or leave the `coalesce` out and use `?{1}`"
     )]
     OwnFallback(String, String),
@@ -1844,7 +1853,7 @@ pub enum Error {
     /// the variable. Where it has none the list is not there to be given.
     #[error(
         "{0} builds its `:{1}` of `?{2}`, which may have no value, and there is no such value \
-         then: give it one first, by a `coalesce` whose `:source` is `?{2}` alone, and build of \
+         then: give it one first, by a `coalesce` whose `:value` is `?{2}` alone, and build of \
          what that gives; or keep only the rows that have one, by a premise of its type, as in \
          `(text ?{2})`; under a key of a map, `(option ?{2})` leaves the entry out"
     )]

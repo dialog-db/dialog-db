@@ -261,12 +261,12 @@ Alice adds the weekly checkbox to her view and taps it for the eggs. Nothing hap
 
 The eggs were on the list before there was a weekly flag. They have no `:grocery/weekly`, so the premise `(?item ?flag ?value)` finds nothing, and a rule whose premises find nothing writes nothing. It is the mistake the line kept Bob's first toggle from. His copies read the flag itself and had it, and he never met it, because every item he tapped had been given the flag. Now the mistake is in one place.
 
-Alice mends it there. A flag that is missing should count as false. `(option ?value)` reads the flag whether or not there is one, and `coalesce` gives its `:source` where that has a value and its `:fallback` where it has none:
+Alice mends it there. A flag that is missing should count as false. `(option ?value)` reads the flag whether or not there is one, and `coalesce` gives its `:value` where there is one and its `:default` where it has none:
 
 ```clj
 (rule (deduce (?form :syntax-expansion* `(rule (_ ?command {:item ?item})
                                            (?item ?flag (option ?value))
-                                           ({:source ?value :fallback false} coalesce ?now)
+                                           ({:value ?value :default false} coalesce ?now)
                                            (?now boolean-not ?flipped)
                                            (assert (?item ?flag ?flipped)))))
   (?form :syntax-form `(app/toggle ?command ?flag)))

@@ -201,7 +201,11 @@ impl State {
             // names, so one is a repeat only of the same select: two may
             // come to one rule and name two claims of one attribute. It
             // repeats the first form written alike, itself where none is.
-            let alike = (trees[at].applies() == Some("select")).then(|| {
+            let asks = matches!(
+                trees[at].applies(),
+                Some(crate::syntax::ASK | crate::syntax::QUERY)
+            );
+            let alike = asks.then(|| {
                 trees[..at]
                     .iter()
                     .position(|earlier| *earlier == trees[at])
@@ -395,16 +399,22 @@ fn unbuilt<'a>(tree: &'a Syntax, words: &crate::phase::Words) -> Vec<(&'a Syntax
             continue;
         }
         // A list equated to a variable, `([:h1 ?t] = ?h)`, binds it as
-        // `(?h = [:h1 ?t])` does: it elects nothing.
-        let equated = matches!(operand.items.first(), Some(Syntax::Reference(word)) if word == "=");
+        // `(?h = [:h1 ?t])` does, and one before the name of a formula is what
+        // the formula takes, `([?a ?b] math-sum ?c)`: it elects nothing.
+        let equated = matches!(
+            operand.items.first(),
+            Some(Syntax::Reference(word)) if word == "=" || crate::phase::arguments::two(word)
+        );
         // A record types a read alone, so the head of a concept takes none
         // either; a list of values there is the ranked sentinel.
         let concluded = |part: &Syntax| {
-            tree.applies() == Some(crate::syntax::WHILE)
-                && tree
-                    .operand()
-                    .and_then(|operand| operand.items.first())
-                    .is_some_and(|head| holds(head, part))
+            matches!(
+                tree.applies(),
+                Some(crate::syntax::WHILE | crate::syntax::QUERY)
+            ) && tree
+                .operand()
+                .and_then(|operand| operand.items.first())
+                .is_some_and(|head| holds(head, part))
         };
         if operator.applies() == Some(crate::primitive::VARIANT)
             && crate::phase::cases(operator).is_none()
@@ -581,8 +591,8 @@ fn read_listings<'a>(tree: &'a Syntax, words: &crate::phase::Words, found: &mut 
         return;
     };
     let read = match tree.applies() {
-        Some("select" | "rule") => operand.items.as_slice(),
-        Some("deduce" | "induce" | crate::syntax::WHILE) => {
+        Some(crate::syntax::ASK | "rule") => operand.items.as_slice(),
+        Some("deduce" | "induce" | crate::syntax::WHILE | crate::syntax::QUERY) => {
             // `{:when #{…}}` and `when: #{…}`.
             let within = match operand.items.first() {
                 Some(Syntax::Map(entries)) => entries.as_slice(),

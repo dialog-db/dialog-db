@@ -2,7 +2,7 @@
 //! it needs, `(?a > _)`: which ones they are, as they are written.
 //!
 //! Dialog-DB decides it ([`dialog_query::Premise::blank_input`]) and knows no
-//! place in the text. A blank `:fallback` of a `coalesce` is refused by the
+//! place in the text. A blank `:default` of a `coalesce` is refused by the
 //! notation alone ([`compile::engine_premise`]). What is decided depends on
 //! the premise alone, on what stands in it and whether it must hold, so asking
 //! it of each premise as written finds the ones that are refused.
@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::Error;
 use crate::primitive::{QUASIQUOTE, QUOTE};
-use crate::syntax::Syntax;
+use crate::syntax::{ASK, Syntax};
 use crate::written::{Path, Segment};
 
 use super::primitive::Premise;
@@ -52,7 +52,7 @@ fn written(form: &Syntax) -> Vec<(Path, &Syntax, bool)> {
         return Vec::new();
     };
     let mut written = Vec::new();
-    let head = !matches!(form.applies(), Some("select" | super::document::EFFECT));
+    let head = !matches!(form.applies(), Some(ASK | super::document::EFFECT));
     for (at, item) in operand.items.iter().enumerate().skip(usize::from(head)) {
         if !matches!(item.applies(), Some("deduce" | "assert" | "retract")) {
             gather(item, vec![Segment::Item(at)], false, &mut written);
@@ -330,7 +330,10 @@ fn part(premise: &Premise, cell: &str) -> String {
         } if matches!(left, Syntax::Map(_))
             && !matches!(name.as_str(), "<" | "<=" | ">" | ">=" | "starts-with") =>
         {
-            format!("`:{cell}`")
+            super::arguments::called(name, cell)
+        }
+        Premise::Formula { name, .. } if super::arguments::listed(name) => {
+            super::arguments::called(name, cell)
         }
         Premise::Constraint { .. } if cell == "of" => "its left side".into(),
         Premise::Constraint { .. } => "its right side".into(),

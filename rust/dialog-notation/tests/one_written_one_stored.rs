@@ -186,15 +186,15 @@ const CASES: &[Case] = &[
         &[
             (
                 "(rule (deduce (?t :o/int ?z)) %)",
-                &[N, "(?t :c/m ?m)", "({:of ?n :with ?m} math-sum ?z)"],
+                &[N, "(?t :c/m ?m)", "([?n ?m] math-sum ?z)"],
             ),
             (
                 "(rule (deduce (?t :o/int ?z)) %)",
-                &[N, "(?t :c/m ?m)", "({:with ?m :of ?n} math-sum ?z)"],
+                &[N, "(?t :c/m ?m)", "([?n ?m] math-sum ?z)"],
             ),
             (
                 "(rule (deduce (?t :o/int ?z)) %)",
-                &[N, "(?t :c/m ?m)", "({:of ?m :with ?n} math-sum ?z)"],
+                &[N, "(?t :c/m ?m)", "([?m ?n] math-sum ?z)"],
             ),
         ],
     ),
@@ -368,7 +368,7 @@ const CASES: &[Case] = &[
                 &[
                     "(?t :c/n _)",
                     "(?t :c/s (option ?s))",
-                    "({:source ?s :fallback \"-\"} coalesce ?b)",
+                    "({:value ?s :default \"-\"} coalesce ?b)",
                 ],
             ),
             (
@@ -376,7 +376,7 @@ const CASES: &[Case] = &[
                 &[
                     "(?t :c/n _)",
                     "(?t :c/s (option ?s))",
-                    "({:fallback \"-\" :source ?s} dialog/coalesce ?b)",
+                    "({:default \"-\" :value ?s} dialog/coalesce ?b)",
                 ],
             ),
         ],
@@ -958,8 +958,8 @@ const TWO: &[(&str, &str, &str)] = &[
     ),
     (
         "a difference turned round",
-        "(rule (deduce (?t :o/v ?z)) (?t :c/n ?n) (?t :c/m ?m) ({:of ?n :subtract ?m} math-difference ?z))",
-        "(rule (deduce (?t :o/v ?z)) (?t :c/n ?n) (?t :c/m ?m) ({:of ?m :subtract ?n} math-difference ?z))",
+        "(rule (deduce (?t :o/v ?z)) (?t :c/n ?n) (?t :c/m ?m) ([?n ?m] math-difference ?z))",
+        "(rule (deduce (?t :o/v ?z)) (?t :c/n ?n) (?t :c/m ?m) ([?m ?n] math-difference ?z))",
     ),
     (
         "the members exchanged",

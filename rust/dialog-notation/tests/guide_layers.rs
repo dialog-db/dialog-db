@@ -31,7 +31,7 @@ const LIST: &str = r#"
   (?item :grocery/name ?name :grocery/shop ?shop)
   (?shop :shop/name ?where)
   (?item :grocery/done (option ?ticked))
-  ({:source ?ticked :fallback false} coalesce ?done))
+  ({:value ?ticked :default false} coalesce ?done))
 
 (rule (deduce (?item :grocery/left true))
   (?item :grocery/item {:done false}))

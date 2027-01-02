@@ -481,16 +481,30 @@ pub fn declarable(name: &str) -> bool {
 /// head first ([`crate::rule`]). It holds a space, so nothing written is it.
 pub(crate) const WHILE: &str = "deduce while";
 
+/// The word a fact that stands by itself and is asked for is read by, `(?t
+/// :todo/title ?title)` ([`crate::rule`]). Nothing written is it either.
+pub(crate) const ASK: &str = "ask for";
+
+/// The word a rule asked once and not kept is read by, `(query (deduce FACT)
+/// premise…)`, as [`WHILE`] is that of one that is kept.
+pub(crate) const QUERY: &str = "query while";
+
+/// The word of the premises of one of the rules that a [`QUERY`] is, where a
+/// premise of it means either of several forms: each such part stands in the
+/// place of the premises. Nothing written is it.
+pub(crate) const EACH: &str = "each while";
+
 /// The notation's own words: its forms, the formula of a position,
 /// the formulas whose code is the notation's, and the folds. A macro
 /// registered under one would shadow what the notation means by it, so
 /// none may be.
-pub const FORMS: [&str; 23] = [
+pub const FORMS: [&str; 24] = [
     "concept",
     "command",
     "deduce",
     "deduce*",
     "induce",
+    "query",
     "select",
     "assert",
     "assert*",
@@ -1526,6 +1540,9 @@ impl Syntax {
             Syntax::Application(operator, operand) => {
                 if let Some(rule) = crate::rule::written(self) {
                     return rule;
+                }
+                if let ([fact], Some(ASK)) = (operand.items.as_slice(), self.applies()) {
+                    return fact.form();
                 }
                 let field =
                     |(name, held): (&String, &Syntax)| Part::Field(name.clone(), held.form());

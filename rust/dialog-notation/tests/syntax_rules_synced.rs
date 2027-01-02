@@ -2983,9 +2983,9 @@ fn computing(input: &str, name: &str) -> String {
 #[dialog_common::test]
 async fn it_stores_a_formula_of_a_rule_about_syntax_by_its_full_name() -> Result<()> {
     for (input, name, gives) in [
-        ("{:of 1 :with 2}", "math-sum", "3"),
-        ("{:of 5 :subtract 2}", "math-difference", "3"),
-        ("{:of 6 :by 2}", "math-quotient", "3"),
+        ("[1 2]", "math-sum", "3"),
+        ("[5 2]", "math-difference", "3"),
+        ("[6 2]", "math-quotient", "3"),
         ("\"a\"", "text-upper-case", "\"A\""),
     ] {
         let full = format!("dialog/{name}");
@@ -3015,7 +3015,7 @@ async fn it_stores_a_formula_of_a_rule_about_syntax_by_its_full_name() -> Result
     }
     let template = "(deduce {
       :when   #{(?f :syntax-form `(app/add ?a ?b))}
-      :assert #{(?f :syntax-expansion* `({:of ?a :with 1} math-sum ?b))}})";
+      :assert #{(?f :syntax-expansion* `([?a 1] math-sum ?b))}})";
     let [told] = told([&stored(&tree(template)?, &[])?])?
         .try_into()
         .map_err(|told| anyhow::anyhow!("one form: {told:?}"))?;
@@ -3029,7 +3029,7 @@ async fn it_stores_a_formula_of_a_rule_about_syntax_by_its_full_name() -> Result
 #[dialog_common::test]
 async fn it_sets_aside_a_stored_rule_with_a_formula_it_has_none_of() -> Result<()> {
     let symbol = |name: &str| -> Result<Value> { Ok(Value::Symbol(name.parse()?)) };
-    let plain = stored(&tree(&computing("{:of 1 :with 2}", "math-sum"))?, &[])?;
+    let plain = stored(&tree(&computing("[1 2]", "math-sum"))?, &[])?;
     let value = renamed(
         &plain.definition().write()?,
         &symbol("dialog/math-sum")?,
@@ -3066,7 +3066,7 @@ async fn it_sets_aside_a_stored_rule_with_a_formula_it_has_none_of() -> Result<(
         (concat!("math", "/sum"), concat!("math", "/sum")),
     ] {
         let mut analyzer = Analyzer::new()?;
-        let text = computing("{:of 1 :with 2}", name);
+        let text = computing("[1 2]", name);
         let checked = check(&analyzer, branch, &text, writer).await?;
         let refusals: Vec<_> = checked.refusals().collect();
         assert!(
