@@ -1896,6 +1896,40 @@ Why: the values beyond the last were left in people's data, and nothing said so.
   writes what it did, and is told of by `dialog.rule/warning`. `Branch::migrate`
   moves one of 0.5 as any rule. It is refused only when its text is applied again.
 
+### Breaking: a count of what can only be one is refused
+
+[#2893](https://github.com/dialog-db/dialog-db/pull/2893).
+
+A name with no star gives one value of each thing, so a count of it for each
+thing is 1, or 0 where there is none. The star was all but certainly forgotten,
+and nothing said so:
+
+```clj
+(rule (deduce (?post :post/tags (count ?tag)))
+  (?post :post/title _)
+  (?post :post/tag ?tag))
+```
+
+What this changes for you:
+
+- `count`, `distinct`, `list`, `max` and `min` are refused where what they gather is one
+  value at most of each thing the head is of: in a rule, a view, a `select` and a
+  condition that names it, `(?n = (count ?tag))`. It is found through a chain of
+  such names too, a todo's owner's team. The error shows the line to write,
+  `(?post :post/tag* ?tag)`.
+- What gathers over many things stays as it is, whatever names it reads them by:
+  `(select [(count ?tag)] (?post :post/tag ?tag))` counts the tags of all posts.
+  So does a repeat among others, `[:ul ... (distinct [:li ?tag])]`, which draws a
+  line where there is a value. A tuple that is the gathered values alone,
+  `[... (distinct ?tag)]`, is refused as the set is.
+- A rule that is stored already, or that a peer wrote, goes on answering what it
+  did. `dialog.rule/warning` says `gathers-one` of it, but not of a list.
+  `Analyzer::for_migration` takes it with a warning.
+- New API: `dialog_notation::Error::GathersOne`, `dialog_query::rule::warning::Warning::GathersOne`
+  and `DeductiveRule::gathers_one`.
+
+Why: a count that is always 1 looks right until the second tag is added.
+
 ### Breaking: an `assert` that names no entity says where its fact goes
 
 [#2744](https://github.com/dialog-db/dialog-db/pull/2744).

@@ -224,6 +224,8 @@ mod gathered_cycles;
 mod gathered_keys;
 #[path = "gathered_of_a_gathered.rs"]
 mod gathered_of_a_gathered;
+#[path = "gathers_one.rs"]
+mod gathers_one;
 #[path = "guarded_cases.rs"]
 mod guarded_cases;
 #[path = "guide_adapting.rs"]
