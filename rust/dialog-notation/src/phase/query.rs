@@ -20,7 +20,7 @@
 
 use crate::Error;
 use crate::diagnostic::Diagnostic;
-use crate::syntax::{ASK, Parameters, Syntax, WHILE};
+use crate::syntax::{ASK, EACH, Parameters, Syntax, WHILE};
 use crate::written::{Path, Segment};
 
 use super::claim::{Claim, Relations, Type, attribute_shape};
@@ -255,23 +255,50 @@ struct Forms {
     claims: Vec<Syntax>,
 }
 
-/// The query of the facts `facts`, which are of `relations_of`, and `premises`.
+/// The premises of each rule that the query of `items` is: one, or one for each
+/// form that a premise of it means ([`EACH`]).
+fn bodies(items: &[Syntax]) -> Vec<&[Syntax]> {
+    let premises = items.get(1..).unwrap_or_default();
+    let each = premises.iter().map(|part| {
+        let part = part.operand().filter(|_| part.applies() == Some(EACH))?;
+        Some(part.items.as_slice())
+    });
+    match each.collect::<Option<Vec<_>>>() {
+        Some(each) if !each.is_empty() => each,
+        _ => vec![premises],
+    }
+}
+
+/// The rule of `head` for each of `bodies`.
+fn rules_of(head: &Syntax, bodies: &[&[Syntax]]) -> Vec<Syntax> {
+    let rule = |premises: &&[Syntax]| {
+        let parts = std::iter::once(head.clone()).chain(premises.iter().cloned());
+        apply(WHILE, parts.collect())
+    };
+    bodies.iter().map(rule).collect()
+}
+
+/// The query of the facts `facts`, which are of `relations_of`, and of the
+/// premises `bodies`.
 fn forms(
-    items: &[Syntax],
+    head: &Syntax,
+    bodies: &[&[Syntax]],
     facts: &[&Syntax],
     mut of: Vec<Concluded>,
     domain: &str,
     relations: &Relations,
 ) -> Result<Forms, Refusal> {
-    let (head, premises) = items.split_first().unwrap_or((&Syntax::Blank, &[]));
-    let mut rules = vec![apply(WHILE, items.to_vec())];
+    let mut rules = rules_of(head, bodies);
     let mut aliases = Vec::new();
     let mut claims = Vec::new();
     // What the query alone concludes, where a premise reads it beside what is
     // there without the query.
     let mut alone = (head.clone(), false);
     for (at, one) in of.iter_mut().enumerate() {
-        let (reads, layered) = reads(premises, &one.bare);
+        let found = bodies.iter().map(|premises| reads(premises, &one.bare));
+        let (reads, layered) = found.fold((false, false), |(one, other), (named, layered)| {
+            (one || named, other || layered)
+        });
         let known = declared(&one.bare, relations);
         if !reads || known.is_empty() {
             continue;
@@ -292,8 +319,7 @@ fn forms(
         one.written = format!("{own}{star}");
     }
     if alone.1 {
-        let items = std::iter::once(alone.0.clone()).chain(premises.iter().cloned());
-        rules.push(apply(WHILE, items.collect()));
+        rules.extend(rules_of(&alone.0, bodies));
     }
     let asked = match facts {
         [_] => {
@@ -353,10 +379,20 @@ pub(super) fn lay(
     let Some((head, premises)) = items.split_first() else {
         return Err(whole(Error::Unknown(tree.to_string())));
     };
+    let bodies = bodies(items);
     let facts = crate::rule::conclusions(head);
     // A formula whose code is the notation's is in no rule, so what it gives is
     // read from the premises.
-    if super::ask::asks_supplied(premises) {
+    if bodies
+        .iter()
+        .any(|premises| super::ask::asks_supplied(premises))
+    {
+        if bodies.len() > 1 {
+            return Err(whole(Error::Unsupported(format!(
+                "{tree} asks a formula of the notation's own beside a premise that means either \
+                 of several forms: write one of them in its place"
+            ))));
+        }
         return supplied(at, tree, &facts, premises, relations, words).map_err(|said| {
             said.unwrap_or_else(|| {
                 whole(Error::Unsupported(format!(
@@ -366,15 +402,12 @@ pub(super) fn lay(
             })
         });
     }
-    let domain = fold::laid_domain(at).map_err(whole)?;
+    let domain = fold::queried_domain(at).map_err(whole)?;
     let of = concluded(&facts, &domain, relations).map_err(refused)?;
     if of.iter().map(|one| one.facts.len()).sum::<usize>() < facts.len() {
         // What is no fact of an entity is refused as a rule's is.
-        let mut read = super::document::read(
-            &[apply(WHILE, items.to_vec())],
-            &mut relations.clone(),
-            words,
-        );
+        let mut read =
+            super::document::read(&rules_of(head, &bodies)[..1], &mut relations.clone(), words);
         let said = read.refused.remove(&0).map(|said| placed(said, at));
         return Err(said.unwrap_or_else(|| whole(Error::Unknown(tree.to_string()))));
     }
@@ -384,7 +417,7 @@ pub(super) fn lay(
         scoped.set_aside(&one.bare);
         claimed.extend(one.claims.iter().cloned());
     }
-    let forms = forms(items, &facts, of, &domain, relations).map_err(refused)?;
+    let forms = forms(head, &bodies, &facts, of, &domain, relations).map_err(refused)?;
     claimed.extend(forms.claims);
     for claim in &claimed {
         let (claim, _) = Claim::held(claim).map_err(refused)?;
@@ -394,7 +427,7 @@ pub(super) fn lay(
         scoped.declare(claim);
     }
     let mut read = super::document::read(&forms.trees, &mut scoped, words);
-    if let Some(said) = read.refused.remove(&0) {
+    if let Some(said) = (0..bodies.len()).find_map(|rule| read.refused.remove(&rule)) {
         return Err(placed(said, at));
     }
     // The others are made of it, and nothing of them is the author's.

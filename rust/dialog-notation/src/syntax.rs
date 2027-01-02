@@ -489,6 +489,11 @@ pub(crate) const ASK: &str = "ask for";
 /// premise…)`, as [`WHILE`] is that of one that is kept.
 pub(crate) const QUERY: &str = "query while";
 
+/// The word of the premises of one of the rules that a [`QUERY`] is, where a
+/// premise of it means either of several forms: each such part stands in the
+/// place of the premises. Nothing written is it.
+pub(crate) const EACH: &str = "each while";
+
 /// The notation's own words: its forms, the formula of a position,
 /// the formulas whose code is the notation's, and the folds. A macro
 /// registered under one would shadow what the notation means by it, so

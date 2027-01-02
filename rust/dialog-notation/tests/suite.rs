@@ -493,6 +493,8 @@ mod premised;
 mod primitive_writes;
 #[path = "query.rs"]
 mod query;
+#[path = "query_rules.rs"]
+mod query_rules;
 #[path = "query_word.rs"]
 mod query_word;
 #[path = "quoted_symbols.rs"]

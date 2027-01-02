@@ -51,6 +51,11 @@ pub const FOLDED: &str = dialog_query::notation::FOLDED;
 /// never one of its rows.
 const HEAD_FOLDED: &str = dialog_query::notation::HEAD_FOLDED;
 
+/// The prefix of the domain of what a query concludes: laid over it alike. A
+/// rule that concludes it counts as a saved one does, for each thing that its
+/// premises find, so the family is another than [`HEAD_FOLDED`].
+const QUERIED: &str = dialog_query::notation::QUERIED;
+
 /// Whether `relation` is one a fold derives: of the family no document
 /// writes, `dialog.n.f.<hash>/count`.
 pub(crate) fn is_folded(relation: &str) -> bool {
@@ -74,6 +79,13 @@ pub(crate) fn laid_domain(at: usize) -> Result<String, Error> {
         data::text(at.to_string()),
     ])?;
     Ok(hashed_in(HEAD_FOLDED, &framed))
+}
+
+/// The domain what the query at `at` of its document concludes is read under,
+/// until it is named by what concludes it ([`named`]).
+pub(crate) fn queried_domain(at: usize) -> Result<String, Error> {
+    let framed = data::tuple([data::text("query"), data::text(at.to_string())])?;
+    Ok(hashed_in(QUERIED, &framed))
 }
 
 /// The aggregators a read's term takes, with the type of what each
@@ -117,7 +129,9 @@ pub(crate) fn named(
 ) -> Result<Vec<Syntax>, Error> {
     // One of the family, as each such domain is ([`is_head_folded`]), since a
     // rule is compiled by what it concludes.
-    let held = format!("{HEAD_FOLDED}.held");
+    let queried = (domain.strip_prefix(QUERIED)).is_some_and(|rest| rest.starts_with('.'));
+    let family = if queried { QUERIED } else { HEAD_FOLDED };
+    let held = format!("{family}.held");
     let held_out = |tree: &Syntax| redomained(tree.clone(), domain, &held);
     // A claim reads its relation by its short name as well.
     let claimed = |claim: &Syntax, named: &str| {
@@ -154,7 +168,7 @@ pub(crate) fn named(
             .map(data::text)
             .chain(bodies.into_iter().map(dialog_corpus::Value::Bytes)),
     )?;
-    let named = hashed_in(HEAD_FOLDED, &framed);
+    let named = hashed_in(family, &framed);
     for tree in laid.iter_mut().chain(select) {
         *tree = redomained(std::mem::replace(tree, Syntax::Blank), domain, &named);
     }
@@ -624,7 +638,7 @@ struct Read<'a> {
 /// The short name a fold's relation is read by: its domain's hash alone,
 /// `:fold-6ybk…/count`, the attribute it is kept under in full.
 pub(crate) fn short(folded: &str) -> String {
-    let hash = [FOLDED, HEAD_FOLDED]
+    let hash = [FOLDED, HEAD_FOLDED, QUERIED]
         .iter()
         .find_map(|family| folded.strip_prefix(family)?.strip_prefix('.'))
         .unwrap_or(folded);
