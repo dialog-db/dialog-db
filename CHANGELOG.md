@@ -208,6 +208,115 @@ Only a program that uses the Rust API meets these:
 - A premise read as a whole number or a decimal, `uint` with `decimal`, gives a
   stored 1.5 as 1 ([#1844](https://github.com/dialog-db/dialog-db/issues/1844)).
 
+### A view shows a `max` or a `min` of what several conditions find
+
+[#2877](https://github.com/dialog-db/dialog-db/pull/2877), for [#2876](https://github.com/dialog-db/dialog-db/issues/2876) and [#2874](https://github.com/dialog-db/dialog-db/issues/2874).
+
+```clj
+(view/html (?team :team/page [:p "Oldest: " ?top])
+  (?p :person/team ?team)
+  (?p :person/age ?age)
+  (?top = (max ?age)))
+```
+
+This was accepted, and the page stayed empty. What a condition gathers is
+answered by a rule of its own, and the branch takes that rule only under the
+name made from it. It made such a name for `count`, `distinct` and a list, and
+none for `max` and `min`. A program that draws a view from the stored rule gave
+the gather another name again.
+
+What this changes for you:
+
+- A view that shows a `max` or a `min` over several conditions is drawn.
+- A view that asks something of what it gathers, `(?n = (count ?p)) (?n > 0)`,
+  is drawn by a program that did not write it. It was empty there, with a
+  warning.
+- A select can compare what `max` or `min` gives, `(?top > 1)`, or read by it,
+  `(?who :person/age ?top)`. It was refused with an inner message.
+- No stored form changes: a view stored before is drawn as it is.
+
+Why: what the check accepts has to run.
+
+### A large rule is prepared in time that grows with its size
+
+[#2862](https://github.com/dialog-db/dialog-db/pull/2862)
+
+Lowering a rule and planning it took time that grew with the square of its
+premises. A select plans each rule it uses, so one rule of 307 KB, which a
+peer may have written, cost every select that used it 3.7 seconds. It costs
+0.11 now, in a release build.
+
+What this changes for you:
+
+- A rule with hundreds of premises, comparisons or computed values no longer
+  holds up what reads through it.
+- Stored rules, their names, and plans stay as they are, with one exception:
+  a rule with so many comparisons and windows over lists that telling which
+  narrows which takes more than four million looks may have its steps in
+  another order. It answers the same, and still reads no list whole that it can
+  read a range of.
+- There is no bound on the size of a rule.
+
+Why: each step of a plan looked at every premise again, where it had changed
+what a few of them wait for.
+
+### A page composed of views is checked without doing its work several times
+
+[#2864](https://github.com/dialog-db/dialog-db/pull/2864).
+
+Before a page is drawn, the check compiles every view it places, each after
+those inside it. A view composed of many did the same work several times: the
+queries of each level were compiled into rules nobody asked, every inner view was
+laid out as if it were drawn alone, rules that were equal were written out to be
+compared, and the engine and the notation each compiled a stored rule for
+themselves. Each of these is done once now, or not at all.
+
+What this changes for you:
+
+- A page composed of views shows sooner after a start. With Tonk's pages composed
+  so, the list of 13 spaces shows after 1,848 ms for 2,130, and the settings
+  after 1,871 for 2,188. Made of nested displays instead, the list shows after
+  1,611 and the settings are whole no sooner. For pages of nested
+  displays no gain was measured.
+- `Branch::rule_of(entity, body)` is new: the rule that a stored definition is,
+  compiled once for its caller and for the reads of the branch.
+- Nothing else: the same answers and refusals, no more waves of fetches, and no
+  stored form changes.
+
+Why: a page composed of views should not cost more than the same page made of
+nested displays, or nobody can compose one.
+
+### Breaking: an `unless` takes one fact
+
+[#2870](https://github.com/dialog-db/dialog-db/pull/2870).
+
+`(unless A B)` read as "not both" and meant "neither". It is refused, and the
+error shows both ways to say it:
+
+```clj
+(unless (?item :item/sold true))
+(unless (?item :item/hidden true))
+```
+
+leaves out an item that is sold and one that is hidden. To leave out only an
+item that is both, say the two in one fact:
+
+```clj
+(unless (?item :item/sold true :item/hidden true))
+```
+
+What this changes for you:
+
+- An `unless` of several facts is refused in a rule, in a `select`, in what a
+  macro writes and in a pattern over stored rules. Write an `unless` for each,
+  which is what it meant.
+- A macro that stands for "any of these" is written with an expansion for each,
+  and used in an `unless`: `(unless (app/any ?x))`.
+- A stored rule is shown with an `unless` for each.
+
+Why: two readers of `(unless A B)` took it for two different rules, and neither
+was told.
+
 ### A page that is opened again reads none of its stored rules anew
 
 [#2858](https://github.com/dialog-db/dialog-db/pull/2858), for [#2856](https://github.com/dialog-db/dialog-db/issues/2856).
@@ -257,7 +366,7 @@ What this changes for you:
   longer facts, so code that reads them has to change too.
 - A head may hold constants (`{:query :shops …}`), be a list
   (`[?shop ?item]`), nest records, lists and sets, and gather with `count`,
-  `distinct`, `max`, `min` and `[... {?at ?row}]`. It gathers for each
+  `distinct`, `max`, `min` and `(list ?row :by ?at)`. It gathers for each
   combination of the other variables in it, and equal answers are one. It
   needs no concept, and nothing is stored.
 - It gathers as a rule does. Nothing to gather is `0`, `#{}` or `[]`, `max` and
@@ -594,6 +703,9 @@ What this changes for you:
   is shown as before.
 - A map is read only where a rule is shown, never to run a rule or to save. Where
   it cannot be fetched, the rule is shown as before.
+- A name in a quote, the `?who` of `'(call ?who)`, is a part of that value and no
+  variable of the rule, so it stays as it is whatever the rule calls its own
+  ([#2866](https://github.com/dialog-db/dialog-db/pull/2866)).
 - Rules stored before, rules built in Rust, and what a rule about syntax expands to
   have no map and are shown as before. Nor has a rule that says something the
   stored one does not hold, such as one condition twice or a count that nothing
@@ -676,10 +788,10 @@ What this changes for you:
   Another program draws a view, and changes what it drew, by its rule alone.
 - Two rules that gather the same share the work, as before, and nothing asks for
   more round trips.
-- A list in order is a spread, `[... {?at ?t}]`, in any value a rule concludes:
+- A list in order is `(list ?t :by ?at)`, in any value a rule concludes:
 
   ```clj
-  (rule (deduce (?l :list/titles [... {?at ?t}]))
+  (rule (deduce (?l :list/titles (list ?t :by ?at)))
     (?l :list/name _)
     (?i :item/list ?l)
     (?i :item/title ?t)
@@ -688,8 +800,7 @@ What this changes for you:
 
   To order by more than one thing, let the key be a tuple of them,
   `(?key = [?at ?t])`: it orders by its parts, the first first, in a page too.
-  What orders is not in the result. `(list ?t :by ?at)` is refused, and the
-  message shows this instead.
+  What orders is not in the result.
 - A spread shows an item once for each key it stands at. One that stood under two
   keys was shown once, at its least. `{1 "a"} {1 "b"} {2 "b"}` gives
   `["a" "b" "b"]`.
@@ -717,8 +828,8 @@ What this changes for you:
   nothing, as before.
 - Each fact of a rule gathers by itself, as before: beside `(deduce (?s :s/tag*
   ?t))`, a `(deduce (?s :s/size (count ?i)))` counts once for each `?s`, and not for
-  each `?t`. A list may stand beside another fact too, `(deduce (?s :s/names [...
-  {?at ?t}]))`. One in a page may not: write the page as a rule of its own.
+  each `?t`. A list may stand beside another fact too, `(deduce (?s :s/names
+  (list ?t :by ?at)))`. One in a page may not: write the page as a rule of its own.
 - What a condition reads of a count, a set, the greatest or the least is named by
   `=`, and the word means the same in a head and in a condition: `?x` is what is
   counted.
@@ -1079,6 +1190,117 @@ What this changes for you:
   link another rule derives read as before.
 
 Why: the value says nothing of the row, so what has it is the same for each.
+
+### Breaking: `...` takes one collection, and a list says its order
+
+[#2872](https://github.com/dialog-db/dialog-db/pull/2872)
+
+`...` puts the items of one collection where it stands. That is a variable that
+holds one, a set, `(distinct ?x)`, or a list, `(list ?x :by ?at)`:
+
+```clj
+(rule (deduce (?l :list/titles (list ?t :by ?at)))
+  (?l :list/name _)
+  (?i :item/list ?l)
+  (?i :item/title ?t)
+  (?i :item/position ?at))
+(view/html (?l :list/view [:ul ... (list [:li ?t] :by ?at)]) …)
+```
+
+What this changes for you:
+
+- `... {?at ?t}`, which said a list before, is refused,
+  `ShapeError::Keyed`, and the message shows `... (list ?t :by ?at)`. A record
+  with one entry is that record everywhere now. In a macro's template it was
+  refused already, so no stored macro holds it.
+- A list stands where a value does, `(list ?t :by ?at)`, and after `...` among
+  other items, `["first" ... (list ?t :by ?at)]`, in rules, views and selects.
+  One with no `:by`, or by what is no variable, is refused,
+  `ShapeError::Unlisted`.
+- `[... ?t]` and `#{... ?t}` where `?t` takes several values for one subject are
+  refused, `ShapeError::Scattered`, with both lines to write. Of a concept with
+  the type `any` they were taken, and the values that were no collection were
+  left out without a word.
+- `#{... (distinct ?t)}` is the set `(distinct ?t)`. It was refused. Beside other
+  members it is refused, `ShapeError::SetAmong`, and a rule of its own gathers
+  the set. A list in a set is refused, `ShapeError::ListInSet`.
+- In markup a list stands after `...`, `[:ul ... (list [:li ?t] :by ?at)]`. One
+  without it is refused, `ShapeError::Undotted`. In a condition `... {?k ?v}` is
+  refused too, `ShapeError::KeyedRead`, which shows `... ?rest`.
+- `{:a 1 ... (distinct ?t)}` and the same with a list are refused,
+  `ShapeError::ListInRecord`: a record takes the entries of a record. A rule
+  with one was taken and concluded nothing.
+
+Why: a variable after `...` was one collection in one place and each of several
+values in another, and a record with one entry was a list after `...` and a
+record elsewhere. The word says which it is.
+
+### A macro used with a key it does not take says which key, and how to take it
+
+[#2888](https://github.com/dialog-db/dialog-db/pull/2888)
+
+A pattern of a call is exact: `` `(app/buy {:item ?i}) `` is met by a call with
+the key `:item` and no other. `{:item ?i ...}` takes any other key too, `... _`
+says the same, and `... ?rest` binds a record of the others. A call with one key
+too many was refused with no word of the key.
+
+What this changes for you:
+
+- `(app/buy {:item item:1 :note 2})`, where no rule of `app/buy` takes `:note`, is
+  refused with `Error::Beyond`, which names the key and the record to write in the
+  rule's pattern, `{:item ?i ...}`. It was `Error::Unknown`.
+- Nothing that was taken is refused, and nothing stored changes.
+
+Why: a key too many is most often a slip of the pen, and else the macro has to say
+that it takes more. Both are seen at once when the message names them.
+
+### Breaking: a backtick before a record says nothing of its other keys
+
+[#2871](https://github.com/dialog-db/dialog-db/pull/2871)
+
+A record a condition reads by takes every stored record that holds what it says,
+and `...` alone says anything of the other keys. With a backtick before it, it
+was all of the stored record. It is now read as it is without one:
+
+```clj
+(assert (item:1 :item/info {:name "Eggs" :shelf 2}))
+(select (?item :item/info {:name "Eggs"}))    ; item:1
+(select (?item :item/info `{:name "Eggs"}))   ; item:1, and found nothing before
+```
+
+What this changes for you:
+
+- A condition with `` `{…} `` or `` `[… {…}] `` may find more than it did, in a
+  select, a rule, a view and under `unless`, and so may one with a record in the
+  result of a formula, `` (?all collection-member `{:a ?a}) ``. It is the same rule
+  as the one written without the backtick.
+- For a record with no other key, write `'{:name "Eggs"}`, or, where it has
+  variables, `(?item :item/info ?all) (?all = {:name ?name})`. A side of `=` is a
+  whole record with a backtick and without, as before.
+- `` `{…} `` is taken where a concept's type is a record. It was refused.
+- What the plain record cannot say there, the one with a backtick cannot either,
+  and is refused as it is: a record under `unless` in a rule, which a rule of its
+  own has to read, and a record alone in a set, `` #{`{:a 1}} ``. Write
+  `'{:a 1}` in both for that one record.
+- Not changed: a record inside parentheses, `` `(shop/buy {:item ?item}) ``, is a
+  part of the form and is matched whole, in a condition and in the pattern of a
+  rule about syntax. Nor is what a head or a write says, or a rule written as it is
+  stored, where `` :is `{…} `` in `(:memory claim-one {…})` is all of the record.
+
+Why: a backtick says that what follows is data. That it also closed a record was
+meant by nobody, and no other mark than `...` should say which keys may be there.
+
+#### Compatibility and migration
+
+- Nothing is rewritten, and no stored rule answers otherwise: a stored rule says of
+  each record whether it takes more. One that was written with a backtick goes on
+  reading the whole record. No text of a rule says that now, so `(select (?def
+  :syntax ?form))` shows it as it is stored, with a note that it can't be saved as
+  shown, as it did before.
+- Submitting such a text again writes another rule beside the stored one. Take the
+  old one out with `(uninstall …)`.
+- A stored rule about syntax whose template writes `` `{…} `` in a condition is read
+  anew at each use, so what it writes from now on is read as above.
 
 ### Breaking: a branch that has a remote is not migrated without it
 
@@ -27895,6 +28117,11 @@ and names the rule.
   form. A migration may write such a value again, and then stores one fact more,
   `dialog.migration/written-again`, which says so to the other devices. An
   earlier build of 0.6 reads both as any other.
+- **An `unless` of several facts** (#2870) changes no stored rule: one was always
+  stored with an `unless` for each, so a rule that is stored, came from a peer
+  or was moved from 0.5 answers as it did. The exception is a macro stored by a
+  build of 0.6 before its release that writes one: its use is refused, with the
+  line to write in the macro, and nothing else is.
 - **A select with conditions** (#2746) has another spelling. No select is stored and no
   rule changes its form or its name, so nothing is rewritten. A stored macro that
   writes the old spelling is refused at each use until it is defined again.

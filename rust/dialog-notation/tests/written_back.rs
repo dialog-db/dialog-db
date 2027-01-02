@@ -33,7 +33,8 @@ const NAMES: &str = "(concept :task/name :the app.task/name :as text)
     (concept :task/tag :the app.task/tag :as text)
     (concept :task/end :the app.task/end :as {:item entity})
     (concept :task/slot :the app.task.slot :as {text any})
-    (concept :task/page :the app.task/page :as {:html any})";
+    (concept :task/page :the app.task/page :as {:html any})
+    (concept :task/form :the app.task/form :as any)";
 
 /// Forms that come back as they are, part for part and name for name.
 const WRITTEN: [&str; 25] = [
@@ -48,12 +49,12 @@ const WRITTEN: [&str; 25] = [
     "(rule (?end :task/end! {:item ?t}) (?t :task/name ?unread) (?t :task/note _) (assert (?t :task/done true)))",
     "(rule (?a :task/slot {?key ?b}) (deduce (?b :task/tag* ?key)))",
     "(view/html (?task :task/page [:p ?name]) (unless (?task :task/done true)) (?task :task/name ?name))",
-    "(view/html (?task :task/page [:ul ... {?n [:li ?name]}]) (?part :task/points ?n) (?part :task/name ?name) (?task :task/blocks* ?part) (?task :task/note _))",
+    "(view/html (?task :task/page [:ul ... (list [:li ?name] :by ?n)]) (?part :task/points ?n) (?part :task/name ?name) (?task :task/blocks* ?part) (?task :task/note _))",
     "(rule (deduce (?task :task/title ?name)) (?task :task/name ?name))",
     "(rule (?task :task/note ?words) (?task :task/name ?name) (deduce (?task :task/title ?name)) (unless (?task :task/done true)))",
     "(rule (unless (?a :task/done true)) (?b :task/name ?name) (?a :task/blocks ?b) (deduce (?a :task/title ?name)))",
     "(rule (deduce (?task :task/title ?name)) (?task :task/name ?name :task/points ?points) (?points > 3))",
-    "(rule (unless (?task :task/done true) (?task :task/points 3)) (?task :task/name ?name) (deduce (?task :task/title ?name)))",
+    "(rule (unless (?task :task/done true)) (unless (?task :task/points 3)) (?task :task/name ?name) (deduce (?task :task/title ?name)))",
     "(rule (?end :task/end! {:item ?task}) (assert (?task :task/done true)))",
     "(rule (assert (?task :task/done true)) (?end :task/end! {:item ?task}) (?task :task/name _))",
     "(rule (?end :task/end! {:item ?task}) (retract (?task :task/note ?note)) (?task :task/note ?note) (assert (?task :task/done true)))",
@@ -202,6 +203,62 @@ on_both!(
     gives_each_back,
     it_shows_a_rule_as_it_was_written,
     it_shows_a_rule_as_it_was_written_on_a_filesystem_branch
+);
+
+/// What a quote holds is a value, and a `?who` in it is a symbol and no variable
+/// of the rule, whether or not the rule has one it calls so. Such a rule is
+/// saved, its form is what was quoted, and it is shown as it was written.
+const QUOTED: [&str; 9] = [
+    "(rule (deduce (?t :task/form '(call ?who))) (?t :task/name _))",
+    "(rule (?t :task/name ?who) (deduce (?t :task/form '(call ?who) :task/title ?who)))",
+    "(rule (?t :task/name _) (deduce (?t :task/form '(call ?t ?0 ?1))))",
+    "(rule (?t :task/name _) (deduce (?t :task/form '?x)))",
+    "(rule (?t :task/name _) (deduce (?t :task/form ['?x {:a '?t}])))",
+    "(rule (?t :task/form '(call ?who)) (deduce (?t :task/done true)))",
+    "(rule (?t :task/form '(call ?t)) (?t :task/name ?who) (deduce (?t :task/title ?who)))",
+    "(rule (?end :task/end! {:item ?t}) (assert (?t :task/form '(call ?who ?t))))",
+    "(rule (?t :task/tag* ?tag) (?n = (count ?tag)) (?t :task/name _) (deduce (?t :task/form '(call ?n) :task/points ?n)))",
+];
+
+async fn keeps_what_is_quoted<E: Writer>(space: Space<'_, E>) -> Result<()> {
+    space.submit(NAMES).await?;
+    let mut wrong = Vec::new();
+    for written in QUOTED {
+        match space.store(written).await {
+            Ok(rule) => match space.shown(&rule).await? {
+                shown if shown == written => {}
+                shown => wrong.push(format!("{written}\n  {shown}")),
+            },
+            Err(error) => wrong.push(format!("{written}\n  {error}")),
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    // A tuple is stored with the quote on what it holds, so this is one of them.
+    let whole = "(rule (?t :task/name _) (deduce (?t :task/form '[?x {:a ?t}])))";
+    let each = space.store(QUOTED[4]).await?;
+    assert_eq!(space.store(whole).await?, each);
+
+    space
+        .submit("(assert (task:1 :task/name \"Ada\" :task/tag* \"a\"))")
+        .await?;
+    let (_, rows) = space.submit("(select (task:1 :task/form* ?form))").await?;
+    let forms: BTreeSet<String> = rows.into_iter().collect();
+    let said = [
+        "'(call ?who)",
+        "'(call ?t ?0 ?1)",
+        "'?x",
+        "['?x {:a '?t}]",
+        "'(call ?n)",
+    ];
+    let said = said.map(|form| format!("(task:1 :task/form* {form})"));
+    assert_eq!(forms, said.into_iter().collect());
+    Ok(())
+}
+
+on_both!(
+    keeps_what_is_quoted,
+    it_saves_and_shows_a_rule_that_quotes_a_name,
+    it_saves_and_shows_a_rule_that_quotes_a_name_on_a_filesystem_branch
 );
 
 /// Two authors write one rule: it is one rule, shown as it was written first. A

@@ -151,7 +151,7 @@ async fn it_takes_a_count_for_a_variable_like_any_other() -> Result<()> {
         ),
         // What another gather orders by, holds in each row, and elects by.
         (
-            "(rule (deduce (?p :out/one [... {?c ?x}])) (?p :board/name _) (?l :list/of ?p) \
+            "(rule (deduce (?p :out/one (list ?x :by ?c))) (?p :board/name _) (?l :list/of ?p) \
              (?l :list/name ?x) (?l :list/item* ?i) (?c = (count ?i)))"
                 .into(),
             one,
@@ -159,7 +159,7 @@ async fn it_takes_a_count_for_a_variable_like_any_other() -> Result<()> {
             &["(b:1 :out/one [\"b\" \"a\"])"],
         ),
         (
-            "(rule (deduce (?p :out/one [... {?x {:x ?x :n ?c}}])) (?p :board/name _) \
+            "(rule (deduce (?p :out/one (list {:x ?x :n ?c} :by ?x))) (?p :board/name _) \
              (?l :list/of ?p) (?l :list/name ?x) (?l :list/item* ?i) (?c = (count ?i)))"
                 .into(),
             one,
@@ -294,5 +294,29 @@ async fn it_says_that_a_count_read_is_told_by_an_entity() -> Result<()> {
     let [before, more, _] = answers(apart, "(select (?x :out/one ?n))").await?;
     assert_eq!(before, ["(l:1 :out/one [2 2])", "(l:2 :out/one [2 2])"]);
     assert_eq!(more, ["(l:1 :out/one [2 3])", "(l:2 :out/one [2 3])"]);
+    Ok(())
+}
+
+/// What `max` and `min` name is a variable like any other too: a select whose
+/// condition reads it answers what the rule with the same conditions
+/// concludes, asked once and followed.
+#[dialog_common::test]
+async fn it_takes_the_greatest_for_a_variable_like_any_other() -> Result<()> {
+    const LED: &str = "(?b :board/name _) (?l :list/of ?b) (?l :list/item* ?i)";
+    for (named, [first, then]) in [
+        ("(?top = (max ?i))", ["i:2", "i:3"]),
+        ("(?top = (min ?i))", ["i:1", "i:1"]),
+    ] {
+        let when = format!("{LED} {named} (?held :list/item* ?top)");
+        let shown = |top: &str| vec![format!("{{:board b:1 :held l:1 :top {top}}}")];
+        let expected = [shown(first), shown(then), shown(first)];
+        let select = format!("(select {{:board ?b :held ?held :top ?top}} {when})");
+        assert_eq!(answers("", &select).await?, expected, "{select}");
+
+        let rule = format!("(rule (deduce (?b :out/one* {{:held ?held :top ?top}})) {when})");
+        let concluded = "(select {:board ?b :held ?held :top ?top} \
+                         (?b :out/one* {:held ?held :top ?top}))";
+        assert_eq!(answers(&rule, concluded).await?, expected, "{rule}");
+    }
     Ok(())
 }
