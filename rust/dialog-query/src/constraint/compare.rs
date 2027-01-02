@@ -669,6 +669,34 @@ mod tests {
         Ok(())
     }
 
+    /// What a check says of two types is what a row is judged by: some order
+    /// holds of a value of each exactly where the types are ordered.
+    #[dialog_common::test]
+    fn it_orders_the_values_of_the_types_it_says_it_orders() -> anyhow::Result<()> {
+        let values = [
+            Value::UnsignedInt(1),
+            Value::SignedInt(-1),
+            Value::Float(0.5),
+            "0.1".parse().map(Value::Decimal)?,
+            Value::String("a".into()),
+            Value::Boolean(true),
+            Value::Bytes(vec![1]),
+            Value::Entity("a:1".parse()?),
+            Value::Symbol("a/b".parse()?),
+        ];
+        for of in &values {
+            for with in &values {
+                let (one, other) = (of.data_type().into(), with.data_type().into());
+                assert_eq!(
+                    Primitive::is_ordered_with(one, other),
+                    ordering(of, false, with, false).is_some(),
+                    "{of:?} {with:?}"
+                );
+            }
+        }
+        Ok(())
+    }
+
     /// A side already known non-comparable is a compile-time
     /// conflict; a textual side is comparable and narrows cleanly.
     #[dialog_common::test]

@@ -261,6 +261,20 @@ impl Primitive {
         }
     }
 
+    /// Whether a comparison, `<` or another, can hold of a value of this set
+    /// and one of `other`: it orders two numbers whatever their types, and
+    /// two values of one other type of [`Self::COMPARABLE`], and nothing else.
+    /// Where this says no, no row ever matches
+    /// ([`LessThan`](crate::constraint::LessThan)).
+    pub fn is_ordered_with(self, other: Self) -> bool {
+        let (left, right) = (
+            self.bits & Self::COMPARABLE.bits,
+            other.bits & Self::COMPARABLE.bits,
+        );
+        let number = |bits: u16| bits & Self::NUMBERS.bits != 0;
+        left & right != 0 || (number(left) && number(right))
+    }
+
     /// The values both sets hold, where a number type is the set of
     /// numbers it holds: a natural is an integer, and a whole float is
     /// an integer, so naturals meet integers and floats as naturals, and
