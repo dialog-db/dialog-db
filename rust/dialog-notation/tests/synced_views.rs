@@ -461,6 +461,14 @@ async fn it_draws_every_kind_of_view_another_program_stored() -> Result<()> {
             (?l :list/name _) (?i :item/list ?l) (?i :item/title ?t))"#,
         r#"(view/html (?l :page/view [:ul ... (distinct [:li ?t (option [:small ?n])])])
             (?l :list/name _) (?i :item/list ?l) (?i :item/title ?t) (?i :item/note (option ?n)))"#,
+        // What is counted of those that go with the first of all titles, shown
+        // and read by a condition.
+        r#"(view/html (?l :page/view [:p ?n]) (?l :list/name _) (?i :item/list ?l)
+            (?i :item/title ?t) (?first = (min ?t)) (?j :item/list ?l) (?j :item/title ?first)
+            (?n = (count ?j)))"#,
+        r#"(view/html (?l :page/view [:p ?n]) (?l :list/name _) (?i :item/list ?l)
+            (?i :item/title ?t) (?first = (min ?t)) (?j :item/list ?l) (?j :item/title ?first)
+            (?n = (count ?j)) (?n > 0))"#,
         // A view that shows the thing it is of, of things no variable names and
         // of ones one does, alone, in rows, and beside what has a name.
         r#"(view/html (p:1 :page/view [:ul ... (distinct ?row)]) (_ :item/row {:html ?row}))"#,
@@ -483,7 +491,7 @@ async fn it_draws_every_kind_of_view_another_program_stored() -> Result<()> {
         let (own, drawn, said) = author.ask(select).await?;
         assert!(
             drawn && said.is_empty() && !own.is_empty(),
-            "{view}: {said:?}"
+            "{view}: {said:?} {drawn} {own:?}"
         );
         let (others, drawn, said) = reader.ask(select).await?;
         assert!(drawn && said.is_empty(), "{view}: {said:?}");
