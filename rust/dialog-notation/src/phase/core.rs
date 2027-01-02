@@ -573,7 +573,8 @@ pub(super) fn open(tree: &Syntax) -> bool {
 ///   effect;
 /// - a `deduce` with its head first, and a `deduce*`, [`Error::Retired`];
 /// - a fact on its own that neither asks nor is sent, and a set of facts,
-///   [`Error::Bare`], or [`Error::PlaceUnsaid`] where it names no entity.
+///   [`Error::Bare`], or [`Error::PlaceUnsaid`] where it names no entity;
+/// - a condition that is no fact, [`Error::Unshown`].
 ///
 /// Asked of a form a rule about syntax writes as much as of one written,
 /// so no template brings a retired form back.
@@ -585,6 +586,9 @@ pub(crate) fn unwritten(form: &Syntax) -> Option<Error> {
             return Some(error);
         }
         return (!is_command(form)).then(|| Error::Bare(form.to_string()));
+    }
+    if super::ask::shows_nothing(form) {
+        return Some(Error::Unshown(form.to_string()));
     }
     let word = form.applies()?;
     match word {

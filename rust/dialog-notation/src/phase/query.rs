@@ -160,9 +160,9 @@ impl Concluded {
 fn blank(value: &Syntax) -> bool {
     match value {
         Syntax::Blank => true,
-        Syntax::Map(entries) if !crate::select::is_empty_set(value) => {
-            entries.iter().any(|(key, value)| blank(key) || blank(value))
-        }
+        Syntax::Map(entries) if !crate::select::is_empty_set(value) => entries
+            .iter()
+            .any(|(key, value)| blank(key) || blank(value)),
         Syntax::Tuple(items) => items.iter().any(blank),
         _ => false,
     }

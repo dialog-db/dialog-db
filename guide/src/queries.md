@@ -280,6 +280,8 @@ An `unless` takes one fact, and that fact may say several things of its entity. 
 
 Two facts in one `unless` are refused, and the error shows both spellings to choose from.
 
+A query is the rule it would be, so an `unless` takes no record or list apart in either: `(unless (?x :shop/place {:city "Oslo"}))` is refused, and the error shows what to write, `(?place = {:city "Oslo"}) (unless (?x :shop/place ?place))`, or a rule to ask for it in.
+
 Absence is only well defined once everything that could be there has been derived. Usually that is easy: Dialog derives what a rule tests in full before running the rule. It stops being possible when rules form a loop through such a test, where a rule tests for the absence of something that depends on what the rule itself deduces. No single author has to write that loop. Alice and Bob can each write rules that are fine alone and close a loop when their replicas merge.
 
 Dialog refuses a commit that closes such a loop, with an error that names the attributes on it and the test. It cannot refuse what arrives by sync. There it sets one rule of the loop aside instead, and evaluates the rest. It picks the rule stored last. Last goes by the commits that stored the rules, not by when they reached a replica, so every replica picks the same one. So replicas with the same history set aside the same rule and agree on every answer. A rule that is set aside comes back by itself once the loop is broken, and a question can ask which rules are set aside by reading `dialog.rule/quarantined`.

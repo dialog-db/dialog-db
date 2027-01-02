@@ -1156,20 +1156,14 @@ fn concludes(head: &Syntax) -> bool {
 }
 
 /// Whether the first record of one entry after `...` in `tree` stands in a fact
-/// a condition of it reads, and not in what the form concludes or shows.
+/// a condition of it reads, and not in what the form concludes.
 fn keyed_read(tree: &Syntax, words: &Words) -> bool {
     let refused = |part: &Syntax| {
         let read = crate::view::shape::spread::written(part);
         matches!(read, Err(ShapeError::Keyed { .. }))
     };
-    let head = match (tree.applies(), tree.operand()) {
-        (Some("select"), Some(operand)) => operand.items.first(),
-        _ => None,
-    };
     let premises = premises_of(tree, &|word| words.builtin(word).is_some()).unwrap_or_default();
-    !head.is_some_and(refused)
-        && (premises.iter())
-            .any(|premise| super::formula_parts(premise).is_none() && refused(premise))
+    (premises.iter()).any(|premise| super::formula_parts(premise).is_none() && refused(premise))
 }
 
 /// The premises of the form `tree`: a select's items, its head among them, and
@@ -1178,7 +1172,9 @@ fn premises_of(tree: &Syntax, display: &dyn Fn(&str) -> bool) -> Option<Vec<Synt
     let operand = tree.operand()?;
     let premises: Vec<Syntax> = match tree.applies() {
         Some(ASK) => operand.items.clone(),
-        Some(WHILE | "deduce" | "induce") if operand.items.first().is_some_and(concludes) => {
+        Some(WHILE | QUERY | "deduce" | "induce")
+            if operand.items.first().is_some_and(concludes) =>
+        {
             operand.items.get(1..).unwrap_or_default().to_vec()
         }
         // An effect's head is a premise, and so is each part of its
@@ -1201,7 +1197,7 @@ fn premises_of(tree: &Syntax, display: &dyn Fn(&str) -> bool) -> Option<Vec<Synt
         }
         // The map form, `(deduce {:when #{…} :assert #{…}})`: the
         // members of its `:when`.
-        Some(WHILE | "deduce" | "induce") => match when_of(operand) {
+        Some(WHILE | QUERY | "deduce" | "induce") => match when_of(operand) {
             Some(Syntax::Map(members)) => {
                 members.iter().map(|(_, member)| member.clone()).collect()
             }
@@ -1228,7 +1224,7 @@ fn unmarked(tree: &mut Syntax, display: &dyn Fn(&str) -> bool) {
     let of_a_fact = operand.items.first().is_some_and(concludes);
     match word.as_deref() {
         Some(ASK) => operand.items.iter_mut().for_each(read),
-        Some(WHILE | "deduce" | "induce") if of_a_fact => {
+        Some(WHILE | QUERY | "deduce" | "induce") if of_a_fact => {
             operand.items.iter_mut().skip(1).for_each(read);
         }
         Some(EFFECT) if operand.items.first().is_some_and(is_fact) => {
@@ -1237,7 +1233,7 @@ fn unmarked(tree: &mut Syntax, display: &dyn Fn(&str) -> bool) {
                 .filter(|part| !writes(part))
                 .for_each(read);
         }
-        Some(WHILE | "deduce" | "induce") => {
+        Some(WHILE | QUERY | "deduce" | "induce") => {
             let when = match operand.terms.contains_key("when") {
                 true => operand.terms.get_mut("when"),
                 false => match operand.items.first_mut() {

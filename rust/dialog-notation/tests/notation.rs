@@ -3101,7 +3101,7 @@ async fn it_reads_the_tree_syntax_read_gives_as_the_quoted_form() -> Result<()> 
                  ({:text "(?t :todo/title \"x\")"} syntax-read {:tree ?f :at ?a}))"#
         )
         .await?,
-        vec!["{:a 0 :n note:1}"]
+        vec!["{:n note:1 :a 0}"]
     );
     Ok(())
 }

@@ -246,7 +246,7 @@ async fn it_keeps_a_variable_a_handler_sends_into_a_float_command() -> Result<()
 /// A peer's records and entries of `0.1` (`x:1`), of the float next to it
 /// (`x:2`), and of `0.2` (`x:3`): a read of the number `0.1` written in the
 /// record's `float` member or the entry finds `x:1` alone, in a select, a
-/// rule's body, a view, and under `unless` in a select and a view, which
+/// rule's body, a view, and under `unless` in a view and of the rule in a query, which
 /// keep the others.
 #[dialog_common::test]
 async fn it_reads_a_peers_member_by_the_number_it_holds() -> Result<()> {
@@ -276,9 +276,8 @@ async fn it_reads_a_peers_member_by_the_number_it_holds() -> Result<()> {
             ("(?p :hit/a ?n)".to_string(), &held),
             ("(?p :app/page ?h)".to_string(), &held),
             (
-                format!(
-                    "(query (deduce (my:row :my/row* [?p ?t])) (?p :app/title ?t) (unless {pattern}))"
-                ),
+                "(query (deduce (my:row :my/row* [?p ?t])) (?p :app/title ?t) (unless (?p :hit/a 1)))"
+                    .to_string(),
                 &other,
             ),
         ] {

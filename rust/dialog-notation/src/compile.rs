@@ -877,9 +877,7 @@ fn facts_of(read: &Proposition, subject: Option<&Entity>) -> Vec<AttributeQueryA
                 Pattern::Term(is @ dialog_query::Term::Constant(_)) => is.clone(),
                 _ => dialog_query::Term::var("is"),
             };
-            the.map(|the| fact(the, of, is))
-                .into_iter()
-                .collect()
+            the.map(|the| fact(the, of, is)).into_iter().collect()
         }
         Proposition::Concept(read) => {
             let given = |name: &str| match read.terms.get(name) {

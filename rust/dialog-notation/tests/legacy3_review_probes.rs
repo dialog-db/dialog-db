@@ -13,6 +13,9 @@ use anyhow::Result;
 use dialog_notation::compiler::check;
 use dialog_notation::{Analyzer, Error, Step};
 
+#[path = "support/asking.rs"]
+mod asking;
+
 #[path = "support/session.rs"]
 mod session;
 use session::Notebook;
@@ -576,7 +579,16 @@ async fn it_answers_unless_over_a_record_with_no_float_as_before() -> Result<()>
             vec!["x:3"],
         ),
     ] {
-        let (rows, _) = notebook.submit(read).await?;
+        // A rule reads the record, and the `unless` what it concludes.
+        let (before, held) = read.split_once("(unless ").unwrap_or((read, ""));
+        let held = held.strip_suffix("))").unwrap_or(held);
+        let said: &[&str] = match held.contains("?n") {
+            true => &["?p", "?n"],
+            false => &["?p"],
+        };
+        let (rule, unless) = asking::unless(held, said);
+        notebook.submit(&rule).await?;
+        let (rows, _) = notebook.submit(&format!("{before}{unless})")).await?;
         assert_eq!(subjects(&rows), expected, "{read}: {rows:?}");
     }
     Ok(())

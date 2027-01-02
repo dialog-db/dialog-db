@@ -10,6 +10,9 @@ use anyhow::Result;
 use dialog_notation::live::Live;
 use std::collections::BTreeSet;
 
+#[path = "support/asking.rs"]
+mod asking;
+
 #[path = "support/session.rs"]
 #[allow(dead_code)]
 mod session;
@@ -272,8 +275,8 @@ async fn it_parts_them_in_every_form_over_few_rows_and_many() -> Result<()> {
 /// So does a read that takes a list or a record apart, over fifteen rows, each
 /// asked by itself, and over sixteen and more, asked at once, on a replica that
 /// holds every block and on one that holds none, also where the newer value is
-/// a list or a record of the same shape. A rule holds no such premise
-/// under `unless`, so it is asked in a select, and live.
+/// a list or a record of the same shape. A query takes none apart under
+/// `unless`, as a rule does not, so a rule does and the `unless` reads that.
 #[dialog_common::test]
 async fn it_parts_the_rows_of_a_list_and_a_record_over_few_rows_and_many() -> Result<()> {
     let mut wrong = Vec::new();
@@ -291,6 +294,7 @@ async fn it_parts_the_rows_of_a_list_and_a_record_over_few_rows_and_many() -> Re
             let mut author = Notebook::on(origin.writer.clone(), origin.branch.clone())?;
             author.submit(KEPT).await?;
             let mut asked = Vec::new();
+            let mut defined = KEPT.to_string();
             for relation in [":k/p", ":k/d"] {
                 let form = format!("(?x {relation} {pattern})");
                 // A list or a record written over another replaces it, so the
@@ -299,10 +303,13 @@ async fn it_parts_the_rows_of_a_list_and_a_record_over_few_rows_and_many() -> Re
                     true => 0,
                     false => count,
                 };
-                for (form, whole) in [
-                    (form.clone(), holds),
-                    (format!("(unless {form})"), count - holds),
-                ] {
+                // A rule reads a value of any type where it says none, and the
+                // label beside the read in the query is a text.
+                let typed = form.replace("?v", "(text ?v)");
+                let (rule, unless) = asking::unless(&typed, &["?x", "?v"]);
+                author.submit(&rule).await?;
+                defined += &rule;
+                for (form, whole) in [(form, holds), (unless, count - holds)] {
                     let ask = format!(
                         "(query (deduce (my:row :my/row* [?x])) (c:1 :c/x* ?x) (c:1 :c/label* ?v) {form})"
                     );
@@ -328,7 +335,7 @@ async fn it_parts_the_rows_of_a_list_and_a_record_over_few_rows_and_many() -> Re
                 let all = author.submit(&ask).await?.0.len();
                 let (reader, branch) = origin.replica().await?;
                 let mut reader = Notebook::on(reader, branch)?;
-                reader.reopen(&[KEPT])?;
+                reader.reopen(&[&defined])?;
                 let none = reader.submit(&ask).await?.0.len();
                 let read = reader.submit(&ask).await?.0.len();
                 if [live, all, none, read] != [whole; 4] {

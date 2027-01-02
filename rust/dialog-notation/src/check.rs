@@ -547,7 +547,7 @@ fn check_taken(analyzer: &Analyzer, parsed: crate::parse::Parsed) -> Checked {
                 rules
                     .entry(*origin)
                     .or_default()
-                    .extend(crate::relate::rules(&compiled));
+                    .extend(crate::relate::rules(&compiled, trees.get(*origin)));
                 checked
                     .diagnostics
                     .extend(warned(&compiled, &trees, *origin));
@@ -1446,7 +1446,7 @@ fn read_forms(
         let mut rules: BTreeMap<usize, BTreeSet<dialog_corpus::Entity>> = BTreeMap::new();
         for (origin, _, steps) in &compiled {
             let of = rules.entry(*origin).or_default();
-            of.extend(crate::relate::rules(steps));
+            of.extend(crate::relate::rules(steps, trees.get(*origin)));
         }
         let defined = checked.defined(rules, &analysis.repeats);
         let (said, diagnostics) =

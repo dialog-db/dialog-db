@@ -223,8 +223,8 @@ async fn the_rows_of_a_wider_pattern_are_given_once() -> Result<()> {
             "(query (deduce (my:row :my/row* {:t ?t :g ?g})) (?t :todo/tag* ?g) (app/over ?t))",
             &[
                 r#"{:g "a" :t t:1}"#,
-                r#"{:g "b" :t t:1}"#,
                 r#"{:g "a" :t t:2}"#,
+                r#"{:g "b" :t t:1}"#,
             ],
         ),
         (
@@ -276,17 +276,14 @@ async fn a_pattern_takes_one_form() -> Result<()> {
     let many: String = (0..7).map(|at| format!(" (app/over ?t{at})")).collect();
     let many = format!("(query (deduce (my:row :my/row* [?t0 ?x])) (?t0 :todo/title ?x){many})");
     for (ask, why) in [
-        (
-            "(?t :todo/title (app/over ?t))",
-            "it is what is asked",
-        ),
+        ("(?t :todo/title (app/over ?t))", "it is what is asked"),
         (
             "(query (deduce (my:row :my/row* {:t ?t :most (max ?n)})) (?t :todo/size ?n) (app/over ?t))",
-            "gathers its rows in its head",
+            "gathers in what it concludes",
         ),
         (
             "(query (deduce (my:row :my/row* {:t ?t :x ?x})) (?t :todo/title ?x) (?t :todo/size (app/over ?t)))",
-            "no premise of a select",
+            "no premise of a rule",
         ),
         (many.as_str(), "past the limit of 64 rules"),
     ] {

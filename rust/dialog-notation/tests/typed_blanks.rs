@@ -155,8 +155,9 @@ async fn it_leaves_out_what_a_typed_blank_matches() -> Result<()> {
         if fact.contains("{?k") || fact.contains("{_") || fact.matches(" :m/").count() > 1 {
             continue;
         }
-        let text =
-            format!("(query (deduce (my:row :my/row* [?x ?v])) (?x :m/b* ?v) (unless {fact}))");
+        let (rule, unless) = asking::unless(fact, &["?x"]);
+        notebook.submit(&rule).await?;
+        let text = format!("(query (deduce (my:row :my/row* [?x ?v])) (?x :m/b* ?v) {unless})");
         let left: Vec<&str> = ["t:1", "t:2"]
             .into_iter()
             .filter(|entity| !expected.contains(entity))
@@ -336,9 +337,10 @@ async fn it_reads_an_empty_value_as_a_value_beside_a_blank() -> Result<()> {
             if read.contains("{_") {
                 continue;
             }
-            let select = format!(
-                "(query (deduce (my:row :my/row* [?x ?n])) (?x :m/b* ?n) (unless (?x {read})))"
-            );
+            let (rule, unless) = asking::unless(&format!("(?x {read})"), &["?x"]);
+            stored.submit(&rule).await?;
+            let select =
+                format!("(query (deduce (my:row :my/row* [?x ?n])) (?x :m/b* ?n) {unless})");
             let answered = rows(&mut stored, &select).await?;
             assert_eq!(entities(&answered), ["t:2"], "{select}");
         }

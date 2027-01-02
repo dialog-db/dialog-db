@@ -589,9 +589,19 @@ pub(super) fn unquoted(kind: Option<&Type>, value: &Syntax) -> Option<Error> {
             };
             unquoted(kind, value)
         }),
+        // What a word gathers is of a type no claim says.
+        Syntax::Application(_, operand)
+            if value.applies().is_some_and(|word| GATHERS.contains(&word)) =>
+        {
+            (operand.items.iter().chain(operand.terms.values()))
+                .find_map(|held| unquoted(None, held))
+        }
         _ => None,
     }
 }
+
+/// The words that gather what a head concludes.
+const GATHERS: [&str; 5] = ["list", "count", "distinct", "max", "min"];
 
 /// The key type of a positional relation, `{position entity}`.
 pub const POSITION: &str = "position";

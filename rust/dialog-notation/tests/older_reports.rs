@@ -35,7 +35,12 @@ use spellings::orders;
 fn subjects(rows: &[String]) -> BTreeSet<String> {
     rows.iter()
         .map(row::value)
-        .filter_map(|row| row.trim_start_matches(['(', '[']).split(' ').next().map(str::to_string))
+        .filter_map(|row| {
+            row.trim_start_matches(['(', '['])
+                .split(' ')
+                .next()
+                .map(str::to_string)
+        })
         .collect()
 }
 

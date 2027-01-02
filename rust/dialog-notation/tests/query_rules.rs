@@ -150,7 +150,7 @@ const ANSWERED: &[(&str, &[&str])] = &[
         &[r#"(list:a :list/item* {"a" p:1})"#],
     ),
     (
-        "(query (deduce (?l :my/people [... {?at ?p}]))
+        "(query (deduce (?l :my/people (list ?p :by ?at)))
             (?l :list/item* {_ _}) (?l :list/item* {?at ?p}))",
         &["(list:a :my/people [p:1 p:2])"],
     ),

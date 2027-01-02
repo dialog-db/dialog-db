@@ -12,6 +12,9 @@ use dialog_notation::{Error, Step, Syntax, read};
 mod asking;
 use asking::asking;
 
+#[path = "support/row.rs"]
+mod row;
+
 #[path = "support/session.rs"]
 mod session;
 use session::Notebook;
@@ -94,8 +97,13 @@ fn forms(unless: &str) -> [(&'static str, String, String); 5] {
 fn subjects(report: &[String]) -> BTreeSet<String> {
     report
         .iter()
-        .filter_map(|row| row.trim_start_matches(['(', '[']).split([' ', ']']).next())
-        .map(str::to_string)
+        .map(row::value)
+        .filter_map(|row| {
+            row.trim_start_matches(['(', '['])
+                .split([' ', ']'])
+                .next()
+                .map(str::to_string)
+        })
         .collect()
 }
 

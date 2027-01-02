@@ -413,7 +413,7 @@ mod from_branch {
                 asked: asked_for,
             }));
         }
-        let draws = |tree: &Syntax| matches!(tree.applies(), Some("concept" | "select"));
+        let draws = |tree: &Syntax| matches!(tree.applies(), Some("concept" | crate::syntax::ASK));
         let whole = |tree: &Syntax| tree.applies() == Some("concept") || selected(tree).is_some();
         let only_draws = trees.iter().all(draws) && checked.analyzed().iter().all(whole);
         let (mut with, said) = read.within(|| kept_by(&found, analyzer, only_draws));

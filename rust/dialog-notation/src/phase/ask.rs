@@ -38,6 +38,18 @@ pub(crate) fn stands_alone(form: &Syntax) -> bool {
     is_fact(form) && !super::subjectless(form) && sends() != Some(true) || is_resolver(form)
 }
 
+/// Whether `form` is a condition that is no fact, which shows nothing by itself:
+/// a formula, a type or an `unless`. What a name is the first part of is a use
+/// of that, and a pick that says what a fact does not is no form at all.
+pub(crate) fn shows_nothing(form: &Syntax) -> bool {
+    let named =
+        matches!(form, Syntax::Application(first, _) if matches!(**first, Syntax::Reference(_)));
+    let pick = |name: &str| super::primitive::Selector::of(name).is_some();
+    !named && formula_parts(form).is_some_and(|(_, name, _)| !pick(name))
+        || super::typed(form).is_some()
+        || form.applies() == Some("unless")
+}
+
 /// The fact that `form`, as [`crate::rule::take`] leaves it, asks for by itself,
 /// where that says neither a variable nor `_`: all it asks is whether it holds.
 #[cfg(feature = "repository")]
@@ -296,16 +308,7 @@ fn lowered(
     };
     let answered = super::answer::head(tree).is_some();
     if !answered && !is_fact(&first) && !is_resolver(&first) {
-        // A premise that is no fact shows nothing; any other form is none, and
-        // so is a pick that says what a fact does not.
-        let pick = |name: &str| super::primitive::Selector::of(name).is_some();
-        let premise = formula_parts(&first).is_some_and(|(_, name, _)| !pick(name))
-            || super::typed(&first).is_some()
-            || first.applies() == Some("unless");
-        let error = match premise {
-            true => Error::Unshown(first.to_string()),
-            false => Error::Unknown(first.to_string()),
-        };
+        let error = Error::Unknown(first.to_string());
         return Err((vec![Segment::Item(0)], error).into());
     }
     // `(?def :syntax ?form)` reports what it asks, so the head is

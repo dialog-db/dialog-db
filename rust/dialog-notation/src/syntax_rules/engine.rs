@@ -2688,6 +2688,10 @@ impl Rules {
         walk.several |= expansions.len() > 1;
         for (at, (mut made, rule)) in expansions.into_iter().enumerate() {
             named_apart(&mut made, || walk.tag(written, "", count))?;
+            // By itself it asks for the fact, whole as an author writes it.
+            if let Some(fact) = phase::read::one_fact(&made) {
+                made = fact;
+            }
             let mut next = Chain {
                 form: made,
                 place: chain.place.clone(),
@@ -2869,9 +2873,8 @@ impl Rules {
             .clone();
         named_apart(&mut made, || walk.tag(written, &place, count))?;
         // A fact asked for by itself is compiled as it is written, one of
-        // several relations whole, and no set stands for its facts: also where
-        // the whole form is a macro's use, which asks what it comes to.
-        if (path.is_empty() || walk.forms[within].applies() == Some(ASK))
+        // several relations whole, and no set stands for its facts.
+        if walk.forms[within].applies() == Some(ASK)
             && let Some(fact) = phase::read::one_fact(&made)
         {
             made = fact;
@@ -3027,7 +3030,8 @@ impl Rules {
     fn standing(&self, form: &Syntax) -> Vec<Syntax> {
         let mut standing = Vec::new();
         for core in self.cores(&as_kept(form)).unwrap_or_default() {
-            if !matches!(phase::Core::read(&core), Ok(Some(_))) {
+            // A query is a rule in all but that it is not kept.
+            if core.applies() != Some(QUERY) && !matches!(phase::Core::read(&core), Ok(Some(_))) {
                 continue;
             }
             let mut found = Vec::new();

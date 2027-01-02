@@ -228,9 +228,9 @@ async fn it_answers_one_body_alike_in_every_form_and_order() -> Result<()> {
                 values.sort();
                 concluded.push((format!("{form} {body}"), values));
             }
-            let left = format!(
-                "(query (deduce (my:row :my/row* [?p])) (?p :c/go _) (unless (?p :o/concept{at}* {{:v _}})))"
-            );
+            let (rule, unless) = asking::unless(&format!("(?p :o/concept{at}* {{:v _}})"), &["?p"]);
+            notebook.submit(&rule).await?;
+            let left = format!("(query (deduce (my:row :my/row* [?p])) (?p :c/go _) {unless})");
             let left = subjects(&notebook.submit(&left).await?.0);
             all.push((
                 format!("unless {body}"),

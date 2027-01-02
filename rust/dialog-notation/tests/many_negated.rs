@@ -341,9 +341,9 @@ fn random_facts(rng: &mut Rng, things: usize) -> String {
 
 /// The premises of a program: those that hold, and one or two `unless`
 /// asked of the rows they give, and what a concept over them shows. An
-/// `unless` of a record or of a key is of several premises, which a select
-/// takes and a rule refuses: `selects` says whether to write them.
-fn random_premises(rng: &mut Rng, selects: bool) -> (String, String, String) {
+/// `unless` of a record or of a key is the `unless` of a rule that takes it
+/// apart, which the last text defines: `apart` says whether to write them.
+fn random_premises(rng: &mut Rng, apart: bool) -> (String, String, String, String) {
     let layer = rng.one(&["", "", " :in _", " :in ?l", " :in ?l", " :in :session"]);
     let layered = layer == " :in ?l";
     let mut premises = vec![format!("(?x :h/n ?v{layer})")];
@@ -374,6 +374,7 @@ fn random_premises(rng: &mut Rng, selects: bool) -> (String, String, String) {
         premises.push(format!("(?v = {})", rng.one(&["3", "3", "1.0", "-1"])));
     }
     let mut dropping = Vec::new();
+    let mut rules = String::new();
     for _ in 0..1 + rng.below(2) {
         let (is, other) = (rng.one(&terms), rng.one(&terms));
         let layer = match layered {
@@ -386,7 +387,19 @@ fn random_premises(rng: &mut Rng, selects: bool) -> (String, String, String) {
         } else {
             layer
         };
-        let read = match rng.below(if selects { 12 } else { 6 }) {
+        // What a rule concludes of it says one variable.
+        let mut words = is.split([' ', '(', ')']);
+        let said = words.find(|word| word.starts_with('?'));
+        let other = match said {
+            Some(_) if other.contains('?') => "_",
+            _ => other,
+        };
+        let said = (said.or(other
+            .split([' ', '(', ')'])
+            .find(|word| word.starts_with('?'))))
+        .into_iter();
+        let said: Vec<&str> = ["?x"].into_iter().chain(said).collect();
+        let read = match rng.below(if apart { 12 } else { 6 }) {
             0 | 1 => format!("(?x :h/m* {is}{layer})"),
             2 => format!("(?x :h/d* {is}{layer})"),
             3 => format!("(?x :h/e* {is})"),
@@ -394,11 +407,27 @@ fn random_premises(rng: &mut Rng, selects: bool) -> (String, String, String) {
             5 => format!("(?x :h/p {is}{named})"),
             6 | 7 => format!("(?x :h/pair {{:a {is} :b {other}}})"),
             8 | 9 => format!("(?x :h/part {{:a {is} :b {other}}})"),
-            _ => format!("(?x :h/log* {{\"k\" {is}}}{layer})"),
+            _ => format!(
+                "(?x :h/log* {{\"k\" {is}}}{})",
+                if layer.contains('?') { "" } else { layer }
+            ),
         };
-        dropping.push(format!("(unless {read})"));
+        let said: Vec<&str> = said
+            .into_iter()
+            .filter(|name| read.contains(name))
+            .collect();
+        let (rule, unless) = asking::unless(&read, &said);
+        if !rules.contains(&rule) {
+            rules += &rule;
+        }
+        dropping.push(unless);
     }
-    (premises.join(" "), dropping.join(" "), shows.join(" "))
+    (
+        premises.join(" "),
+        dropping.join(" "),
+        shows.join(" "),
+        rules,
+    )
 }
 
 /// Random programs over random facts: what the rows are asked together, the
@@ -414,7 +443,8 @@ async fn it_drops_the_same_of_random_rows_asked_at_once_and_one_by_one() -> Resu
         notebook.submit(&random_facts(&mut rng, things)).await?;
         for nth in 0..8 {
             let selects = nth % 2 == 0;
-            let (premises, unless, shows) = random_premises(&mut rng, selects);
+            let (premises, unless, shows, rules) = random_premises(&mut rng, selects);
+            notebook.submit(&rules).await?;
             let mut ask = format!("{premises} {unless}");
             let mut all = premises.clone();
             if !selects {

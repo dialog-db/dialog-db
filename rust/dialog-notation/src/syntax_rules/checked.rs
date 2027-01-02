@@ -399,7 +399,7 @@ fn passes_on_anew(checked: &Checked, at: usize, held: &BTreeSet<Entity>) -> bool
     let steps = checked.steps.iter().zip(&checked.step_forms);
     let of_form = steps.filter(|(_, form)| **form == at);
     let steps: Vec<Step> = of_form.map(|(step, _)| step.clone()).collect();
-    passes && crate::relate::rules(&steps).any(|rule| !held.contains(&rule))
+    passes && crate::relate::rules(&steps, None).any(|rule| !held.contains(&rule))
 }
 
 /// A tag is a call, but where no rule knows it the author needs the

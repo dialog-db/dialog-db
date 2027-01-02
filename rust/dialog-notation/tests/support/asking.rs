@@ -135,3 +135,27 @@ fn forms(text: &str) -> Vec<&str> {
 fn hashed(text: &str, from: Option<usize>, at: usize) -> bool {
     from.is_some_and(|from| matches!(&text[from..at], "#" | "`" | "'"))
 }
+
+/// `(unless read)` where `read` takes a value apart, as a rule and a query say
+/// it: `read` in a rule of its own, and the `unless` of what that concludes of
+/// the variables `said`, its subject the first. A `read` that takes nothing
+/// apart is the `unless` of it alone.
+pub fn unless(read: &str, said: &[&str]) -> (String, String) {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let parts = forms(inside(read));
+    if !parts.iter().any(|part| part.starts_with(['{', '['])) {
+        return (String::new(), format!("(unless {read})"));
+    }
+    let mut of = DefaultHasher::new();
+    (read, said).hash(&mut of);
+    let name = format!("apart/r{:x}", of.finish());
+    let (subject, value) = match said {
+        [subject] => (subject, "true".to_string()),
+        [subject, value] => (subject, value.to_string()),
+        _ => panic!("{said:?} names a subject and a value or none"),
+    };
+    let rule = format!(
+        "(concept :{name} :the xyz.{name} :as any) (rule (deduce ({subject} :{name}* {value})) {read})"
+    );
+    (rule, format!("(unless ({subject} :{name}* {value}))"))
+}

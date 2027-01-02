@@ -73,7 +73,7 @@ fn rules(text: &str) -> Result<Vec<String>> {
 /// The refusals of `text`, each with the text it is said at.
 fn refused(text: &str) -> Result<Vec<(Error, String)>> {
     let checked = check(&analyzer()?, text);
-    assert!(checked.steps().is_empty(), "nothing of it is kept");
+    assert!(checked.steps().is_empty(), "nothing of it is kept: {text}");
     Ok(checked
         .refusals()
         .filter_map(|said| {

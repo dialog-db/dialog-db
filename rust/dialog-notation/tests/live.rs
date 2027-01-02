@@ -555,9 +555,10 @@ async fn it_takes_off_the_overlay_what_it_laid_when_the_last_holder_goes() -> Re
 
     // A rule of the select laid by someone else before it stands.
     let theirs = pairs
-        .rule
-        .clone()
-        .ok_or_else(|| anyhow::anyhow!("a select with a rule"))?;
+        .rules()
+        .last()
+        .cloned()
+        .ok_or_else(|| anyhow::anyhow!("a query with a rule"))?;
     overlay.assert(theirs)?;
     let with_theirs = overlay.len();
     let standing = live.standing(&pairs)?;

@@ -98,10 +98,7 @@ async fn it_refuses_the_older_concept_head_and_its_reads_and_writes() -> Result<
         ),
     ] {
         let refusal = refused(case, TITLES).await?;
-        assert!(
-            is_none(&refusal, unknown),
-            "{case}: {refusal:?}"
-        );
+        assert!(is_none(&refusal, unknown), "{case}: {refusal:?}");
     }
     Ok(())
 }
@@ -150,10 +147,7 @@ async fn it_refuses_the_labelled_attribute_line() -> Result<()> {
         ),
     ] {
         let refusal = refused(case, TITLES).await?;
-        assert!(
-            is_none(&refusal, unknown),
-            "{case}: {refusal:?}"
-        );
+        assert!(is_none(&refusal, unknown), "{case}: {refusal:?}");
     }
     Ok(())
 }
@@ -267,10 +261,7 @@ async fn it_refuses_prefix_formulas_and_unequal() -> Result<()> {
             "(query (deduce (my:row :my/row* [?t ?n])) (?t :todo/count ?n) (?t :todo/title ?x) {formula})"
         );
         let refusal = refused(&case, TITLES).await?;
-        assert!(
-            is_none(&refusal, formula),
-            "{case}: {refusal:?}"
-        );
+        assert!(is_none(&refusal, formula), "{case}: {refusal:?}");
     }
     // An operator where a term stands is no formula, as any call is not.
     for (operator, call) in [("+", "(+ ?n 1)"), ("frob", "(frob ?n)")] {
@@ -309,10 +300,7 @@ async fn it_refuses_the_labelled_position() -> Result<()> {
         TITLES,
     )
     .await?;
-    assert!(
-        is_none(&refusal, formula),
-        "{refusal:?}"
-    );
+    assert!(is_none(&refusal, formula), "{refusal:?}");
     Ok(())
 }
 
@@ -325,10 +313,7 @@ async fn it_refuses_id() -> Result<()> {
         TITLES,
     )
     .await?;
-    assert!(
-        is_none(&refusal, formula),
-        "{refusal:?}"
-    );
+    assert!(is_none(&refusal, formula), "{refusal:?}");
     Ok(())
 }
 

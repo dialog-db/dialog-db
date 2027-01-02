@@ -764,6 +764,15 @@ async fn it_reads_a_record_alike_with_a_backtick_and_without() -> Result<()> {
         let select = |premises: &str| {
             format!("(query (deduce (my:row :my/row* [?x])) (?x :t/word _) {premises})")
         };
+        if marked.starts_with("(unless") {
+            // A query is the rule it would be, which takes nothing apart there.
+            for written in [marked, bare] {
+                let refused = answers(&mut notebook, &select(written)).await;
+                let refused = format!("{:#}", refused.err().expect("a refusal"));
+                assert!(refused.contains("under `unless`"), "{refused}");
+            }
+            continue;
+        }
         let rows = answers(&mut notebook, &select(marked)).await?;
         assert_eq!(rows.len(), found, "{marked}: {rows:?}");
         assert_eq!(rows, answers(&mut notebook, &select(bare)).await?);

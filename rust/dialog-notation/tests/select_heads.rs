@@ -508,11 +508,11 @@ async fn it_refuses_a_head_that_no_answer_fills() -> Result<()> {
         ),
         (
             "(query (deduce (my:row :my/row* {:x ?z})) (?i :g/name _))",
-            "says ?z",
+            "do not bind what its head concludes under ?z",
         ),
         (
             "(query (deduce (my:row :my/row* [{:x ?i :x 1}])) (?i :g/name _))",
-            "says the key :x twice",
+            "names key String(\"x\") more than once",
         ),
         (
             r#"(query (deduce (my:row :my/row* {:x ?i "x" 1})) (?i :g/name _))"#,

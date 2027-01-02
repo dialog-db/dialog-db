@@ -323,12 +323,22 @@ async fn it_answers_of_a_member_what_it_answers_of_a_plain_value() -> Result<()>
                             .replace('R', relation)
                             .replace('<', open)
                             .replace(">)", &format!("{close})"));
+                        // Under `unless` a rule takes the record apart.
+                        let read = match read.split_once("(unless ") {
+                            Some((before, held)) => {
+                                let held = held.strip_suffix(')').unwrap_or(held);
+                                let (rule, unless) = asking::unless(held, &["?x"]);
+                                notebook.submit(&rule).await?;
+                                format!("{before}{unless}")
+                            }
+                            None => read,
+                        };
                         let select = said(&mut notebook, &asking(&read)).await;
                         said_of.push((
-                            format!("{read} select"),
+                            format!("{relation} {at} select"),
                             select.replace("{:m ", "").replace('}', ""),
                         ));
-                        // A rule does not take a pattern under `unless`.
+                        // The rule above is what a rule takes there.
                         if read.contains("unless") {
                             continue;
                         }
