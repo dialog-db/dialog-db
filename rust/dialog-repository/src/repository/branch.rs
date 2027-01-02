@@ -1,6 +1,7 @@
 use super::archive::routes::Tracked;
 use super::memory::Cell;
 use crate::rules::SharedRuleCache;
+use crate::rules::error::{Hydrated, RuleError};
 use crate::{CacheBudget, Ephemeral, RemoteFallback, ResolveError, Revision};
 use dialog_capability::Provider;
 use dialog_common::Blake3Hash as NodeHash;
@@ -17,6 +18,7 @@ use dialog_capability::{Capability, Did, Subject};
 use dialog_corpus::Changes;
 use dialog_corpus::DialogCorpusError;
 use dialog_corpus::Entity;
+use dialog_corpus::Value;
 use dialog_corpus::history::{
     CausalityCache, ContextCache, RecordCache, RevisionRecord, TreeHistory, Version,
 };
@@ -24,6 +26,7 @@ use dialog_corpus::history::{HistoryError, Origin};
 use dialog_corpus::tree::{CorpusCache, SpillCache};
 use dialog_corpus::{Exporter, Importer};
 use dialog_effects::authority::{Operator, OperatorExt as _};
+use dialog_query::DeductiveRule;
 use dialog_query::query::Application;
 use futures_util::lock::{Mutex as AsyncMutex, MutexGuard as AsyncMutexGuard};
 use std::collections::HashMap;
@@ -1226,6 +1229,20 @@ impl Branch {
 
     pub(crate) fn rule_cache(&self) -> SharedRuleCache {
         self.rule_cache.clone()
+    }
+
+    /// The rule that `body` is, a value this branch holds as the definition of
+    /// `entity`; or why it is none that deduces here. A read of the branch
+    /// compiles the same rules, and each is compiled once for both, and for
+    /// every branch of an environment. Whether the branch holds it is for the
+    /// caller to know.
+    pub fn rule_of(&self, entity: &Entity, body: &Value) -> Result<DeductiveRule, RuleError> {
+        match self.rule_cache.judged(entity, body)? {
+            Hydrated::Deductive(rule) => Ok(rule),
+            _ => Err(RuleError::Undecodable {
+                reason: "it is not a rule that deduces".into(),
+            }),
+        }
     }
 
     /// A shared handle to this branch's deductive-rule plan cache.
