@@ -231,6 +231,32 @@ What this changes for you:
 Why: each step of a plan looked at every premise again, where it had changed
 what a few of them wait for.
 
+### A page composed of views is checked without doing its work several times
+
+[#2864](https://github.com/dialog-db/dialog-db/pull/2864).
+
+Before a page is drawn, the check compiles every view it places, each after
+those inside it. A view composed of many did the same work several times: the
+queries of each level were compiled into rules nobody asked, every inner view was
+laid out as if it were drawn alone, rules that were equal were written out to be
+compared, and the engine and the notation each compiled a stored rule for
+themselves. Each of these is done once now, or not at all.
+
+What this changes for you:
+
+- A page composed of views shows sooner after a start. With Tonk's pages composed
+  so, the list of 13 spaces shows after 1,848 ms for 2,130, and the settings
+  after 1,871 for 2,188. Made of nested displays instead, the list shows after
+  1,611 and the settings are whole no sooner. For pages of nested
+  displays no gain was measured.
+- `Branch::rule_of(entity, body)` is new: the rule that a stored definition is,
+  compiled once for its caller and for the reads of the branch.
+- Nothing else: the same answers and refusals, no more waves of fetches, and no
+  stored form changes.
+
+Why: a page composed of views should not cost more than the same page made of
+nested displays, or nobody can compose one.
+
 ### A page that is opened again reads none of its stored rules anew
 
 [#2858](https://github.com/dialog-db/dialog-db/pull/2858), for [#2856](https://github.com/dialog-db/dialog-db/issues/2856).

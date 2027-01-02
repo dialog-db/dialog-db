@@ -299,8 +299,8 @@ async fn it_draws_a_view_another_program_stored() -> Result<()> {
     draws_a_stored_view(&branch, &env).await
 }
 
-/// A page of many views reads each stored rule once where it is opened first,
-/// and none where it is opened again: to read a rule takes as long as to
+/// A page of many views reads each stored rule once where a program opens it
+/// first, and none where it is opened again: to read a rule takes as long as to
 /// compile it, and a page is opened far more often than its views change.
 #[dialog_common::test]
 async fn it_reads_no_rule_of_a_page_that_is_opened_again() -> Result<()> {
@@ -329,13 +329,20 @@ async fn it_reads_no_rule_of_a_page_that_is_opened_again() -> Result<()> {
     let page = format!("(view/html (?l :list/view [:section{placed}]) {reads})");
     author.write(&page).await?;
 
+    // What the engine compiled for the author is let go, as in a program that
+    // starts.
+    drop(author);
+    env.caches().clear();
+    peer.caches().clear();
+    let branch = repo.branch("main").open().perform(&env).await?;
     let counted = async || -> Result<usize> {
         let reader = Program::open(&branch, &env).await?;
         let before = definitions_lowered();
         reader.subscribed(SHOWN).await?;
         Ok(definitions_lowered() - before)
     };
-    // The views, the page and the plain rule.
+    // The views, the page and the plain rule, each once for the engine and the
+    // check.
     assert_eq!(counted().await?, VIEWS + 2);
     assert_eq!(counted().await?, 0);
     Ok(())
