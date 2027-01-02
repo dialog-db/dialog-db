@@ -210,7 +210,7 @@ Only a program that uses the Rust API meets these:
 
 ### A row that moves keeps the focus of whoever is working in it
 
-[#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM), for [#2867](https://github.com/dialog-db/dialog-db/issues/2867).
+[#2868](https://github.com/dialog-db/dialog-db/pull/2868), for [#2867](https://github.com/dialog-db/dialog-db/issues/2867).
 
 In a list in the order of a value, `... {?name ?row}`, an item that is renamed
 may move. The page's applier (`applier.js`) took its row out of the page and put
