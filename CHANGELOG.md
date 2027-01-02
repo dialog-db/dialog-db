@@ -501,6 +501,10 @@ read row by row.
 
 #### Compatibility and migration
 
+- **A record read out of a set** (#PRNUM). Nothing stored is rewritten. A rule that
+  was stored with `{:a ?x}` in `collection-member` takes the members that hold
+  nothing else, as before, on every release; one saved now says `... _` there, which
+  an earlier build of this release reads the same.
 Nothing stored is rewritten, and no result differs.
 
 ### Breaking: what a recursion concludes from a relation of one value comes from the value a read gives
@@ -1190,6 +1194,33 @@ What this changes for you:
   link another rule derives read as before.
 
 Why: the value says nothing of the row, so what has it is the same for each.
+
+### What is read out of a set is read as a fact is, and a condition makes the set a head makes
+
+[#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM)
+
+A record in what a formula gives takes one that holds more, as the record a fact is
+read through does: `(?tags collection-member {:name ?name})` takes the member
+`{:name "new" :by "ann"}`. And `(?all = #{"new" ... ?names})` is the set that a head
+`#{"new" ... ?names}` is, where `?names` holds a tuple too.
+
+What this changes for you:
+
+- A rule with `{:name ?name}` in `collection-member` took a member with that key and no
+  other, where a `select` took one that held more. Both take more now. To read one
+  that holds no other key, name the member: `(?tags collection-member ?tag)
+  (?tag = {:name ?name})`.
+- A rule already stored keeps its meaning. Written again from the same text, it is
+  another rule, stored with `... _` in the record. Uninstall the old one, which is
+  shown as it is stored.
+- `(?all = #{9 ... ?names})`, where nothing else reads `?all`, answered nothing for a
+  `?names` that holds a tuple. This is of rules already stored too. Where `?all` is
+  read, what `...` takes of it is a set, as before.
+- The refusal of a set pattern shows its parts as they are written, `{:a ?x}`. It
+  showed `??x`.
+
+Why: whether a record was read from a fact or out of a set, and whether a set stands
+in a head or in a condition, should not change what the same text means.
 
 ### `#{?a ?b}` in a condition reads a set of two
 

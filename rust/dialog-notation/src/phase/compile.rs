@@ -2057,7 +2057,7 @@ pub(crate) fn engine_premise(premise: &Premise) -> Result<Syntax, Error> {
                 engine if ENGINE_FORMULAS.iter().any(|(known, _)| *known == engine) => {
                     let mut parts: BTreeMap<String, Syntax> =
                         record(&format!("`{engine}`"))?.into_iter().collect();
-                    parts.insert("is".into(), output.clone());
+                    parts.insert("is".into(), super::defined::given(engine, output));
                     let items = match input {
                         Syntax::Map(_) => Vec::new(),
                         single => vec![single.clone()],
