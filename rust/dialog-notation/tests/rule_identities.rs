@@ -96,7 +96,7 @@ const HAND_WRITTEN: &str = r#"(concept :list/rows :the app.list/rows :as any)
                    (?list :list/item {?position ?todo})
                    (?todo :todo/title ?title :todo/status ?status)
                    (?row = [:li [:span ?status] ?title])}
-         :assert #{(?list :list/rows [... {?position ?row}])}})
+         :assert #{(?list :list/rows (list ?row :by ?position))}})
 (concept :todo/remove :the app.todo/remove :as {:list entity :position text})
 (induce {:when    #{(_ :todo/remove! {:list ?list :position ?position})
                     (?list :list/item {?position ?todo})}

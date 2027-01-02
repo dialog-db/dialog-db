@@ -194,7 +194,7 @@ async fn made(pattern: &str, template: &str, call: &str) -> Result<Option<Vec<St
     match notebook.submit(call).await {
         Ok(_) => Ok(Some(values(&mut notebook, ":app/sum").await?)),
         Err(error) => match error.downcast::<Error>()? {
-            Error::Unknown(_) => Ok(None),
+            Error::Unknown(_) | Error::Beyond(..) => Ok(None),
             other => anyhow::bail!("{call}: {other:?}"),
         },
     }
