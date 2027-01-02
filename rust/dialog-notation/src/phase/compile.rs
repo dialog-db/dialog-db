@@ -2201,7 +2201,7 @@ mod tests {
 
         let after = |premise: &str| -> Vec<String> {
             let premises = crate::parse_document(premise).trees;
-            let known = without("app.a/value", &premises, shapes);
+            let known = without("app.a/value", &premises, shapes, Lowers::Now);
             known.into_keys().collect()
         };
         assert_eq!(after("(?y :app.a/value _)"), Vec::<String>::new());

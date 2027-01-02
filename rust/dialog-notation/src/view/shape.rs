@@ -39,8 +39,6 @@ use std::sync::{Arc, OnceLock};
 
 use dialog_corpus::Value;
 use dialog_query::DeductiveRule;
-#[cfg(feature = "repository")]
-use dialog_query::definition::NamedDefinition;
 use thiserror::Error;
 
 use super::lower::{Hole, Level, Line};
@@ -181,9 +179,44 @@ pub struct Shaped {
     once: Once,
 }
 
-/// How much a rule weighs for each byte it is stored in, as it is compiled.
+/// How much a rule weighs, as it is compiled, for each part of its definition.
 #[cfg(feature = "repository")]
-const RULE: usize = 50;
+const PART: usize = 500;
+
+/// How much it weighs for each byte of its definition, which a compiled rule
+/// repeats.
+#[cfg(feature = "repository")]
+const BYTE: usize = 13;
+
+/// How many parts `value` has: each item, key and value of it, however deep.
+#[cfg(feature = "repository")]
+fn parts(value: &Value) -> usize {
+    let Value::Composite(whole) = value else {
+        return 1;
+    };
+    let items: usize = whole.items().map(|item| parts(&item)).sum();
+    let entries = whole.entries().map(|(_, value)| 1 + parts(&value));
+    1 + items + entries.sum::<usize>()
+}
+
+/// The longest definition, in bytes, that [`rule_weight`] weighs a rule by.
+#[cfg(feature = "repository")]
+const SMALL: usize = 2048;
+
+/// How much `rule` weighs by `weigh`. A small one weighs by the definition it is
+/// stored as, which comes to about the same: to have a rule written out takes
+/// longer than to compile it. Of a large one, a view of many lists say, the
+/// compiled rule grows faster than its definition.
+#[cfg(feature = "repository")]
+pub(crate) fn rule_weight(
+    rule: &DeductiveRule,
+    weigh: &dyn Fn(&dyn std::fmt::Debug) -> usize,
+) -> usize {
+    match rule.named_definition() {
+        Some(named) if named.size() <= SMALL => BYTE * named.size() + PART * parts(named.value()),
+        _ => weigh(rule),
+    }
+}
 
 /// What is found out of a shape when it is asked. It follows from the rest of
 /// the shape, so two that are the same but for it are equal.
@@ -2568,16 +2601,12 @@ impl Shaped {
     }
 
     /// How much it weighs by `weigh`, found once for it and its copies. A rule
-    /// weighs by the bytes it is stored in, [`RULE`] for each: to have one
-    /// written out takes longer than to compile it.
+    /// weighs by its definition ([`rule_weight`]).
     #[cfg(feature = "repository")]
     pub(crate) fn weight(&self, weigh: &dyn Fn(&dyn std::fmt::Debug) -> usize) -> usize {
         *self.once.0.weight.get_or_init(|| {
             let rules = self.stored.iter().map(|stored| &stored.rule);
-            let sizes = rules.chain(&self.laid).map(|rule| {
-                let size = rule.named_definition().map(NamedDefinition::size);
-                size.map_or_else(|| weigh(rule), |size| size * RULE)
-            });
+            let sizes = rules.chain(&self.laid).map(|rule| rule_weight(rule, weigh));
             let said = self.stored.iter().map(|stored| weigh(&stored.definition));
             let of_form: [&dyn std::fmt::Debug; 6] = [
                 &self.value,
