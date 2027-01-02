@@ -3693,7 +3693,8 @@ async fn it_runs_the_milestone_1_demo() -> Result<()> {
             "step 6: {text} is a form nothing says what it is: {refusals:?}"
         );
         let error = at.host.send(text, &env).await.expect_err("step 6: refused");
-        let unknown = dialog_notation::Error::Unknown(text.into()).to_string();
+        let word = text.trim_start_matches('(').split(' ').next();
+        let unknown = format!("nothing defines `{}`", word.unwrap_or_default());
         ensure!(
             matches!(
                 error.downcast_ref::<HostError>(),

@@ -117,6 +117,33 @@ async fn it_gathers_of_one_after_another() -> Result<()> {
     Ok(())
 }
 
+/// A rule that gathers and reads a float is one rule however the number is
+/// written, `1` or `1.0`, as one that gathers nothing is.
+#[dialog_common::test]
+fn it_names_a_rule_alike_however_its_float_is_written() -> Result<()> {
+    let weighed = "(concept :team/weight :the app.team/weight :as float)";
+    let name = |head: &str, number: &str| -> Result<Vec<String>> {
+        let rule = format!(
+            "(rule (deduce (?t :out/v* {head})) (?p :person/team ?t) (?t :team/weight {number}))"
+        );
+        let checked = check(&Analyzer::new()?, &format!("{CLAIMED} {weighed} {rule}"));
+        let steps = checked.steps();
+        let names = steps.iter().flat_map(|step| match step {
+            Step::Deduce(rule) => vec![rule.this().to_string()],
+            Step::Shaped(rule) => rule.stored.iter().map(|it| it.this().to_string()).collect(),
+            _ => vec![],
+        });
+        Ok(names.collect())
+    };
+    for head in ["?p", "(count ?p)", "(distinct ?p)"] {
+        let one = name(head, "1")?;
+        assert_eq!(one.len(), 1, "{head}");
+        assert_eq!(one, name(head, "1.0")?, "{head}");
+        assert_ne!(one, name(head, "1.5")?, "{head}");
+    }
+    Ok(())
+}
+
 /// Two that are each gathered only of what goes with the other are refused
 /// where they are written.
 #[dialog_common::test]

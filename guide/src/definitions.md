@@ -67,7 +67,7 @@ Several entities that meet the conditions give several values as well, star or n
   (assert (?shop :shop/stock ?name)))
 ```
 
-What the command brings is one value each time, and so is what is read without a star of what it names. What is read of any entity, `(_ :grocery/user ?who :in :session)`, is taken for one. A record of it with several fields, `(_ :shop/person {:team ?team :name ?name})`, is not: it says what a fact for each field says. Two constants under one plain name, `(assert (?item :grocery/label "new" :grocery/label "sale"))`, are an error too, and in a `deduce` as well. A rule that asserts both `:grocery/tag` and `:grocery/tag*` of one item gets a warning.
+What the command brings is one value each time, and so is what is read without a star of what it names. What is read of any entity, `(_ :grocery/user ?who :in :session)`, or of a `?device` that nothing else in the rule settles, may be one value of each of several, so writing it on under a plain name is an error. Name the entity, `(app:grocery :grocery/user ?who :in :session)`. Two constants under one plain name, `(assert (?item :grocery/label "new" :grocery/label "sale"))`, are an error too, and in a `deduce` as well. A rule that asserts both `:grocery/tag` and `:grocery/tag*` of one item gets a warning.
 
 The third concept is of a **command**, which nothing in the concept shows. A command is any relation written into the channel, with a `!` after its name (see [Channels](./channels.md)).
 
@@ -325,14 +325,23 @@ An optional premise never leaves an item out. It gives a row with the quantity o
 To ask only for items that have a quantity, say so with a premise that a missing value does not meet. The type is one:
 
 ```clj
-(query (deduce (?item :my/quantity ?n)) (?item :grocery/name _ :grocery/quantity (option ?n)) (natural ?n))
+(query
+  (deduce (?item :my/quantity ?n))
+  (?item :grocery/name _ :grocery/quantity (option ?n))
+  (natural ?n))
 ```
 
 A rule needs the same premise before it can conclude `?n`, since it cannot conclude a value that is not there. When the value itself does not matter, `_` asks that there is one, and `unless` asks that there is none:
 
 ```clj
-(query (deduce (?item :my/counted true)) (?item :grocery/name _) (?item :grocery/quantity _))
-(query (deduce (?item :my/uncounted true)) (?item :grocery/name _) (unless (?item :grocery/quantity _)))
+(query
+  (deduce (?item :my/counted true))
+  (?item :grocery/name _)
+  (?item :grocery/quantity _))
+(query
+  (deduce (?item :my/uncounted true))
+  (?item :grocery/name _)
+  (unless (?item :grocery/quantity _)))
 ```
 
 Neither needs the mark, and nor does a value written out, `(?item :grocery/quantity 2)`. They bind no variable, so there is none that could turn out to be empty.

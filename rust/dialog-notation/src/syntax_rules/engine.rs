@@ -1496,6 +1496,11 @@ impl Rules {
         self.words.contains(word)
     }
 
+    /// The words the rules' patterns apply.
+    pub(crate) fn words(&self) -> impl Iterator<Item = &str> {
+        self.words.iter().map(String::as_str)
+    }
+
     /// `forms` as the facts they are kept as. Each form is read once by
     /// every pattern of its word, by the notation's matcher asked for
     /// every way the form fits ([`every`]), and what is kept of it is
@@ -2606,6 +2611,28 @@ impl Rules {
             .into_iter()
             .map(|result| result.expect("every form is settled or refused"))
             .collect())
+    }
+
+    /// The one shape the rules take a form of the word of `form` in, where
+    /// `form` is not of it: `(app/toggle _ _)`, a `_` for each variable.
+    pub(crate) fn shape(&self, form: &Syntax) -> Option<String> {
+        let form = &form.structured();
+        let patterns = self.written.read.iter().flat_map(lower::Read::patterns);
+        let mut shapes = BTreeSet::new();
+        for pattern in patterns.filter(|pattern| pattern.applies() == form.applies()) {
+            let (fits, _) = bounded(FORM_WORK, || every(form, pattern, Order::Written));
+            if fits.map_or(true, |ways| !ways.is_empty()) {
+                return None;
+            }
+            // A rule is read with its variables numbered, which says nothing.
+            let mut names = Vec::new();
+            pattern.variables(&mut names);
+            let blank = names.into_iter().map(|name| (name, Syntax::Blank));
+            let blank = blank.collect();
+            shapes.insert(crate::pattern::replaced(pattern, &blank).to_string());
+        }
+        let shape = shapes.pop_first()?;
+        shapes.is_empty().then_some(shape)
     }
 
     /// The refusal of `form`, which no rule concludes anything of: it names

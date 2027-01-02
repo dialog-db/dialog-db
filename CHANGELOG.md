@@ -37,7 +37,8 @@ stores and syncs them as data. The examples build on one another; the
   (concept :grocery/done :the demo.grocery/done :as boolean)
   (assert (item:1 :grocery/name "Milk" :grocery/done false))
   (?item :grocery/name ?name)
-  (query (deduce (?item :my/missing ?name))
+  (query
+    (deduce (?item :my/missing ?name))
     (?item :grocery/name ?name :grocery/done false))
   ```
 
@@ -238,7 +239,7 @@ What this changes for you:
 - An open question gives no answers again when only a member it does not name
   has changed.
 - An answer that leaves members out is no longer the fact that is stored. To
-  write a record back, ask for all of it.
+  write a record back, or to retract it, ask for all of it.
 - Code that read a member the question does not name has to name it. In Rust that
   is the rows of `answer`, `apply`, `Live::select`, `Standing::poll` and
   `Query::row`.
@@ -249,6 +250,77 @@ so already.
 
 Why: whoever asks for a name wants the name. Agents said so again and again: the
 rest of the record takes up their context.
+
+### A form can be laid out on lines
+
+[#2912](https://github.com/dialog-db/dialog-db/pull/2912) and
+[#2914](https://github.com/dialog-db/dialog-db/pull/2914)
+
+`Syntax::laid_out` gives the text of a form as a person would write it, over lines
+of 80 columns, and `Syntax::laid_out_within(width)` over lines of another width. A
+form that fits stays on one line. In one that doesn't, each part of a fact and each
+entry of a record has a line of its own:
+
+```clj
+(db:session
+ :db/session
+ {:branch did:key:z6Mk72kaUnFfR7dh1JnEQeeZVLwk6RCUZwm6sKRmhtokdrW9
+  :operator did:key:z6MkfYn1SqVpapsNaBmkgCoqhxxvKw5GaP3xkc2goWz1XNi7})
+```
+
+A rule always has each condition and each conclusion on a line of its own, and
+`(rule` stands alone above them:
+
+```clj
+(rule
+  (deduce (?person :person/label ?name))
+  (?person :person/name ?name))
+```
+
+What this changes for you:
+
+- Use it where a person reads or edits an answer or a stored rule. The text reads
+  back as the same form.
+- `Syntax::printed` and `Display` still give one line, and errors show forms in one.
+
+Why: a condition on the line of `(rule` looks like something other than a condition,
+and a record of long values on one line can't be read.
+
+### A name nothing defines is refused with the name that may be meant
+
+[#2916](https://github.com/dialog-db/dialog-db/pull/2916)
+
+A refusal of a relation no concept declares asks whether a declared one is
+meant, where one alone is near, and shows a concept to declare that fits the
+use:
+
+```
+:gozala/age is a relation no concept declares: did you mean `:person/age`? If
+not, declare it, `(concept :gozala/age :the io.gozala/age :as natural)`
+```
+
+A name is near where a letter or two differ, or where it is alike after the
+slash and takes the value written. One of the same text goes before the others.
+
+What this changes for you:
+
+- The type shown is the one the use asks for: that of the value written, or of
+  the variable where another fact reads it. It was always `text`.
+- The attribute shown ends in the word of the name, and is in the domain of the
+  concepts that begin alike, or of the text's others. It was always
+  `domain.name/name`.
+- `(html/view …)` is refused as ``nothing defines `html/view`: did you mean
+  `view/html`?``, at the word alone. It was the whole form, quoted in full. The
+  words are the notation's own, those of the host's macros and those of the
+  macros the text uses.
+- `Error::Undeclared` and `Error::Unknown` are as they were. What is new is in
+  the `message` of the `Diagnostic`, which says more than its `refusal` printed.
+- Only what the check has read is asked. A concept of an earlier text that this
+  one doesn't name is not suggested, since a check doesn't read all the names a
+  store holds.
+
+Why: the refusal showed a declaration of the wrong type for a name that was only
+misremembered, and quoted a whole view for one wrong word.
 
 ### Breaking: a question is a fact, or a rule that is not kept
 
@@ -261,7 +333,8 @@ conclude, and keeps nothing:
 ```clj
 (?item :grocery/name ?name)
 
-(query (deduce (?shop :my/items (count ?item)))
+(query
+  (deduce (?shop :my/items (count ?item)))
   (?shop :shop/name _)
   (?item :grocery/shop ?shop))
 ; (shop:bakery :my/items 2)
@@ -345,6 +418,11 @@ else, so four words are learned as one, and a rule and a query agree.
   `(max {:age ?age :name ?name} :by ?age)`. Nothing is rewritten. A text that
   spells it `{:age (max ?age) :name ?name}` is refused when it is read again.
   A space of 0.5 holds no such rule: 0.5.1 refuses a rule that folds.
+- A rule that gathers and reads a float written `1.0` is named as the one that
+  writes `1`, as one without a gather is, and `(?top = (max ?age))` shown in a
+  record beside a count as `(max ?age)` in its place is. A rule a candidate of
+  0.6 stored under the other name stays, so submit its text only after an
+  `uninstall` of the old one.
 
 ### A count, a set, a `max` or a `min` stands in no fact that is read
 
@@ -2053,8 +2131,9 @@ Why: a retraction must never be lost, whatever rules conclude.
 ### Breaking: a rule writes a name with no star with one value
 
 [#2744](https://github.com/dialog-db/dialog-db/pull/2744),
-[#2880](https://github.com/dialog-db/dialog-db/pull/2880) and
-[#2904](https://github.com/dialog-db/dialog-db/pull/2904).
+[#2880](https://github.com/dialog-db/dialog-db/pull/2880),
+[#2904](https://github.com/dialog-db/dialog-db/pull/2904) and
+[#2911](https://github.com/dialog-db/dialog-db/pull/2911).
 
 A name with no star says one value and a name with one says every value. A
 `deduce` was held to that and a rule that writes was not:
@@ -2088,16 +2167,18 @@ What this changes for you:
     (assert (?team :team/member ?name)))
   ```
 
-  Read from one record or tuple of several parts, `(?person :team/person
-  {:team ?team :name ?name})`, it is refused the same.
+  Read from one record or tuple, `(?person :team/person {:team ?team :name ?name})`,
+  it is refused the same.
 
   Write `:team/member*`, or let a rule that deduces pick one, `(max ?name)`, and
   read that. A rule that finds a neighbour backwards,
   `(?over :layer/below {:layer ?layer})`, is refused alike: deduce the neighbour,
   `(?layer :layer/above {:at (min ?at) :layer ?over})`, and read it forwards.
-- What is read without a star of any entity, `(_ :grocery/user ?who :in :session)`,
-  is taken for one, though nothing checks that one entity alone has it. A `deduce`
-  doesn't take it for one.
+- What is read of any entity, `(_ :grocery/user ?who :in :session)`, is refused too,
+  as it is in a `deduce`: two entities may each have one. So is what is read of a
+  variable that nothing else settles, which says what `_` does, through single
+  facts, one field of a record or a whole one. Name the entity,
+  `(app:grocery :grocery/user ?who :in :session)`, or write the star.
 - The refusal shows the line to write with its star, and the rule that picks one
   (`Error::SeveralWritten` holds both, as `Instead`). The refusals of a `deduce`
   open with the same words and name the star too.

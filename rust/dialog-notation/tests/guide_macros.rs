@@ -121,12 +121,12 @@ const BY: &str = r#"
 (concept :grocery/by :the demo.grocery/by :as entity)
 
 (rule (deduce (?form :syntax-expansion* `(rule (_ ?command {:item ?item})
-                                           (_ :grocery/user ?who :in :session)
+                                           (app:grocery :grocery/user ?who :in :session)
                                            (assert (?item :grocery/by ?who)))))
   (?form :syntax-form `(app/toggle ?command ?flag)))
 "#;
 
-const BY_IS: &str = "deduce:1:4cWQSEFu4Ybzyb2hwMvaMf2mj2Td1qtpYkghLbWLm3jC";
+const BY_IS: &str = "deduce:1:J3iDVLRcpN5VEwsF896rsvdhiPkK49NFh9UmANo2UMe3";
 
 /// The rules of the chapter's section on patterns.
 const FLAG: &str = r#"
@@ -448,7 +448,7 @@ async fn it_approves_two_rules_that_are_both_meant() -> Result<()> {
     let approval = format!("(assert (deduce:{approval}");
     assert_eq!(
         approval,
-        format!("(assert ({BY_IS} :syntax-approved-with* {MENDED_IS}))")
+        format!("(assert ({MENDED_IS} :syntax-approved-with* {BY_IS}))")
     );
     run(&mut bob, &approval).await?;
     assert_eq!(run(&mut bob, &format!("{LIST} {TOGGLED}")).await?.1, 0);
@@ -457,7 +457,7 @@ async fn it_approves_two_rules_that_are_both_meant() -> Result<()> {
     run(
         &mut bob,
         "(concept :grocery/user :the demo.grocery/user :as entity)
-         (assert (device:1 :grocery/user person:bob :in :session))",
+         (assert (app:grocery :grocery/user person:bob :in :session))",
     )
     .await?;
     run(
@@ -572,5 +572,34 @@ async fn it_reads_a_struct_by_its_keys() -> Result<()> {
         matches!(refused.as_slice(), [Error::Refused(why)] if why.contains(" once, and no part of its pattern is ")),
         "{refused:?}"
     );
+    Ok(())
+}
+
+/// A use of another shape, with no word of the author's about it, is told the
+/// shape: in the text of the rule, and by a session that reads the rule from
+/// the store. A word the store's rules take is not said to be undefined.
+#[dialog_common::test]
+async fn it_tells_a_use_of_another_shape_the_shape() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    let short = "(app/toggle :grocery/toggle!)";
+    for text in [format!("{LIST} {TOGGLE} {short}"), short.to_string()] {
+        let (branch, operator) = (&notebook.branch, &notebook.operator);
+        let checked = dialog_notation::check_on(&Analyzer::new()?, branch, &text, operator).await?;
+        let refused: Vec<_> = checked.refusals().collect();
+        let [refused] = refused.as_slice() else {
+            anyhow::bail!("{refused:?}");
+        };
+        assert!(
+            matches!(&refused.refusal, Some(Error::Unknown(said)) if said == short),
+            "{refused:?}"
+        );
+        assert_eq!(
+            refused.message,
+            format!("nothing says what {short} is: it is written `(app/toggle _ _)`")
+        );
+        let span = refused.span.context("said where it is written")?;
+        assert_eq!(span.text(&text), Some(short));
+        run(&mut notebook, &format!("{LIST} {TOGGLE}")).await?;
+    }
     Ok(())
 }

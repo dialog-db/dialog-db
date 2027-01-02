@@ -1340,11 +1340,11 @@ fn compiled(
                     made.push(place_names(&form));
                 }
             }
-            Err(error) => said.push(Diagnostic::refused(
-                Some(trees[*at].clone()),
-                place(),
-                error,
-            )),
+            Err(error) => {
+                let mut refused = Diagnostic::refused(Some(trees[*at].clone()), place(), error);
+                crate::meant::advise_rules(&mut refused, rules);
+                said.push(refused);
+            }
         }
     }
     let refused = said
@@ -1391,6 +1391,7 @@ fn compiled(
         written_at(first);
     }
     for diagnostic in &mut checked.diagnostics {
+        crate::meant::advise_rules(diagnostic, rules);
         let Some(Segment::Item(at)) = diagnostic.path.first().cloned() else {
             continue;
         };
