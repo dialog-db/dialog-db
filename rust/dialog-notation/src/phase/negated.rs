@@ -11,7 +11,7 @@ use crate::Error;
 use crate::syntax::{Parameters, Syntax};
 use crate::written::{Path, Segment};
 
-use super::{apply, joined, members, subjectless_value};
+use super::{apply, joined, members, subjectless_value, unmarked};
 
 /// What to write where a pattern holds a `_`, or a variable nothing else says.
 pub(crate) const IN_TWO: &str = "Ask for it in a rule of its own, `(rule (deduce (?x :app/found \
@@ -49,8 +49,12 @@ pub(crate) fn premises(form: &Syntax) -> Vec<(Path, Syntax, Error)> {
         else {
             continue;
         };
-        let read: Vec<Syntax> = operand.items.iter().map(of_any_invocation).collect();
-        let premise = apply("unless", read.clone());
+        // It is shown with the backtick it is written with, and read without.
+        let shown = operand.items.iter().map(of_any_invocation).collect();
+        let premise = apply("unless", shown);
+        let read = (operand.items.iter())
+            .map(|fact| of_any_invocation(&unmarked::premise(fact).unwrap_or(fact.clone())));
+        let read: Vec<Syntax> = read.collect();
         for (index, (fact, read)) in operand.items.iter().zip(&read).enumerate() {
             if let Some(instead) = instead(read, &bound, &taken) {
                 let at = joined(at, [Segment::Item(index)]);

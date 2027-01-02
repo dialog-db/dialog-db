@@ -1195,6 +1195,55 @@ fn premises_of(tree: &Syntax, display: &dyn Fn(&str) -> bool) -> Option<Vec<Synt
     Some(premises)
 }
 
+/// `tree` with each of its premises read as [`super::unmarked`] has it, where
+/// one is written otherwise.
+fn unmarked(tree: &mut Syntax, display: &dyn Fn(&str) -> bool) {
+    let word = tree.applies().map(str::to_string);
+    let Syntax::Application(_, operand) = tree else {
+        return;
+    };
+    let read = |premise: &mut Syntax| {
+        if let Some(bare) = super::unmarked::premise(premise) {
+            *premise = bare;
+        }
+    };
+    let of_a_fact = operand.items.first().is_some_and(concludes);
+    match word.as_deref() {
+        Some("select") => operand.items.iter_mut().for_each(read),
+        Some(WHILE | "deduce" | "induce") if of_a_fact => {
+            operand.items.iter_mut().skip(1).for_each(read);
+        }
+        Some(EFFECT) if operand.items.first().is_some_and(is_fact) => {
+            let writes = |part: &&mut Syntax| matches!(part.applies(), Some("assert" | "retract"));
+            (operand.items.iter_mut())
+                .filter(|part| !writes(part))
+                .for_each(read);
+        }
+        Some(WHILE | "deduce" | "induce") => {
+            let when = match operand.terms.contains_key("when") {
+                true => operand.terms.get_mut("when"),
+                false => match operand.items.first_mut() {
+                    Some(Syntax::Map(entries)) => (entries.iter_mut())
+                        .find(|(key, _)| key.as_label() == Some("when"))
+                        .map(|(_, when)| when),
+                    _ => None,
+                },
+            };
+            // A rule written as it is stored is of primitive reads alone, and
+            // a record in a formula beside them is all of it too.
+            let primitive =
+                |(_, premise): &(Syntax, Syntax)| super::unmarked::is_primitive(premise);
+            if let Some(Syntax::Map(members)) = when
+                && !members.iter().any(primitive)
+            {
+                members.iter_mut().for_each(|(_, premise)| read(premise));
+            }
+        }
+        Some(word) if display(word) => operand.items.iter_mut().skip(1).for_each(read),
+        _ => {}
+    }
+}
+
 /// Put `trees` through the phases, declaring into `relations`, and
 /// keeping into `rules` the rules about syntax they write. A view whose
 /// markup repeats, or places the markup of another such view, is read as
@@ -1238,6 +1287,7 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
         }
     }
     for tree in &mut trees {
+        unmarked(tree, &|word| words.builtin(word).is_some());
         if let Some(named) = super::answer::of_any(tree) {
             *tree = named;
         }

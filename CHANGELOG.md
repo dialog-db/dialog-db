@@ -1172,6 +1172,54 @@ Why: a variable after `...` was one collection in one place and each of several
 values in another, and a record with one entry was a list after `...` and a
 record elsewhere. The word says which it is.
 
+### Breaking: a backtick before a record says nothing of its other keys
+
+[#2871](https://github.com/dialog-db/dialog-db/pull/2871)
+
+A record a condition reads by takes every stored record that holds what it says,
+and `...` alone says anything of the other keys. With a backtick before it, it
+was all of the stored record. It is now read as it is without one:
+
+```clj
+(assert (item:1 :item/info {:name "Eggs" :shelf 2}))
+(select (?item :item/info {:name "Eggs"}))    ; item:1
+(select (?item :item/info `{:name "Eggs"}))   ; item:1, and found nothing before
+```
+
+What this changes for you:
+
+- A condition with `` `{…} `` or `` `[… {…}] `` may find more than it did, in a
+  select, a rule, a view and under `unless`, and so may one with a record in the
+  result of a formula, `` (?all collection-member `{:a ?a}) ``. It is the same rule
+  as the one written without the backtick.
+- For a record with no other key, write `'{:name "Eggs"}`, or, where it has
+  variables, `(?item :item/info ?all) (?all = {:name ?name})`. A side of `=` is a
+  whole record with a backtick and without, as before.
+- `` `{…} `` is taken where a concept's type is a record. It was refused.
+- What the plain record cannot say there, the one with a backtick cannot either,
+  and is refused as it is: a record under `unless` in a rule, which a rule of its
+  own has to read, and a record alone in a set, `` #{`{:a 1}} ``. Write
+  `'{:a 1}` in both for that one record.
+- Not changed: a record inside parentheses, `` `(shop/buy {:item ?item}) ``, is a
+  part of the form and is matched whole, in a condition and in the pattern of a
+  rule about syntax. Nor is what a head or a write says, or a rule written as it is
+  stored, where `` :is `{…} `` in `(:memory claim-one {…})` is all of the record.
+
+Why: a backtick says that what follows is data. That it also closed a record was
+meant by nobody, and no other mark than `...` should say which keys may be there.
+
+#### Compatibility and migration
+
+- Nothing is rewritten, and no stored rule answers otherwise: a stored rule says of
+  each record whether it takes more. One that was written with a backtick goes on
+  reading the whole record. No text of a rule says that now, so `(select (?def
+  :syntax ?form))` shows it as it is stored, with a note that it can't be saved as
+  shown, as it did before.
+- Submitting such a text again writes another rule beside the stored one. Take the
+  old one out with `(uninstall …)`.
+- A stored rule about syntax whose template writes `` `{…} `` in a condition is read
+  anew at each use, so what it writes from now on is read as above.
+
 ### Breaking: a branch that has a remote is not migrated without it
 
 [#2778](https://github.com/dialog-db/dialog-db/pull/2778), for [#2676](https://github.com/dialog-db/dialog-db/issues/2676).
