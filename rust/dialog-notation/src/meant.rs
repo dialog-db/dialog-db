@@ -19,7 +19,7 @@ use crate::phase::{
 };
 
 use crate::primitive::QUASIQUOTE;
-use crate::syntax::FORMS;
+use crate::syntax::{FORMS, WHILE};
 use crate::written::Segment;
 use crate::{Diagnostic, Error, Syntax};
 
@@ -117,8 +117,12 @@ pub(crate) fn near_type(word: &str) -> Option<&'static str> {
 fn instead(form: &Syntax) -> Option<String> {
     let word = form.applies()?;
     let items = form.operand().map_or(&[][..], |operand| &operand.items);
+    let declares = |part: &Syntax| matches!(part.as_label(), Some("the" | "as"));
     Some(match (word, items) {
-        ("claim", _) => "a relation is declared by `concept`".into(),
+        ("claim" | "relation" | "attribute", _) => "a relation is declared by `concept`".into(),
+        _ if word.starts_with("def") || items.iter().any(declares) => {
+            "a relation is declared by `concept`".into()
+        }
         ("effect", _) => "a rule that writes holds its conditions and then what it writes, \
                           `(rule (_ :todo/finish! {:todo ?t}) (assert (?t :todo/done true)))`"
             .into(),
@@ -139,6 +143,17 @@ fn instead(form: &Syntax) -> Option<String> {
     })
 }
 
+/// What to say of `form`, a condition that is none there is, where its word
+/// shows what is meant.
+pub(crate) fn condition(form: &Syntax) -> Option<String> {
+    let word = form.applies().filter(|word| !FORMS.contains(word))?;
+    if let Some(instead) = instead(form) {
+        return Some(format!("nothing defines `{word}`: {instead}"));
+    }
+    let near = near(word, WORDS.into_iter())?;
+    Some(format!("nothing defines `{word}`: did you mean `{near}`?"))
+}
+
 /// What in `form`, which nothing takes, is a name written without its colon
 /// where a fact has its relation, or a plain word where it has its entity.
 fn misnamed(form: &Syntax) -> Option<String> {
@@ -147,9 +162,15 @@ fn misnamed(form: &Syntax) -> Option<String> {
             return None;
         };
         match (&**subject, operand.items.first()?) {
-            (_, Syntax::Reference(name)) if name.contains('/') && operand.items.len() > 1 => Some(
-                format!("`{name}` is no relation: one is written with a colon, `:{name}`"),
-            ),
+            (_, Syntax::Reference(name))
+                if name.contains('/')
+                    && !name.starts_with("dialog/")
+                    && operand.items.len() > 1 =>
+            {
+                Some(format!(
+                    "`{name}` is no relation: one is written with a colon, `:{name}`"
+                ))
+            }
             (Syntax::Reference(word), relation)
                 if !word.contains('/')
                     && relation.as_label().is_some_and(|name| name.contains('/')) =>
@@ -213,6 +234,7 @@ pub(crate) fn advise(
         match form.applies() {
             Some(word)
                 if FORMS.contains(&word)
+                    || word == WHILE
                     || (words.builtins().chain(WORDS).chain(GATHERS))
                         .any(|known| known == word)
                     || patterns
