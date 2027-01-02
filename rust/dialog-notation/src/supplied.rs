@@ -401,6 +401,7 @@ fn word(error: &Error) -> &str {
         Error::Conditioned(..) => "conditioned",
         Error::SeveralUnless(..) => "several-unless",
         Error::Lacking(..) => "lacking",
+        Error::Beyond(..) => "beyond",
         Error::Undeclared(_) => "undeclared",
         Error::Modified(_) => "modified",
         Error::Unclaimed(_) => "unclaimed",
