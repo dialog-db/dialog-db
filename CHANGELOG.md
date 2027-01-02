@@ -1081,7 +1081,7 @@ Why: the value says nothing of the row, so what has it is the same for each.
 
 ### Breaking: `...` takes one collection, and a list says its order
 
-[#NNNN](https://github.com/dialog-db/dialog-db/pull/NNNN)
+[#2872](https://github.com/dialog-db/dialog-db/pull/2872)
 
 `...` puts the items of one collection where it stands. That is a variable that
 holds one, a set, `(distinct ?x)`, or a list, `(list ?x :by ?at)`:
