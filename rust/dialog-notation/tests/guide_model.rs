@@ -306,7 +306,7 @@ async fn it_derives_a_line_of_the_list_while_its_conditions_hold() -> Result<()>
     assert_eq!(
         run(
             &mut notebook,
-            r#"(?item :grocery/item {:shop "Market" :done false})"#
+            r#"(?item :grocery/item {:shop "Market" :done false :name ?name})"#
         )
         .await?,
         [eggs]

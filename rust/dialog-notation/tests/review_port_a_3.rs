@@ -58,18 +58,22 @@ async fn holding(writes: &[&str]) -> Result<Notebook> {
 const DEEP: &str = r#"(x:1 :t/name "A" :t/deep {:a {:b {:c {:d "D" :e 5}} :f 1}})"#;
 
 /// Each select of several relations, a blank or a pattern deep in one,
-/// and the rows it answers: the whole value each relation matched.
+/// and the rows it answers: of each value a relation matched, the members
+/// the pattern names.
 fn deep_selects() -> Vec<(&'static str, Vec<&'static str>)> {
     vec![
         // Depth three and four in an open map.
-        (r#"(?x :t/name ?a :t/deep {:a {:b {:c _}}})"#, vec![DEEP]),
+        (
+            r#"(?x :t/name ?a :t/deep {:a {:b {:c _}}})"#,
+            vec![r#"(x:1 :t/name "A" :t/deep {:a {:b {:c {:d "D" :e 5}}}})"#],
+        ),
         (
             r#"(?x :t/name ?a :t/deep {:a {:b {:c {:d _}}}})"#,
-            vec![DEEP],
+            vec![r#"(x:1 :t/name "A" :t/deep {:a {:b {:c {:d "D"}}}})"#],
         ),
         (
             r#"(?x :t/name ?a :t/deep {:a {:b {:c {:e 5 ... ?more}}}})"#,
-            vec![DEEP],
+            vec![r#"(x:1 :t/name "A" :t/deep {:a {:b {:c {:d "D" :e 5}}}})"#],
         ),
         (
             r#"(?x :t/name ?a :t/deep {:a {:b _ ... ?rest}})"#,
@@ -79,29 +83,29 @@ fn deep_selects() -> Vec<(&'static str, Vec<&'static str>)> {
         // said as keywords, as any answer says them (`answer_shapes.rs`).
         (
             r#"(?x :t/name ?a :t/erm* {"k" {:m {"p" _}}})"#,
-            vec![r#"(x:1 :t/name "A" :t/erm* {"k" {:m {:p 1 :q 2} :n "N"}})"#],
+            vec![r#"(x:1 :t/name "A" :t/erm* {"k" {:m {:p 1}}})"#],
         ),
         (
             r#"(?x :t/name ?a :t/erm* {_ {:m {"q" ?q}}})"#,
-            vec![r#"(x:1 :t/name "A" :t/erm* {"k" {:m {:p 1 :q 2} :n "N"}})"#],
+            vec![r#"(x:1 :t/name "A" :t/erm* {"k" {:m {:q 2}}})"#],
         ),
         (
             r#"(?x :t/name ?a :t/erm* {"k" {:n _}})"#,
-            vec![r#"(x:1 :t/name "A" :t/erm* {"k" {:m {:p 1 :q 2} :n "N"}})"#],
+            vec![r#"(x:1 :t/name "A" :t/erm* {"k" {:n "N"}})"#],
         ),
         // A list of records.
         (
             r#"(?x :t/name ?a :t/lr [{:n _} ...])"#,
-            vec![r#"(x:1 :t/name "A" :t/lr [{:n "a" :v 1} {:n "b" :v 2}])"#],
+            vec![r#"(x:1 :t/name "A" :t/lr [{:n "a"} {:n "b" :v 2}])"#],
         ),
         (
             r#"(?x :t/name ?a :t/lr [_ {:v 2}])"#,
-            vec![r#"(x:1 :t/name "A" :t/lr [{:n "a" :v 1} {:n "b" :v 2}])"#],
+            vec![r#"(x:1 :t/name "A" :t/lr [{:n "a" :v 1} {:v 2}])"#],
         ),
         // An optional member: `_` matches it where it is held.
         (
             r#"(?x :t/name ?a :t/rec {:c _})"#,
-            vec![r#"(x:2 :t/name "C" :t/rec {:a 2 :c "cc" :name "S"})"#],
+            vec![r#"(x:2 :t/name "C" :t/rec {:c "cc"})"#],
         ),
         // A rest variable beside a blank.
         (
@@ -115,13 +119,13 @@ fn deep_selects() -> Vec<(&'static str, Vec<&'static str>)> {
         (
             r#"(?x :t/name ?a :t/recs* {:n _})"#,
             vec![
-                r#"(x:1 :t/name "A" :t/recs* {:n "r1" :v 1})"#,
-                r#"(x:1 :t/name "A" :t/recs* {:n "r2" :v 2})"#,
+                r#"(x:1 :t/name "A" :t/recs* {:n "r1"})"#,
+                r#"(x:1 :t/name "A" :t/recs* {:n "r2"})"#,
             ],
         ),
         (
             r#"(?x :t/name ?a :t/recs* {:v 2 ... _})"#,
-            vec![r#"(x:1 :t/name "A" :t/recs* {:n "r2" :v 2})"#],
+            vec![r#"(x:1 :t/name "A" :t/recs* {:v 2})"#],
         ),
         (
             r#"(?x :t/name ?a :t/tag* _)"#,
@@ -130,15 +134,13 @@ fn deep_selects() -> Vec<(&'static str, Vec<&'static str>)> {
         // Three relations, each with a deep blank.
         (
             r#"(?x :t/name _ :t/deep {:a {:b {:c {:d _}}}} :t/erm* {"k" {:m {"p" _}}})"#,
-            vec![
-                r#"(x:1 :t/name "A" :t/deep {:a {:b {:c {:d "D" :e 5}} :f 1}} :t/erm* {"k" {:m {:p 1 :q 2} :n "N"}})"#,
-            ],
+            vec![r#"(x:1 :t/name "A" :t/deep {:a {:b {:c {:d "D"}}}} :t/erm* {"k" {:m {:p 1}}})"#],
         ),
     ]
 }
 
 /// Every select above is accepted, answers without error, and answers
-/// exactly the whole value each relation matched.
+/// exactly what it asks of the value each relation matched.
 #[dialog_common::test]
 async fn a_blank_or_a_pattern_at_any_depth_among_several_relations_answers_what_it_matched()
 -> Result<()> {
@@ -157,12 +159,18 @@ async fn a_blank_or_a_pattern_at_any_depth_among_several_relations_answers_what_
 
 /// Each row a select answers, asserted as written into a fresh notebook
 /// holding nothing else, reads back through the same select as the same
-/// rows: what the select says is a fact the store can hold.
+/// rows: what the select says is a fact the store can hold, where it asks for
+/// every member a concept requires.
 #[dialog_common::test]
 async fn each_printed_answer_reads_back_as_the_same_rows() -> Result<()> {
     let mut notebook = holding(HELD).await?;
     let mut failures = Vec::new();
     for (select, _) in deep_selects() {
+        let select = select
+            .replace("{:c _}", "{:c _ ... ?w}")
+            .replace("{:n _}", "{:n _ ... ?w}")
+            .replace("{:v 2 ... _}", "{:v 2 ... ?w}");
+        let select = select.as_str();
         let Ok((rows, _)) = notebook.submit(select).await else {
             failures.push(format!("{select}: does not answer"));
             continue;

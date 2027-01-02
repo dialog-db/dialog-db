@@ -210,6 +210,47 @@ Only a program that uses the Rust API meets these:
 - A premise read as a whole number or a decimal, `uint` with `decimal`, gives a
   stored 1.5 as 1 ([#1844](https://github.com/dialog-db/dialog-db/issues/1844)).
 
+### Breaking: an answer holds the members a question names
+
+[#2915](https://github.com/dialog-db/dialog-db/pull/2915).
+
+A question that takes a record apart was answered with the whole record. It is
+answered with the members it names:
+
+```clj
+(assert (p:1 :app/person {:name "Ada" :age 41}))
+
+(?p :app/person {:name ?name})      ; (p:1 :app/person {:name "Ada"})
+(?p :app/person ?person)            ; (p:1 :app/person {:age 41 :name "Ada"})
+```
+
+What this changes for you:
+
+- A member is named by a variable, a constant, a type or `_`, and so
+  `{:name ?name :age _}` shows both. The same holds of a record inside a record
+  or a tuple, and of each relation of a fact that says several.
+- `?person`, `_` and `{:name ?name ... ?rest}` ask for the whole record. `... _`
+  asks nothing of the other members, and leaves them out, and `{}` is answered
+  with `{}`.
+- `[... {:sku ?sku}]` shows `:sku` of each item of a list. A set is shown whole:
+  `#{{:a ?a}}` is answered with `#{{:a 1 :b 2}}`.
+- Answers that are equal come once. With two entries `{:what "a" :n 1}` and
+  `{:what "a" :n 2}` under `:app/log*`, `(?p :app/log* {:what ?what})` gives one.
+- An open question gives no answers again when only a member it does not name
+  has changed.
+- An answer that leaves members out is no longer the fact that is stored. To
+  write a record back, or to retract it, ask for all of it.
+- Code that read a member the question does not name has to name it. In Rust that
+  is the rows of `answer`, `apply`, `Live::select`, `Standing::poll` and
+  `Query::row`.
+
+What matches is the same, and so is what a rule reads, what is stored, and what a
+question fetches. A question of a rule that builds a list or a view was answered
+so already.
+
+Why: whoever asks for a name wants the name. Agents said so again and again: the
+rest of the record takes up their context.
+
 ### A form can be laid out on lines
 
 [#2912](https://github.com/dialog-db/dialog-db/pull/2912) and

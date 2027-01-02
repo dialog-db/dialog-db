@@ -97,7 +97,7 @@ async fn it_writes_a_record_a_rule_builds() -> Result<()> {
         )
         .await?;
     assert_eq!(
-        rows(&mut notebook, "(?i :grocery/card {:title ?t})").await?,
+        rows(&mut notebook, "(?i :grocery/card {:title ?t ... ?rest})").await?,
         [r#"(item:1 :grocery/card {:done false :title "milk"})"#]
     );
     Ok(())
@@ -457,7 +457,11 @@ async fn it_reads_a_concept_named_in_the_spelling_of_a_fact() -> Result<()> {
         )
         .await?;
     assert_eq!(
-        rows(&mut notebook, "(?item :grocery/item {:done false})").await?,
+        rows(
+            &mut notebook,
+            "(?item :grocery/item {:done false ... ?rest})"
+        )
+        .await?,
         [r#"(item:1 :grocery/item {:done false :name "milk"})"#]
     );
     assert_eq!(
@@ -605,10 +609,14 @@ async fn it_runs_the_haiku_todo_list_on_its_own_data() -> Result<()> {
             ),
         ]
     );
-    // `:todo/card` answers each todo whole, asked by two of its members;
+    // `:todo/card` answers each todo, whole as `... ?rest` asks;
     // neither has a due date (`tests/pages.rs` asks it with one).
     assert_eq!(
-        rows(&mut notebook, "(?t :todo/card {:title ?x :status ?s})").await?,
+        rows(
+            &mut notebook,
+            "(?t :todo/card {:title ?x :status ?s ... ?rest})"
+        )
+        .await?,
         [
             format!(r#"({MILK} :todo/card {{:status :todo :tags #{{}} :title "Buy milk"}})"#),
             format!(

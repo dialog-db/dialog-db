@@ -868,7 +868,10 @@ async fn it_runs_the_toggle() -> Result<()> {
         ["(item:1 :grocery/done true)"]
     );
     assert_eq!(
-        notebook.submit("(?i :grocery/item {:name ?n})").await?.0,
+        notebook
+            .submit("(?i :grocery/item {:name ?n ... ?rest})")
+            .await?
+            .0,
         [r#"(item:1 :grocery/item {:done true :name "milk"})"#]
     );
     notebook.submit("(:grocery/toggle! {:item item:1})").await?;

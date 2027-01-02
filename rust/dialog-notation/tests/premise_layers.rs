@@ -464,7 +464,7 @@ async fn it_answers_a_deep_definition_two_layers_hold() -> Result<()> {
             .write(&format!("(assert (n:1 :n/u* 7 :in {layer}))"))
             .await?;
     }
-    let select = format!("(?t :d/c{DEPTH}* {{:x ?x}})");
+    let select = format!("(?t :d/c{DEPTH}* {{:x ?x ... ?rest}})");
     let row = format!("(n:1 :d/c{DEPTH}* {{:x 7 :y 7}})");
     assert_eq!(replica.rows(&select).await?, [row]);
     Ok(())

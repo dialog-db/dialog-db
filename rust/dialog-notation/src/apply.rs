@@ -1535,11 +1535,7 @@ async fn rows<S: Read<E>, E: Reader>(
         .read(query.select.clone(), &query.rules(), env)
         .await?;
     Ok(Rows {
-        rows: found
-            .rows
-            .iter()
-            .map(|row| query.row(row))
-            .collect::<Result<_, Error>>()?,
+        rows: query.rows(&found.rows)?,
         left_out: found.left_out,
     })
 }

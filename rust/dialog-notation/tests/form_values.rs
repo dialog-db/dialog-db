@@ -322,7 +322,7 @@ async fn it_matches_a_map_in_a_form_whole() -> Result<()> {
     notebook
         .submit("(assert (x:3 :t/word {:form `(f 7) :n 1}))")
         .await?;
-    let rows = answers(&mut notebook, "(?x :t/word {:form `(f ?n)})").await?;
+    let rows = answers(&mut notebook, "(?x :t/word {:form `(f ?n) ... ?rest})").await?;
     assert_eq!(rows, ["(x:3 :t/word {:form '(f 7) :n 1})"]);
     Ok(())
 }
@@ -682,8 +682,8 @@ async fn it_keeps_the_map_an_earlier_build_wrote() -> Result<()> {
     }
     let rows = answers(&mut here, "(?x :t/word _)").await?;
     assert_eq!(rows, ["(x:1 :t/word 1)"]);
-    // The fact as it is answered names what is retracted.
-    let kept = answers(&mut peer, "(?x :t/form {:type :application ... _})").await?;
+    // The fact as it is answered, all of it asked for, names what is retracted.
+    let kept = answers(&mut peer, "(?x :t/form {:type :application ... ?rest})").await?;
     peer.submit(&format!("(retract {})", kept[0])).await?;
     let rows = answers(&mut peer, "(?x :t/form _)").await?;
     assert_eq!(rows, ["(x:1 :t/form '(greet 1))"]);

@@ -2307,7 +2307,7 @@ async fn a_deduction_reads_each_premise_in_the_layer_it_names() -> Result<()> {
         .await?;
     assert_eq!(
         replica
-            .rows("(?t :todo/placed-card {:title ?title})")
+            .rows("(?t :todo/placed-card {:title ?title ... ?rest})")
             .await?,
         [r#"(t:1 :todo/placed-card {:rank 1 :title "A"})"#]
     );
@@ -2853,14 +2853,16 @@ async fn it_reads_a_gathering_concept_by_fewer_fields_and_an_absent_member() -> 
         ]
     );
     assert_eq!(
-        replica.rows("(?b :board/card {:all ?a})").await?,
+        replica.rows("(?b :board/card {:all ?a ... ?rest})").await?,
         [
             "(b:1 :board/card {:all #{1 3} :motto \"go\" :name \"Home\"})",
             "(b:2 :board/card {:all #{} :name \"Away\"})"
         ]
     );
     assert_eq!(
-        replica.rows("(?b :board/card {:name ?n :motto _})").await?,
+        replica
+            .rows("(?b :board/card {:name ?n :motto _ ... ?rest})")
+            .await?,
         ["(b:1 :board/card {:all #{1 3} :motto \"go\" :name \"Home\"})"]
     );
     Ok(())

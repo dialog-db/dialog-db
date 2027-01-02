@@ -1367,14 +1367,45 @@ impl Query {
     /// replaced by what they were bound to. A select that reports a fact
     /// is answered as the fact an author could write back, its relation
     /// as written: `(todo:1 :todo/item {:list list:home :state :open})`,
-    /// a record's keys in the order of their words; an entry of a
-    /// collection as its key and value, `(n:1 :notebook/at* {"a" b:1})`.
+    /// a record's keys in the order of their words, those alone that a record
+    /// in the question names; an entry of a collection as its key and value,
+    /// `(n:1 :notebook/at* {"a" b:1})`.
     pub fn row(&self, conclusion: &ConceptConclusion) -> Result<Syntax, Error> {
         let fill = |slot: &Slot| match slot {
             Slot::Bound(name) if absent(conclusion, name) => Ok(None),
             slot => self.form(conclusion, slot).map(Some),
         };
         self.reported(fill)
+    }
+
+    /// The rows `conclusions` are ([`row`](Self::row)), each once: two that
+    /// differ in nothing the question names are one answer.
+    #[cfg(feature = "repository")]
+    pub(crate) fn rows<'c>(
+        &self,
+        conclusions: impl IntoIterator<Item = &'c ConceptConclusion>,
+    ) -> Result<Vec<Syntax>, Error> {
+        let rows = conclusions.into_iter().map(|row| self.row(row));
+        if !self.asks_in_part() {
+            return rows.collect();
+        }
+        let mut seen = BTreeSet::new();
+        let mut reported = Vec::new();
+        for row in rows {
+            let row = row?;
+            if seen.insert(row.to_string()) {
+                reported.push(row);
+            }
+        }
+        Ok(reported)
+    }
+
+    /// Whether its rows may show less than what it read
+    /// ([`crate::phase::answer::asked`]).
+    #[cfg(feature = "repository")]
+    pub(crate) fn asks_in_part(&self) -> bool {
+        let mut said = self.said.iter();
+        said.any(|(_, written)| crate::phase::answer::asks_in_part(written))
     }
 
     /// Answer with `facts`, what a rule asked once concludes, `(query (deduce
@@ -1487,7 +1518,7 @@ impl Query {
                     .map(Syntax::Constant)
                     .unwrap_or_else(|_| Syntax::Reference(relation.clone())),
             );
-            items.push(value);
+            items.push(crate::phase::answer::asked(written, value));
         }
         Ok(Syntax::Application(
             Box::new(present(&self.entity)?),
