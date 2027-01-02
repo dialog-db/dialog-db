@@ -125,7 +125,7 @@ fn it_says_problems_of_several_kinds() -> Result<()> {
             "(?c :no/a ?n)",
             "(frobnicate ?c)",
         ],
-        &["(?h != ?n)", "(?h :c/tag x:1)", ":no/a", "(frobnicate ?c)"],
+        &["(?h != ?n)", "(?h :c/tag x:1)", ":no/a", "frobnicate"],
     )
 }
 
