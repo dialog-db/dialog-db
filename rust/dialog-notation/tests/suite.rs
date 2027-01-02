@@ -387,6 +387,8 @@ mod negated_patterns;
 mod never_holds;
 #[path = "new_entry.rs"]
 mod new_entry;
+#[path = "newcomer.rs"]
+mod newcomer;
 #[path = "no_order.rs"]
 mod no_order;
 #[path = "node_chain.rs"]
