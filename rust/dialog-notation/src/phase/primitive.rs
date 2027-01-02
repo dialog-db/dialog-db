@@ -38,7 +38,7 @@ use crate::syntax::{Parameters, Syntax};
 use crate::written::Path;
 
 use super::core::{Core, Kind, Member};
-use super::{Refusal, apply, formula_parts, member, set};
+use super::{Refusal, formula_parts, member, set};
 
 /// How a fact's claims are read or written: the relation, by reference.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -293,10 +293,11 @@ pub enum Premise {
         /// The term on the right.
         right: Syntax,
     },
-    /// A type standing alone, `(text ?x)`: the value is of the type.
+    /// A type standing alone, `(text ?x)` or `(#[:open :done] ?x)`: the value
+    /// is of the type.
     Type {
-        /// The type word.
-        kind: String,
+        /// The type as it is written: a word, or a choice by its cases.
+        kind: Syntax,
         /// The term.
         of: Syntax,
     },
@@ -346,7 +347,13 @@ impl Premise {
                 output,
             } => triple(input, name, output),
             Premise::Constraint { left, name, right } => triple(left, name, right),
-            Premise::Type { kind, of } => apply(kind, vec![of.clone()]),
+            Premise::Type { kind, of } => Syntax::Application(
+                Box::new(kind.clone()),
+                Parameters {
+                    items: vec![of.clone()],
+                    terms: Default::default(),
+                },
+            ),
         }
     }
 
@@ -355,9 +362,15 @@ impl Premise {
         if let Some(fact) = Fact::read(written)? {
             return Ok(Premise::Fact(Box::new(fact)));
         }
+        if let (Some((_, of)), Syntax::Application(kind, _)) = (super::listing(written), written) {
+            return Ok(Premise::Type {
+                kind: (**kind).clone(),
+                of: of.clone(),
+            });
+        }
         if let Some((kind, of)) = super::typed(written) {
             return Ok(Premise::Type {
-                kind: kind.to_string(),
+                kind: Syntax::Reference(kind.to_string()),
                 of: of.clone(),
             });
         }
