@@ -45,7 +45,7 @@ async fn holding(definitions: &str) -> Result<Notebook> {
 
 /// The plain select of [`FACT`]: the subjects and names it answers.
 async fn plain(notebook: &mut Notebook) -> Result<Vec<(String, String)>> {
-    let (rows, _) = notebook.submit(&format!("{FACT}")).await?;
+    let (rows, _) = notebook.submit(FACT).await?;
     assert_eq!(
         rows,
         vec![

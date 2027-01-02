@@ -260,7 +260,7 @@ fn it_refuses_arithmetic_of_a_variable_tied_to_two_number_types() -> Result<()> 
             "(?n = ?b)",
             "([?n 1] math-sum ?r)",
         ],
-        "([?n 1] math-sum ?r)",
+        "([?a 1] math-sum ?r)",
         "text",
     )
 }

@@ -3123,6 +3123,13 @@ fn shape_as(
             {
                 return Err(Error::Unfolded(node.to_string()));
             }
+            Syntax::Application(_, held)
+                if matches!(node.applies(), Some("count" | "distinct" | "max" | "min"))
+                    && matches!(held.items.as_slice(), [Syntax::Constant(_) | Syntax::Blank]) =>
+            {
+                let apply = node.applies().unwrap_or_default();
+                return Err(crate::primitive::gathers_one(node, apply, &held.items[0]));
+            }
             // Parentheses are not data without a quote, so no list is
             // written this way.
             Syntax::Application(..) | Syntax::Said(..) => {

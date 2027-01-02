@@ -5112,14 +5112,22 @@ fn rooted(
     Ok(())
 }
 
-/// The condition that says which `free` there are by the first of `premises` that
-/// reads it, `(?l :list/item* _)`, which [`ShapeError::Unrooted`] shows.
+/// The condition that says which `free` there are by one of `premises`, which
+/// each give a greatest or a least value only of those it reads too. Which one
+/// is no matter of the order they are written in, or of what `free` is called:
+/// a rule is named by it.
 pub(crate) fn root(premises: &[Syntax], free: &str) -> Option<Syntax> {
     let binds =
         |premise: &&Syntax| !matches!(premise.applies(), Some("unless" | "<" | "<=" | ">" | ">="));
-    let mut reads = premises.iter().filter(binds);
-    let first = reads.find(|premise| names(premise).iter().any(|name| name == free))?;
-    Some(branches::rooting(first, free))
+    let reads = premises.iter().filter(binds);
+    let reads = reads.filter(|premise| names(premise).iter().any(|name| name == free));
+    let unnamed = BTreeMap::from([(free.to_string(), Syntax::Blank)]);
+    let roots = reads.map(|premise| branches::rooting(premise, free));
+    roots.min_by_key(|root| {
+        // Two relations that read `free` at other places are told apart too.
+        let named = crate::pattern::replaced(root, &unnamed).to_string();
+        (named, root.to_string())
+    })
 }
 
 /// Whether some read among `premises` types `name` as an entity or is of

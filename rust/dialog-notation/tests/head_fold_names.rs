@@ -316,8 +316,8 @@ async fn it_answers_selects_of_one_fold_side_by_side() -> Result<()> {
         both,
         [
             "{:m 5 :s c:1}",
-            "{:m 7 :s c:2}",
             "{:m 5 :t c:1}",
+            "{:m 7 :s c:2}",
             "{:m 7 :t c:2}"
         ],
         "each select is answered"

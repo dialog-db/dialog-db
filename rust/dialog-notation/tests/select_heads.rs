@@ -524,7 +524,7 @@ async fn it_refuses_a_head_that_no_answer_fills() -> Result<()> {
         ),
         (
             "(query (deduce (my:row :my/row* {:x (max ?t)})) (?i :g/name _) (?i :g/tag* (option ?t)))",
-            "max of none",
+            "which only an optional premise binds",
         ),
     ] {
         let why = refused(&mut notebook, select).await?;
@@ -557,7 +557,7 @@ async fn it_shows_what_a_retraction_of_any_entity_takes() -> Result<()> {
         let mut notebook = held().await?;
         let every = "(?i :g/tag* ?t)";
         let before = notebook.submit(every).await?.0;
-        let selected = notebook.submit(&format!("{fact}")).await?.0;
+        let selected = notebook.submit(fact).await?.0;
         assert_eq!(selected, shown, "{fact}");
         notebook.submit(&format!("(retract {fact})")).await?;
         let after = notebook.submit(every).await?.0;

@@ -425,7 +425,7 @@ async fn it_types_a_concept_field_by_every_clause_that_reads_it() -> Result<()> 
 
 /// An arithmetic operand that holds no number is `Error::Mistyped` at the
 /// check, naming it, wherever the arithmetic stands: directly and under
-/// `unless`, a difference, a product and a chained sum. Nothing is
+/// `unless`, a difference and a product; directly, a chained sum. Nothing is
 /// written of it.
 #[dialog_common::test]
 async fn it_refuses_an_infix_operand_of_no_number_wherever_it_stands() -> Result<()> {
@@ -436,6 +436,10 @@ async fn it_refuses_an_infix_operand_of_no_number_wherever_it_stands() -> Result
         "([?o 1] math-sum ?s) ([?s 2] math-sum ?r)",
     ] {
         for stands in [arithmetic.to_string(), format!("(unless {arithmetic})")] {
+            // An `unless` is of one condition.
+            if stands.starts_with("(unless") && arithmetic.contains(") (") {
+                continue;
+            }
             let document = format!(
                 "(query (deduce (my:row :my/row* [?p ?r])) (?p :src/n ?r) (?p :src/t ?o) {stands})"
             );

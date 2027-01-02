@@ -418,8 +418,11 @@ async fn it_gathers_in_the_trips_of_the_rows() -> Result<()> {
                     cost.trips <= costs[0].trips + more,
                     "{layers} layers: {text}"
                 );
+                // A list needs one block more of three layers, asked for beside the
+                // others.
+                let listed = text.contains("(list ");
                 assert!(
-                    cost.requests <= costs[0].requests + layers as u64,
+                    cost.requests <= costs[0].requests + layers as u64 + u64::from(listed),
                     "{layers} layers: {text}"
                 );
             }

@@ -210,7 +210,7 @@ async fn selects_that_hit_neither_m1_nor_m2_answer_as_before() -> Result<()> {
         ),
         (
             "(query (deduce (my:row :my/row* {:x ?x :n (count ?s)})) (?x :t/score* _) (?x :t/score* ?s))",
-            vec!["{:x x:1 :n 2}", "{:x x:2 :n 1}"],
+            vec!["{:n 1 :x x:2}", "{:n 2 :x x:1}"],
         ),
         (
             "(query (deduce (my:row :my/row* {:x ?x :s (distinct ?s)})) (?x :t/score* _) (?x :t/score* ?s))",

@@ -877,11 +877,11 @@ async fn it_ranks_a_whole_number_beside_a_fraction_on_a_cycle_too() -> Result<()
                         ("(?x :o/min* ?v)", Some(format!("(p:1 :o/min* {low})"))),
                         (
                             "(query (deduce (my:row :my/row* {:x ?x :v (max ?v)})) (?x :k/r* ?v))",
-                            Some(format!("{{:x p:1 :v {high}}}")),
+                            Some(format!("{{:v {high} :x p:1}}")),
                         ),
                         (
                             "(query (deduce (my:row :my/row* {:x ?x :v (min ?v)})) (?x :k/r* ?v))",
-                            Some(format!("{{:x p:1 :v {low}}}")),
+                            Some(format!("{{:v {low} :x p:1}}")),
                         ),
                     ] {
                         if cycle && select.contains(":k/r* ?v") {
