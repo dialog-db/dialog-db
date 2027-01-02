@@ -405,7 +405,7 @@ fn it_knows_no_gather_in_what_a_premise_reads() -> Result<()> {
         ];
         // A select of one fact, which says all it asks.
         if !premise.contains("unless") {
-            forms.push(format!("{premise}"));
+            forms.push(premise.to_string());
         }
         // A rule that writes is told first of the entry nothing fires it by.
         if !premise.contains("entry") {
@@ -499,7 +499,6 @@ async fn it_tells_one_of_what_is_gathered_from_all_of_it() -> Result<()> {
         deduced(" {:t ?t :n (count ?t)}", ""),
         deduced(" {:t ?t :n ?n}", "(?n = (count ?t))"),
         deduced("* ?t", "(?n = (count ?t)) (?n > 1)"),
-        deduced(" {:t ?t :n ?n}", "(?n = (max ?t))"),
     ] {
         let error = refused(&rule)?;
         assert!(
@@ -507,6 +506,13 @@ async fn it_tells_one_of_what_is_gathered_from_all_of_it() -> Result<()> {
             "{rule}: {error:?}"
         );
     }
+    // The greatest of them is one, and the whole record goes with it.
+    let error = refused(&deduced(" {:t ?t :n ?n}", "(?n = (max ?t))"))?;
+    assert!(
+        matches!(&error, Error::Shape(ShapeError::Unpicked(of, _, pick))
+            if of == "t" && pick == "(max {:t ?t :n ?t} :by ?t)"),
+        "{error:?}"
+    );
     // Named apart, each of several is still no one value.
     let apart = "(?p :post/tag* ?each) (?n = (count ?each)) (?n > 1)";
     let error = refused(&deduced(" ?t", apart))?;

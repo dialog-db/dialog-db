@@ -319,7 +319,7 @@ async fn it_finds_the_value_a_relation_was_given_through_its_type() -> Result<()
             ("(?t :k/x (text ?v))", vec!["(t:1 :k/x \"old\")"]),
             ("(?t :k/e (text ?v))", vec![]),
         ] {
-            let found = notebook.submit(&format!("{read}")).await?.0;
+            let found = notebook.submit(read).await?.0;
             assert_eq!(found, rows, "{read} by {rules}");
         }
     }

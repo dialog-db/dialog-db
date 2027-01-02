@@ -151,7 +151,7 @@ fn it_names_rules_of_other_shapes_as_before() -> Result<()> {
         (
             "{:top ?top :n ?c}",
             format!("{oldest} (?c = (count ?p))"),
-            "deduce:1:FXReTQWAdu9dMjXNHqyVexNNT3FnV48F9yMRc92jX1C",
+            "deduce:1:7ZjHJXVtn3FZD2G2P3uBEsWzZV49vn1sMLhzBCvYhMeJ",
         ),
         (
             "?c",

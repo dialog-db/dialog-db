@@ -82,7 +82,7 @@ fn it_says_what_to_write() -> Result<()> {
         ),
         (
             "(:p/name \"Ada\")",
-            "before the relation",
+            "write the entity it is about",
             "(?it :p/name \"Ada\")",
         ),
         (

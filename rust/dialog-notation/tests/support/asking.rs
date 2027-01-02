@@ -32,7 +32,7 @@ pub fn asking(premises: &str) -> String {
                 said.join(" ")
             )
         }
-        _ => format!("{premises}"),
+        _ => premises.to_string(),
     }
 }
 

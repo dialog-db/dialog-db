@@ -741,9 +741,9 @@ async fn it_reads_a_record_alike_with_a_backtick_and_without() -> Result<()> {
         ("(?x :t/record `{:a 1})", "(?x :t/record {:a 1})", 2),
         ("(?x :t/record `{:a ?a})", "(?x :t/record {:a ?a})", 2),
     ] {
-        let rows = answers(&mut notebook, &format!("{marked}")).await?;
+        let rows = answers(&mut notebook, marked).await?;
         assert_eq!(rows.len(), found, "{marked}: {rows:?}");
-        let same = answers(&mut notebook, &format!("{bare}")).await?;
+        let same = answers(&mut notebook, bare).await?;
         assert_eq!(rows, same, "{marked}");
         let rule = |premise: &str| format!("(rule (deduce (?x :t/rest 1)) {premise})");
         assert_eq!(names(&rule(marked))?, names(&rule(bare))?, "{marked}");
@@ -768,7 +768,7 @@ async fn it_reads_a_record_alike_with_a_backtick_and_without() -> Result<()> {
             // A query is the rule it would be, which takes nothing apart there.
             for written in [marked, bare] {
                 let refused = answers(&mut notebook, &select(written)).await;
-                let refused = format!("{:#}", refused.err().expect("a refusal"));
+                let refused = format!("{:#}", refused.expect_err("a refusal"));
                 assert!(refused.contains("under `unless`"), "{refused}");
             }
             continue;

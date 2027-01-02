@@ -648,7 +648,7 @@ async fn it_picks_among_values_of_several_types() -> Result<()> {
     assert_eq!(found, ["(x:1 :a/best {:rank 3})"]);
     assert_eq!(
         read,
-        ["{:t x:1 :r 3}"],
+        ["{:r 3 :t x:1}"],
         "as a read of the values ranks them"
     );
     Ok(())

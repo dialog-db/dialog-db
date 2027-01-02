@@ -228,11 +228,6 @@ async fn it_names_the_greatest_of_all_there_are() -> Result<()> {
         ("[?top]", "", "[40]"),
         ("{:top ?top :of 1}", "", "{:of 1 :top 40}"),
         ("{:top ?top}", " (?top > 20)", "{:top 40}"),
-        (
-            "{:top ?top :name ?name}",
-            " (?q :person/age ?top) (?q :person/name ?name)",
-            r#"{:name "Ann" :top 40}"#,
-        ),
     ] {
         let mut notebook = open().await?;
         notebook.submit(claim).await?;
@@ -246,6 +241,15 @@ async fn it_names_the_greatest_of_all_there_are() -> Result<()> {
         let shown = answers(&mut notebook, "(?rule :syntax `(rule ... _))").await?;
         assert!(shown[0].contains("(?top = (max ?age))"), "{shown:?}");
     }
+    // Several may be as old, so each is a fact of its own.
+    let mut notebook = open().await?;
+    let oldest = format!(
+        "(query (deduce (?q :all/about {{:top ?top :name ?name}})) {premises} \
+         (?q :person/age ?top) (?q :person/name ?name))"
+    );
+    let oldest = answers(&mut notebook, &oldest).await?;
+    assert_eq!(oldest.len(), 1, "{oldest:?}");
+    assert!(oldest[0].contains(r#"{:name "Ann" :top 40}"#), "{oldest:?}");
     // Of nothing there is none.
     let mut notebook = open().await?;
     let none = "(query (deduce (all:it :all/about [?top])) (?p :person/age* ?age) (?age > 99) \

@@ -406,6 +406,8 @@ fn random_premises(rng: &mut Rng, apart: bool) -> (String, String, String, Strin
             4 => format!("(_ :h/m* {is}{layer})"),
             5 => format!("(?x :h/p {is}{named})"),
             6 | 7 => format!("(?x :h/pair {{:a {is} :b {other}}})"),
+            // A rule reads what may be missing as such, and says no variable of it.
+            8 | 9 if other.contains('?') => format!("(?x :h/part {{:a {is}}})"),
             8 | 9 => format!("(?x :h/part {{:a {is} :b {other}}})"),
             _ => format!(
                 "(?x :h/log* {{\"k\" {is}}}{})",

@@ -828,10 +828,11 @@ fn elects_alone(heads: &[Syntax], name: &str, written: &[&Syntax]) -> bool {
     // A head elects by its whole value or by a field of it.
     let is = |held: &Syntax| matches!(held, Syntax::Variable(held) if held == name);
     let field = |value: &Syntax| match value {
-        // An entry of a collection has a key that is found, and elects nothing.
+        // An entry of a collection, under a key that is found or that is no
+        // name, elects nothing.
         Syntax::Map(entries) => {
             entries.iter().any(|(_, held)| is(held))
-                && (entries.iter()).all(|(key, _)| super::names(key).is_empty())
+                && (entries.iter()).all(|(key, _)| matches!(key, Syntax::Reference(_)))
         }
         _ => false,
     };

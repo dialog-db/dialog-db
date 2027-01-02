@@ -93,7 +93,7 @@ async fn it_answers_a_typed_blank_wherever_it_is_written() -> Result<()> {
         for after in ["", " (?x :m/b* ?v)"] {
             // Beside another premise a select says what to show.
             let asking = |fact: &str| match after {
-                "" => format!("{fact}"),
+                "" => fact.to_string(),
                 _ => format!("(query (deduce (my:row :my/row* [?x])) {fact}{after})"),
             };
             let blank = rows(&mut notebook, &asking(fact)).await?;

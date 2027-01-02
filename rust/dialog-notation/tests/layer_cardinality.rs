@@ -215,8 +215,8 @@ async fn it_elects_within_each_layer_where_the_layer_is_free() -> Result<()> {
     assert_eq!(
         rows,
         [
-            r#"{:t todo:1 :l "b" :layer :memory}"#,
-            r#"{:t todo:1 :l "c" :layer :session}"#
+            r#"{:l "b" :layer :memory :t todo:1}"#,
+            r#"{:l "c" :layer :session :t todo:1}"#
         ]
     );
     Ok(())
@@ -247,6 +247,15 @@ async fn it_answers_an_optional_read_in_a_free_layer() -> Result<()> {
                 "(todo:2 :todo/seen* {})",
             ],
         ),
+        // The layer is shown, so what no layer holds has no row.
+        (
+            "{:at ?layer}",
+            "(?t :todo/title (option ?x) :in ?layer)",
+            vec![
+                "(todo:1 :todo/seen* {:at :memory})",
+                "(todo:1 :todo/seen* {:at :session})",
+            ],
+        ),
         (
             "{:n ?n}",
             "(?t :todo/title* ?x :in ?layer) (?n = (count ?x))",
@@ -269,31 +278,6 @@ async fn it_answers_an_optional_read_in_a_free_layer() -> Result<()> {
         read.sort();
         assert_eq!(read, expected, "{rule}");
     }
-    Ok(())
-}
-
-/// An optional read in a free layer is not built where the layer is shown:
-/// refused at the check with `Error::Unsupported`, so no accepted document
-/// reads one, and a rule and a select cannot answer it differently. In a
-/// layer nothing else names it is read in any (`any_layer.rs`).
-#[dialog_common::test]
-fn it_refuses_an_optional_read_in_a_free_layer_that_is_shown() -> Result<()> {
-    let text = "(query (deduce (my:row :my/row* {:t ?t :at ?layer})) (?t :todo/done _) \
-                (?t :todo/title (option ?x) :in ?layer))";
-    let checked = dialog_notation::compiler::check(
-        &dialog_notation::Analyzer::new()?,
-        &format!(
-            "(concept :todo/title :the app.todo/title :as text) \
-             (concept :todo/done :the app.todo/done :as boolean) {text}"
-        ),
-    );
-    assert!(
-        checked
-            .refusals()
-            .any(|refused| matches!(&refused.refusal, Some(Error::Unsupported(_)))),
-        "{text}: {:?}",
-        checked.diagnostics()
-    );
     Ok(())
 }
 

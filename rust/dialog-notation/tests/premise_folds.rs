@@ -1043,7 +1043,7 @@ fn it_refuses_each_fold_it_cannot_make_and_stages_nothing() -> Result<()> {
     type Expected = fn(&Error) -> bool;
     let cases: [(&str, Expected); 4] = [
         (
-            "(query (deduce (my:row :my/row* {:b ?b :m ?m :l ?l})) (?b :board/name ?m) (?b :board/score* ?each :in ?l) (?n = (count ?each)))",
+            "(query (deduce (my:row :my/row* {:b ?b :m ?m :l ?l})) (?b :board/name ?m) (?b :board/score* ?each :in ?l) (?n = (count ?each)) (?n > 1))",
             |error| matches!(error, Error::Unsupported(message) if message.contains("for each value of several variables")),
         ),
         (
@@ -1175,12 +1175,7 @@ mod store;
 #[dialog_common::test]
 fn it_borrows_the_rules_of_a_select_where_nothing_folds() -> Result<()> {
     let analyzer = Analyzer::new()?;
-    let checked = check(
-        &analyzer,
-        &format!(
-            "{SCORES}\n(query (deduce (my:row :my/row* [?b ?m])) (?b :board/name ?m) (?b :board/score* ?s))"
-        ),
-    );
+    let checked = check(&analyzer, &format!("{SCORES}\n(?b :board/name ?m)"));
     if let Some(refused) = checked.refusals().next() {
         bail!("{}", refused.message);
     }

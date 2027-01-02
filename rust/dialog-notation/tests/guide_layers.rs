@@ -176,7 +176,7 @@ async fn it_reads_in_any_layer_and_says_which() -> Result<()> {
     );
     assert_eq!(
         run(&mut bob, which).await?,
-        ["{:shop shop:bakery :layer :session}"]
+        ["{:layer :session :shop shop:bakery}"]
     );
     assert_eq!(run(&mut bob, none).await?.len(), 2);
 
