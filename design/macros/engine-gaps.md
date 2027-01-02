@@ -2156,7 +2156,7 @@ Calls taken, to confirm:
 
 Not done: a fallback, "none" for a missing nick. `coalesce` takes a value,
 and a variable of a pattern holds a form as it is written, so
-`({:source ?nick :fallback "none"} coalesce ?n)` is refused in a rule about
+`({:value ?nick :default "none"} coalesce ?n)` is refused in a rule about
 syntax. Two rules say it: one whose pattern has `:nick ?nick`, and one
 whose pattern leaves it out and that writes "none". The inversion refuses a
 mark whose variable is a part of another form than the one the conclusion

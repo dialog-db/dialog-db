@@ -12,38 +12,32 @@ use dialog_query::definition::{BuildError, Definition, Member, Premise};
 /// Every formula an author can write a rule with: its name, as it was written
 /// before, its input, the type of what is read and of what it gives.
 const FORMULAS: [(&str, &str, &str, &str, &str); 24] = [
-    (
-        "math-sum",
-        "math/sum",
-        "{:of ?a :with ?b}",
-        "integer",
-        "integer",
-    ),
+    ("math-sum", "math/sum", "[?a ?b]", "integer", "integer"),
     (
         "math-difference",
         "math/difference",
-        "{:of ?a :subtract ?b}",
+        "[?a ?b]",
         "float",
         "float",
     ),
     (
         "math-product",
         "math/product",
-        "{:of ?a :times ?b}",
+        "[?a ?b]",
         "integer",
         "integer",
     ),
     (
         "math-quotient",
         "math/quotient",
-        "{:of ?a :by ?b}",
+        "[?a ?b]",
         "float",
         "float",
     ),
     (
         "math-modulo",
         "math/modulo",
-        "{:of ?a :by ?b}",
+        "[?a ?b]",
         "integer",
         "integer",
     ),
@@ -53,7 +47,7 @@ const FORMULAS: [(&str, &str, &str, &str, &str); 24] = [
     (
         "text-concatenate",
         "text/concatenate",
-        "{:first ?a :second ?b}",
+        "[?a ?b]",
         "text",
         "text",
     ),
@@ -70,14 +64,14 @@ const FORMULAS: [(&str, &str, &str, &str, &str); 24] = [
     (
         "text-suffix",
         "text/suffix",
-        "{:of ?a :length 4}",
+        "{:text ?a :length 4}",
         "text",
         "text",
     ),
     (
         "text-common-suffix-length",
         "text/common-suffix-length",
-        "{:of ?a :with ?b}",
+        "{:compare ?a :with ?b}",
         "text",
         "natural",
     ),
@@ -85,17 +79,11 @@ const FORMULAS: [(&str, &str, &str, &str, &str); 24] = [
     (
         "boolean-and",
         "boolean/and",
-        "{:left ?a :right ?b}",
+        "[?a ?b]",
         "boolean",
         "boolean",
     ),
-    (
-        "boolean-or",
-        "boolean/or",
-        "{:left ?a :right ?b}",
-        "boolean",
-        "boolean",
-    ),
+    ("boolean-or", "boolean/or", "[?a ?b]", "boolean", "boolean"),
     ("boolean-not", "boolean/not", "?a", "boolean", "boolean"),
     ("float-parse", "float/parse", "?a", "text", "float"),
     ("layer-memory", "layer/memory", "?a", "text", "entity"),
@@ -116,7 +104,7 @@ const FORMULAS: [(&str, &str, &str, &str, &str); 24] = [
     (
         "coalesce",
         "coalesce/coalesce",
-        "{:source ?a :fallback ?b}",
+        "{:value ?a :default ?b}",
         "text",
         "text",
     ),

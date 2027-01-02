@@ -67,6 +67,7 @@
 //! | `boolean/and`, `boolean/or` | `is` | `left`, `right` |
 //! | `boolean/not` | `is` | nothing |
 //! | `collection/member` | `is` | nothing: a member of the collection `of`, which holds no value that is itself |
+//! | `collection/length` | `is` | nothing: a number of a collection |
 //! | `collection/concatenate` | `is` | nothing a layer is named by: a list |
 //! | `collection/whole` | `is` | nothing a layer is named by: a record |
 //! | `unsigned-integer/parse`, `signed-integer/parse`, `float/parse` | `is` | nothing: a number of a text |
@@ -1667,6 +1668,7 @@ mod tests {
         ("boolean/or", &[("is", &["left", "right"])]),
         ("boolean/not", &[("is", &[])]),
         ("collection/member", &[("is", &[])]),
+        ("collection/length", &[("is", &[])]),
         ("collection/concatenate", &[("is", &[])]),
         ("collection/whole", &[("is", &[])]),
         ("text/from", &[("is", &["value"])]),

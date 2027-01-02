@@ -37,7 +37,7 @@ const NAMES: &str = "(concept :task/name :the app.task/name :as text)
     (concept :task/form :the app.task/form :as any)";
 
 /// Forms that come back as they are, part for part and name for name.
-const WRITTEN: [&str; 25] = [
+const WRITTEN: [&str; 35] = [
     "(rule (deduce (?task :task/title ?name)) (?task :task/name ?name) (deduce (?task :task/tag* ?words)) (?task :task/note ?words))",
     "(rule (?task :task/name ?name) (deduce (?task :task/title ?name :task/done true)))",
     "(rule (?t :task/half ?h) (?h = 1.5) (assert (?t :task/done true)))",
@@ -45,6 +45,10 @@ const WRITTEN: [&str; 25] = [
     "(rule (?a :task/tag* ?tag) (?n = (count ?tag)) (?a :task/name _) (unless (?a :task/done true)) (deduce (?a :task/points ?n)))",
     "(rule (deduce (?a :task/page {:html ?all})) (?a :task/name _) (?a :task/tag* ?tag) (?n = (count ?tag)) (?all = [:p ?n \" of \" ?n]))",
     "(view/html (?a :task/page [:p ?n]) (?n = (count ?tag)) (?a :task/tag* ?tag) (?a :task/name _))",
+    // Of those with as many points as the one with most, and only where there
+    // are several.
+    "(rule (deduce (?a :task/form \"many\")) (?a :task/name _) (?a :task/blocks* ?b) (?b :task/points ?p) (?top = (max ?p)) (?a :task/blocks* ?c) (?c :task/points ?top) (?n = (count ?c)) (?n > 1))",
+    "(view/html (?a :task/page [:p ?n]) (?a :task/name _) (?a :task/blocks* ?b) (?b :task/points ?p) (?top = (max ?p)) (?a :task/blocks* ?c) (?c :task/points ?top) (?n = (count ?c)) (?n > 1))",
     "(rule (deduce (?a :task/points (count ?tag))) (?a :task/tag* ?tag) (?a :task/name ?name))",
     "(rule (?end :task/end! {:item ?t}) (?t :task/name ?unread) (?t :task/note _) (assert (?t :task/done true)))",
     "(rule (?a :task/slot {?key ?b}) (deduce (?b :task/tag* ?key)))",
@@ -62,7 +66,15 @@ const WRITTEN: [&str; 25] = [
     "(rule (deduce (?task :task/tag* ?tag)) (?task :task/name ?tag :in :session))",
     "(rule (?task :task/points 3) (deduce (?task :task/title \"three\")))",
     "(rule (deduce (?one :task/title ?name)) (?one :task/name ?name) (?one :task/blocks ?two) (?two :task/name ?name))",
-    "(rule (?task :task/points ?count) ({:of ?count :with 1} math-sum ?next) (deduce (?task :task/points* ?next)))",
+    "(rule (?task :task/points ?count) ([?count 1] math-sum ?next) (deduce (?task :task/points* ?next)))",
+    "(rule (deduce (?task :task/tag* ?tag)) (?task :task/name ?tag :in _))",
+    "(rule (deduce (?task :task/tag* ?tag)) (?task :task/note ?tag :in ?layer))",
+    "(rule (deduce (?task :task/tag* ?tag)) (?task :task/name ?tag :in _) (?task :task/note _ :in ?there))",
+    "(rule (deduce (?task :task/tag* ?tag)) (?task :task/tag* ?tag :in _) (?task :task/name _))",
+    "(rule (?end :task/end! {:item ?t}) (?t :task/name ?name :in _) (assert (?t :task/tag* ?name)))",
+    "(rule (deduce (?task :task/title \"bare\")) (?task :task/points _) (unless (?task :task/name _ :in _)))",
+    "(rule (deduce (?task :task/tag* ?tag :in ?layer)) (?task :task/name ?tag :in ?layer))",
+    "(rule (deduce (?task :task/tag* ?tag)) (_ claim-one {:is (text ?tag) :of ?task :the :app.task/name}))",
 ];
 
 struct Space<'a, E> {

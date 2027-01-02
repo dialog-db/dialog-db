@@ -2302,6 +2302,9 @@ pub struct Relations {
     /// a database gave leave open, with those claims as a document writes
     /// them: no claim is found by it while the document is read.
     contested: BTreeMap<String, Vec<String>>,
+    /// Whether what is read says again what ran in an earlier release
+    /// ([`moving`](Self::moving)).
+    moving: bool,
 }
 
 /// `name` with neither the star of a use of every value nor the `!` of
@@ -2412,6 +2415,18 @@ impl Relations {
     /// No relation declared.
     pub fn new() -> Self {
         Relations::default()
+    }
+
+    /// Takes what is read from here on for rules that ran already
+    /// ([`crate::Analyzer::for_migration`]).
+    pub(crate) fn move_rules(&mut self) {
+        self.moving = true;
+    }
+
+    /// Whether what is read are rules that ran already: one that only may not
+    /// be written anew is told of, and taken.
+    pub(crate) fn moving(&self) -> bool {
+        self.moving
     }
 
     /// The claim of a concept that `claim` would take the place of were it

@@ -38,6 +38,7 @@ use crate::concept::query::ConceptQuery;
 use crate::constraint::Constraint as EngineConstraint;
 use crate::constraint::type_of::{TypeOf, inhabits};
 use crate::corpus::{Entity, Type as ValueType, Value};
+use crate::formula::arguments::{Arguments, arguments};
 use crate::formula::name::full_of;
 use crate::notation::fold::is_fold;
 use crate::pattern::Pattern;
@@ -579,7 +580,7 @@ impl Body {
                     .push((Value::String(cell.clone()), untyped(shape)));
                 }
                 Ok(vec![Premise::Formula(Formula {
-                    input: asked(input),
+                    input: asked(query.name(), input),
                     name: full_of(query.name()),
                     output: given(output),
                 })])
@@ -956,9 +957,29 @@ fn record(entries: Vec<(Value, Shape)>) -> Shape {
     }
 }
 
-/// What a formula is asked with: its one input as it is, or several by their
-/// cells.
-fn asked(mut input: Vec<(Value, Shape)>) -> Shape {
+/// What the formula `name` is asked with, given by its cells: its one input as
+/// it is, or several as they are written ([`arguments`]).
+fn asked(name: &str, mut input: Vec<(Value, Shape)>) -> Shape {
+    if let Some(written) = arguments(name) {
+        let place = |cell: &Value| {
+            let mut cells = written.cells().into_iter();
+            cells.position(|held| matches!(cell, Value::String(cell) if cell == held))
+        };
+        input.sort_by_key(|(cell, _)| place(cell));
+        if let Arguments::Listed(_) = written {
+            return Shape::Tuple(Items {
+                first: input.into_iter().map(|(_, held)| held).collect(),
+                rest: None,
+            });
+        }
+        for (cell, _) in &mut input {
+            if let Value::String(held) = cell
+                && let Some(name) = written.name(held)
+            {
+                *held = name.into();
+            }
+        }
+    }
     match input.len() {
         1 => input.remove(0).1,
         _ => record(input),
@@ -1578,7 +1599,7 @@ fn formula(name: &str, schema: &Schema, parameters: &Parameters) -> Said<Vec<Pre
         .push((Value::String(cell.clone()), held));
     }
     Ok(vec![Premise::Formula(Formula {
-        input: asked(input),
+        input: asked(name, input),
         name: full_of(name),
         output: match answers_is {
             true => output.remove(0).1,
@@ -1658,10 +1679,13 @@ fn constrained(
                 Ok((Value::String(name.to_string()), held))
             };
             Ok(Some(Premise::Formula(Formula {
-                input: record(vec![
-                    cell("source", &held.source)?,
-                    cell("fallback", &held.fallback)?,
-                ]),
+                input: asked(
+                    COALESCE,
+                    vec![
+                        cell("source", &held.source)?,
+                        cell("fallback", &held.fallback)?,
+                    ],
+                ),
                 name: full_of(COALESCE),
                 output: given_as(&held.is)?,
             })))
