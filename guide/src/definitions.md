@@ -58,7 +58,16 @@ A rule that writes is held to the same. The values one rule writes are written a
   (assert (?to :grocery/tag* ?tag)))       ; :grocery/tag here is an error
 ```
 
-What the command brings is one value each time, and so is what is read without a star of what it names. Two constants under one plain name, `(assert (?item :grocery/label "new" :grocery/label "sale"))`, are an error too, and in a `deduce` as well. A rule that asserts both `:grocery/tag` and `:grocery/tag*` of one item gets a warning.
+Several entities that meet the conditions give several values as well, star or not. Each item of a shop has a name, so this rule is an error until it says `:shop/stock*`, or writes what another rule picks of them:
+
+```clojure
+(rule (_ :shop/list! {:shop ?shop})
+  (?item :grocery/shop ?shop)
+  (?item :grocery/name ?name)
+  (assert (?shop :shop/stock ?name)))
+```
+
+What the command brings is one value each time, and so is what is read without a star of what it names. What is read of any entity, `(_ :grocery/user ?who :in :session)`, is taken for one. Two constants under one plain name, `(assert (?item :grocery/label "new" :grocery/label "sale"))`, are an error too, and in a `deduce` as well. A rule that asserts both `:grocery/tag` and `:grocery/tag*` of one item gets a warning.
 
 The third concept is of a **command**, which nothing in the concept shows. A command is any relation written into the channel, with a `!` after its name (see [Channels](./channels.md)).
 

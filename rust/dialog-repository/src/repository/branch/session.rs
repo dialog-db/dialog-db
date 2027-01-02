@@ -5739,7 +5739,8 @@ impl<'a> QueryEnv<'a> {
 
     /// Every rule the layers hold that says something its author all but
     /// certainly did not mean, with what, sorted by rule: a `coalesce` with no
-    /// value to fall back to, or an `unless` asking for a value that is none of
+    /// value to fall back to, a relation written as one value that the rule may
+    /// find several of, or an `unless` asking for a value that is none of
     /// the type it reads, or of any type the relation is declared with on the
     /// primary. The rule is evaluated as it says. The
     /// declarations are read for the relations such an `unless` names alone,
@@ -5754,6 +5755,10 @@ impl<'a> QueryEnv<'a> {
                 Some(Hydrated::Inductive(rule)) => rule.analysis(),
                 Some(Hydrated::Syntax(_)) | None => continue,
             };
+            if let Some(Hydrated::Inductive(rule)) = &rule {
+                let several = rule.several_written().into_iter();
+                warnings.extend(several.map(|why| (entity.clone(), why.into())));
+            }
             for fallback in analysis.empty_fallbacks() {
                 warnings.push((entity.clone(), Warning::EmptyFallback(fallback)));
             }
