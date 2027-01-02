@@ -162,6 +162,63 @@ async fn it_keeps_a_fact_in_the_session_and_reads_it_only_there() -> Result<()> 
     Ok(())
 }
 
+/// `:in _` has a row for each layer that holds a value, and a variable says
+/// which. A starred read has each value once, an `unless` asks whether any
+/// layer holds one, and a retraction takes it from every layer.
+#[dialog_common::test]
+async fn it_reads_in_any_layer_and_says_which() -> Result<()> {
+    let (_, mut bob) = list().await?;
+    run(&mut bob, HERE).await?;
+    run(
+        &mut bob,
+        "(assert (app:grocery :grocery/here shop:bakery :in :session))",
+    )
+    .await?;
+    let any = "(select (app:grocery :grocery/here ?shop :in _))";
+    let which = "(select {:shop ?shop :layer ?layer} (app:grocery :grocery/here ?shop :in ?layer))";
+    let none = "(select ?app (?app :shop/name _) (unless (?app :grocery/here _ :in _)))";
+    assert_eq!(
+        run(&mut bob, any).await?,
+        ["(app:grocery :grocery/here shop:bakery)"]
+    );
+    assert_eq!(
+        run(&mut bob, which).await?,
+        ["{:shop shop:bakery :layer :session}"]
+    );
+    assert_eq!(run(&mut bob, none).await?.len(), 2);
+
+    run(
+        &mut bob,
+        "(assert (app:grocery :grocery/here shop:market)) (assert (shop:market :grocery/here shop:market :in :session))",
+    )
+    .await?;
+    let mut rows = run(&mut bob, any).await?;
+    rows.sort();
+    assert_eq!(
+        rows,
+        [
+            "(app:grocery :grocery/here shop:bakery)",
+            "(app:grocery :grocery/here shop:market)"
+        ]
+    );
+    assert_eq!(run(&mut bob, none).await?, ["shop:bakery"]);
+
+    run(&mut bob, "(assert (app:grocery :grocery/here shop:bakery))").await?;
+    assert_eq!(run(&mut bob, any).await?.len(), 2);
+    assert_eq!(
+        run(
+            &mut bob,
+            "(select (app:grocery :grocery/here* ?shop :in _))"
+        )
+        .await?,
+        ["(app:grocery :grocery/here* shop:bakery)"]
+    );
+
+    run(&mut bob, "(retract (app:grocery :grocery/here _ :in _))").await?;
+    assert!(run(&mut bob, any).await?.is_empty());
+    Ok(())
+}
+
 /// An effect names the layer it writes, a rule reads the session beside
 /// the list, and a view of that is drawn again when the session changes.
 #[dialog_common::test]

@@ -22,9 +22,9 @@ const CONCEPTS: &str = "(concept :task/title :the d.task/title :as text)
 
 const TASK: &str =
     "(rule (deduce (?this :app/task {:done ?done :note (option ?note) :title ?title}))
-    (?this :task/title ?title :in _)
-    (?this :task/done ?done :in _)
-    (?this :task/note (option ?note) :in _))";
+    (?this :task/title ?title)
+    (?this :task/done ?done)
+    (?this :task/note (option ?note)))";
 const LIST: &str = "(rule (deduce (?this :app/list {})) (?this :list/song _ :in _))";
 const STORE: &str = r#"(assert (task:1 :app/task {:title "Milk" :done false}))"#;
 const READ: &str = "(select (?task :app/task ?is))";

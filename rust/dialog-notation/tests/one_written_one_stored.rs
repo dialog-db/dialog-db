@@ -24,6 +24,10 @@ use dialog_notation::compiler::check;
 use dialog_notation::{Analyzer, Step};
 use futures_util::TryStreamExt as _;
 
+#[path = "support/elects.rs"]
+mod elects;
+use elects::elects;
+
 #[path = "support/session.rs"]
 mod session;
 use session::Notebook;
@@ -935,8 +939,8 @@ const TWO: &[(&str, &str, &str)] = &[
     ),
     (
         "the memory layer, or any",
-        "(rule (deduce (?t :o/v ?b)) (?t :c/b ?b))",
-        "(rule (deduce (?t :o/v ?b)) (?t :c/b ?b :in _))",
+        "(rule (deduce (?t :o/v* ?b)) (?t :c/b ?b))",
+        "(rule (deduce (?t :o/v* ?b)) (?t :c/b ?b :in _))",
     ),
     (
         "one entity or two",

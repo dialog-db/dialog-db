@@ -57,7 +57,7 @@ const DEFINITIONS: [&str; 10] = [
     "(rule (?i :item/price ?a) ({:of ?a :with 1} math-sum ?b) (?b < 9) \
      (assert (?i :item/price ?b)))",
     "(deduce {:when #{(?i :item/name ?n :in _) (?i :item/tag* ?t)} \
-     :assert #{(?i :item/label ?n)}})",
+     :assert #{(?i :item/label* ?n)}})",
     "(rule (deduce (?i :item/bought false)) (?i :item/name _) \
      (unless (?i :item/price _ :item/tag* :small)))",
 ];

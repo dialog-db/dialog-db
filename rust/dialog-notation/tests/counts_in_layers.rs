@@ -257,7 +257,13 @@ async fn it_answers_whole_a_recursion_through_layers_that_ends() -> Result<()> {
             "(select (?a :t/count* ?n :in :memory))",
             301,
         ),
-        (bounded, starts, "(select (?a :t/count* ?n :in ?l))", 402),
+        (
+            bounded,
+            starts,
+            "(select [?a ?n ?l] (?a :t/count* ?n :in ?l))",
+            402,
+        ),
+        (bounded, starts, "(select (?a :t/count* ?n :in ?l))", 301),
         (bounded, starts, "(select (?a :t/count* ?n :in _))", 301),
     ] {
         let (mut replica, _) = Replica::two().await?;

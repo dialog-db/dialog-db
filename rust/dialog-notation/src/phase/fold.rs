@@ -723,6 +723,8 @@ pub(crate) fn lift(
         path.extend(places.get(index).map(|at| Segment::Item(*at)));
         path
     };
+    let mut mentioned = Vec::new();
+    tree.variables(&mut mentioned);
     let mut lifted = Lifted {
         tree: Syntax::Blank,
         claims: Vec::new(),
@@ -791,8 +793,15 @@ pub(crate) fn lift(
                     kept.push(member.clone());
                     continue;
                 }
-                let folding = folding(member, &others, relations, &mut lifted, &mut binding)
-                    .map_err(refuse)?;
+                let folding = folding(
+                    member,
+                    &others,
+                    relations,
+                    &mut lifted,
+                    &mut binding,
+                    &mentioned,
+                )
+                .map_err(refuse)?;
                 if !folding.grouped {
                     kept.push(folding.read(&folding.out).map_err(refuse)?);
                     continue;
@@ -820,8 +829,15 @@ pub(crate) fn lift(
             premises.push(elected(premise));
             continue;
         }
-        let folding =
-            folding(premise, &others, relations, &mut lifted, &mut binding).map_err(refuse)?;
+        let folding = folding(
+            premise,
+            &others,
+            relations,
+            &mut lifted,
+            &mut binding,
+            &mentioned,
+        )
+        .map_err(refuse)?;
         // A select's first part reports: a fold there is reported as the
         // value the premises bind, so its read is a premise as any
         // other's is.
@@ -1012,13 +1028,15 @@ fn unless_folding(premise: &Syntax) -> Option<&[Syntax]> {
 
 /// The fold `premise` reads, checked against the premises `others` beside
 /// it, its claim and rule added to `lifted` once, and the variable it
-/// binds to `binding`. One naming no layer reads `:in :memory`.
+/// binds to `binding`. One naming no layer reads `:in :memory`. `mentioned` is each
+/// variable of the form `premise` is in, as often as the form names it.
 fn folding(
     premise: &Syntax,
     others: &[&Syntax],
     relations: &Relations,
     lifted: &mut Lifted,
     binding: &mut Vec<(String, Syntax)>,
+    mentioned: &[String],
 ) -> Result<Folding, Error> {
     let Some((Some(subject), relation_name, value)) = fact_parts(premise) else {
         return Err(Error::Refused(format!(
@@ -1095,7 +1113,15 @@ fn folding(
         other => other,
     };
     let memory = super::keyword(crate::primitive::MEMORY);
-    let layer = applied_layer(premise).unwrap_or(&memory);
+    let layer = match applied_layer(premise) {
+        // A layer nothing else names is any, as `_` is.
+        Some(Syntax::Variable(name))
+            if mentioned.iter().filter(|other| *other == name).count() == 1 =>
+        {
+            &Syntax::Blank
+        }
+        layer => layer.unwrap_or(&memory),
+    };
     if let Syntax::Variable(name) = layer {
         return Err(Error::Unsupported(format!(
             "{premise} folds what it reads in the layer ?{name}: a fold reads in a layer \
