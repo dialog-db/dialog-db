@@ -135,6 +135,45 @@ fn it_leads_a_mistake_to_the_line_to_write() -> Result<()> {
             "?m is bound by nothing the rule's premises say",
             "(rule (deduce (?p :person/label ?n)) (?p :person/name ?n))",
         ),
+        // The same words among the conditions of a rule.
+        (
+            "(rule (deduce (?p :person/label ?n)) (?p :person/name ?n) (not (?p :person/age _)))",
+            "nothing defines `not`: what must not hold stands in `unless`",
+            "(rule (deduce (?p :person/label ?n)) (?p :person/name ?n) (unless (?p :person/age _)))",
+        ),
+        (
+            "(rule (deduce (?p :person/label ?n))
+               (and (?p :person/name ?n) (?p :person/age _)))",
+            "nothing defines `and`: conditions stand one after another",
+            "(rule (deduce (?p :person/label ?n)) (?p :person/name ?n) (?p :person/age _))",
+        ),
+        (
+            "(rule (deduce (?p :person/label ?n))
+               (?p :person/name ?n) (?p :person/age ?a) (> ?a 18))",
+            "nothing defines `>`: it stands between what it compares, `(?a > 18)`",
+            "(rule (deduce (?p :person/label ?n))
+               (?p :person/name ?n) (?p :person/age ?a) (?a > 18))",
+        ),
+        (
+            "(rule (deduce (?p :person/label ?n)) (?p :person/name ?n) (unles (?p :person/age _)))",
+            "nothing defines `unles`: did you mean `unless`?",
+            "(rule (deduce (?p :person/label ?n)) (?p :person/name ?n) (unless (?p :person/age _)))",
+        ),
+        (
+            "(rule (deduce (?p :person/label ?n)) (?p :person/name ?n) (alice :person/age _))",
+            "a fact begins with its entity, `person:alice`",
+            "(rule (deduce (?p :person/label ?n)) (?p :person/name ?n) (person:alice :person/age _))",
+        ),
+        (
+            "(rule (deduce (?p person/label ?n)) (?p :person/name ?n))",
+            "`person/label` is no relation: one is written with a colon, `:person/label`",
+            "(rule (deduce (?p :person/label ?n)) (?p :person/name ?n))",
+        ),
+        (
+            "(def :pet/name text)",
+            "nothing defines `def`: a relation is declared by `concept`",
+            "(concept :pet/name :the app.pet/name :as text)",
+        ),
     ];
     for (text, says, write) in cases {
         let refused = said(text)?;

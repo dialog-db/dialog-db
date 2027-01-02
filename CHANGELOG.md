@@ -245,7 +245,7 @@ and a record of long values on one line can't be read.
 
 ### A newcomer's mistake is refused with the line to write
 
-[#2926](https://github.com/dialog-db/dialog-db/pull/2926)
+[#2926](https://github.com/dialog-db/dialog-db/pull/2926), [#2930](https://github.com/dialog-db/dialog-db/pull/2930)
 
 About fifty texts with a mistake a newcomer may make were checked. Where a
 refusal said only what is wrong, it now says what to write too.
@@ -254,8 +254,8 @@ What this changes for you:
 
 - Words of an older release or of another language are told the notation's own:
   `claim`, `effect`, `view`, `not`, `and`, `or`, and a comparison written in
-  front, `(> ?n 18)`. `:as string` and other types are asked whether `text` is
-  meant.
+  front, `(> ?n 18)`, in a select and in a rule. `:as string` and other types
+  are asked whether `text` is meant.
 - A relation without its colon, `(person:1 person/name "Ann")`, and a plain word
   where an entity stands, `(alice :person/name "Ann")`, are named, with the
   spelling they need.

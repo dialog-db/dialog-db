@@ -4400,14 +4400,14 @@ pub(crate) fn premise(
     if let Some(error) = unless_within(&member.form) {
         return Err((member.written(&[]), error));
     }
-    Err((
-        member.written(&[]),
-        Error::Refused(format!(
+    let said = crate::meant::condition(&member.form).unwrap_or_else(|| {
+        format!(
             "{} is no fact, formula or constraint: a premise is `(subject :relation value)`, \
              `(input name output)` or `(term name term)`",
             member.form
-        )),
-    ))
+        )
+    });
+    Err((member.written(&[]), Error::Refused(said)))
 }
 
 /// The refusal of `form`, which stands under `unless`, where it is an `unless`
