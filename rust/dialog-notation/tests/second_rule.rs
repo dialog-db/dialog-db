@@ -423,7 +423,7 @@ async fn it_draws_the_view_beside_a_rule_that_builds_none() -> Result<()> {
 async fn it_refuses_a_list_built_of_itself_through_a_name_of_two_rules() -> Result<()> {
     const COPY: &str = "(rule (deduce (?team :team/of {:of ?x})) (?team :team/people ?x))";
     const OWN: &str = "(rule (deduce (?team :team/people [... (distinct ?x)]))
-        (?team :team/name _) (?team :team/of {:of ?x}))";
+        (?team :team/name _) (?team :team/of* {:of ?x}))";
     for known in [vec![NAMES, COPY], vec![NAMES, AGES, COPY], vec![NAMES, OWN]] {
         let mut notebook = holding(&known).await?;
         let closing = if known.contains(&OWN) { COPY } else { OWN };

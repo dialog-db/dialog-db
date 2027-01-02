@@ -244,6 +244,7 @@ What this changes for you:
   where the page doesn't show it.
 - The rules of one name are read side by side, where one was read after the
   other, so a read of a name with several rules waits for fewer waves of fetches.
+  Where such names build on one another, this is so for the first three.
 - A rule that is no view is taken beside a view of the same name, with the
   warning. The page draws the view, and a select that asks for no `:html` finds
   what both say. Such a rule took the view's place, or was refused, by what it

@@ -1960,8 +1960,10 @@ async fn it_reads_two_rules_of_a_record_side_by_side_for_a_page() -> Result<()> 
     let _alone = simulation::counting().await;
     let claims = "(concept :k400/card :the app.k400/card :as any)
         (concept :k400/view :the app.k400/view :as {:html any})";
-    let one = "(rule (deduce (?t :k400/card {:n ?v :all (count ?x)})) (?t :k7/v ?v) (?t :k8/v ?x))";
-    let two = "(rule (deduce (?t :k400/card {:n ?v :all (count ?x)})) (?t :k7/v ?v) (?t :k9/v ?x))";
+    let one =
+        "(rule (deduce (?t :k400/card {:n ?v :all (count ?x)})) (?t :k7/v ?v) (?t :k8/v* ?x))";
+    let two =
+        "(rule (deduce (?t :k400/card {:n ?v :all (count ?x)})) (?t :k7/v ?v) (?t :k9/v* ?x))";
     let mut wrong = Vec::new();
     for (field, of, known, waits) in [
         (":n", "id:7-3", false, [5, 5]),

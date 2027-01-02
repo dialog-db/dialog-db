@@ -2380,7 +2380,9 @@ impl ConceptQuery {
     where
         Env: crate::Scope<'a>,
     {
-        if alternatives.len() < 2 {
+        // Each would derive again what several of them read, so side by side
+        // only near the outermost read ([`Descent::may_repeat`]).
+        if alternatives.len() < 2 || !descent.may_repeat() {
             return self
                 .read_in_turn(alternatives, input, entity, key, env, descent)
                 .await;
@@ -2399,9 +2401,13 @@ impl ConceptQuery {
                 None => bodies.push((body, vec![alternative])),
             }
         }
+        let descent = match bodies.len() {
+            0 | 1 => descent.clone(),
+            _ => descent.clone().repeating(),
+        };
         let reads = bodies
             .into_iter()
-            .map(|(_, heads)| self.read_in_turn(heads, input, entity, key, env, descent));
+            .map(|(_, heads)| self.read_in_turn(heads, input, entity, key, env, &descent));
         try_join_all(reads).await?;
         Ok(())
     }
@@ -4763,9 +4769,10 @@ fn entity_key(value: &Value) -> Result<Vec<u8>, EvaluationError> {
 }
 
 /// What each reducing rule of `rules` folds to, in the order of the rules
-/// ([`reduce_rows`]). No fold waits for another, so the rules are read side
-/// by side: a replica that lacks what they read fetches it together. `held`
-/// says whether the concept's own rule is read by the numbers stored.
+/// ([`reduce_rows`]). No fold waits for another, so near the outermost read
+/// the rules are read side by side: a replica that lacks what they read
+/// fetches it together. `held` says whether the concept's own rule is read by
+/// the numbers stored.
 async fn reduce_each<'a, Env>(
     rules: &ConceptRules,
     terms: &Parameters,
@@ -4776,11 +4783,19 @@ async fn reduce_each<'a, Env>(
 where
     Env: crate::Scope<'a>,
 {
-    try_join_all(rules.reducing().map(|rule| {
-        let own = held && ptr::eq(rule, rules.implicit());
-        reduce_rows(rules, rule, terms, env, descent, own)
-    }))
-    .await
+    let own = |rule| held && ptr::eq(rule, rules.implicit());
+    // Each would derive again what several of them read, so side by side only
+    // near the outermost read ([`Descent::may_repeat`]).
+    if rules.reducing().nth(1).is_none() || !descent.may_repeat() {
+        let mut reduced = Vec::new();
+        for rule in rules.reducing() {
+            reduced.push(reduce_rows(rules, rule, terms, env, descent, own(rule)).await?);
+        }
+        return Ok(reduced);
+    }
+    let below = descent.clone().repeating();
+    let folds = rules.reducing();
+    try_join_all(folds.map(|rule| reduce_rows(rules, rule, terms, env, &below, own(rule)))).await
 }
 
 /// Evaluate one reducing rule to its folded conclusion rows: the
