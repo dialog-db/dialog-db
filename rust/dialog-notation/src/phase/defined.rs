@@ -237,7 +237,7 @@ impl Making {
                     }
                     input => self.shape(input)?,
                 };
-                let sides = [input, self.shape(output)?];
+                let sides = [input, self.shape(&given(name, output))?];
                 self.between(sides, name).map(Some)
             }
         }
@@ -595,6 +595,16 @@ fn record_type(said: &Syntax) -> Result<Value, Error> {
     Composite::map(held)
         .map(Value::Composite)
         .map_err(|error| Error::Refused(error.to_string()))
+}
+
+/// `output`, what the formula `name` gives, as it is read: as the value of a
+/// fact is ([`open`]), but for the cells of a source of rows, which are no
+/// record.
+pub(super) fn given(name: &str, output: &Syntax) -> Syntax {
+    match crate::compile::cells(name) {
+        Some(_) => output.clone(),
+        None => open(output),
+    }
 }
 
 /// The value a fact is read by, each record of it with `... _` where it says no
