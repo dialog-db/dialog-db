@@ -2100,9 +2100,9 @@ mod tests {
         }
     }
 
-    /// A body of more windows over lists than the plan can tell the order of
-    /// for what each waits for is planned all the same, every premise once,
-    /// and the plan does not ask the cube of them.
+    /// A body of more windows over lists than a plan tells the order of, each
+    /// by what it waits for, is planned all the same: every premise once, and
+    /// where what it needs is bound.
     #[dialog_common::test]
     fn it_plans_a_body_of_many_windows() {
         let mut when = field(0, 0, "this", "out");
@@ -2115,7 +2115,7 @@ mod tests {
                     "the": { "domain": format!("test.log{at}"), "keyed": "dictionary" },
                     "as": "text:"
                 } } },
-                "where": { "this": var("this"), "log": var(&entry), "log/the": var(&key) }
+                "where": { "this": var("this"), "log": { "the": var(&key), "is": var(&entry) } }
             }));
             let sides = json!({ "of": var(&low), "with": var(&key) });
             when.push(json!({ "assert": "<", "where": sides }));
@@ -2125,9 +2125,8 @@ mod tests {
         assert_eq!(premises, when.len());
         let plan = rule.plan(&Environment::new());
         assert_eq!(plan.steps.len(), premises);
-        for (step, premise) in rule.analysis().premises.iter().enumerate() {
-            let planned = plan.steps.iter().any(|step| step.as_premise() == *premise);
-            assert!(planned, "premise {step} is planned");
+        for step in &plan.steps {
+            assert!(step.as_premise().feasible(step.env()).is_ok());
         }
     }
 }

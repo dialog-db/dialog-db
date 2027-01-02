@@ -107,6 +107,17 @@ impl<'a> Slot<'a> {
         }
     }
 
+    /// Whether this slot holds a variable that `environment` does not bind
+    /// yet: whether [`bind`](Self::bind) adds any. A shape that holds a blank
+    /// is never bound, and may leave none.
+    fn leaves(&self, environment: &Environment) -> bool {
+        let open = |term: &Term<Any>| term.name().is_some() && !term.is_bound(environment);
+        match self {
+            Slot::Term(term) => open(term),
+            Slot::Shape(pattern) => pattern.terms().into_iter().any(open),
+        }
+    }
+
     /// Add the variables this slot holds that `environment` does not
     /// bind yet to `into`.
     fn bind(&self, environment: &Environment, into: &mut Environment) {
@@ -199,7 +210,7 @@ impl Needs {
                 Some((&field.requirement, Slot::of(&self.parameters, name)?))
             })
         };
-        let needed = |slot: &Slot<'_>| !slot.is_blank() && !slot.is_bound(environment);
+        let needed = |slot: &Slot<'_>| !slot.is_bound(environment) && slot.leaves(environment);
         slots().any(|(requirement, slot)| match requirement {
             Requirement::Optional => false,
             Requirement::Required(None) => needed(&slot),

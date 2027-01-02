@@ -3365,6 +3365,7 @@ mod tests {
     /// collection, and that hold a map.
     #[dialog_common::test]
     fn it_finds_by_a_digest_what_every_pair_finds() {
+        use crate::negation::Negation;
         use crate::premise::Premise;
         use crate::proposition::Proposition;
         let mut seed = 3usize;
