@@ -14,7 +14,11 @@ use dialog_corpus::Value;
 use crate::phase::claim::{
     Claim, Relations, Type, attribute_shape, to_declare, to_declare_in, used_by,
 };
-use crate::phase::{Words, fact_parts, member, option, resolve, stating, typed};
+use crate::phase::{
+    Words, fact_parts, member, option, resolve, stating, typed, typed_number, wrapped,
+};
+
+use crate::primitive::QUASIQUOTE;
 use crate::syntax::FORMS;
 use crate::written::Segment;
 use crate::{Diagnostic, Error, Syntax};
@@ -47,15 +51,43 @@ const WORDS: [&str; 8] = [
     "unless",
 ];
 
+/// The words that stand for what a condition gathers or keeps, and are no form
+/// of their own.
+const GATHERS: [&str; 6] = ["count", "distinct", "last", "max", "min", "option"];
+
 /// Say of `said`, where it refuses a form for a word nothing defines, which of
 /// `words` may be meant.
-pub(crate) fn advise_word<'a>(said: &mut Diagnostic, words: impl Iterator<Item = &'a str>) {
+fn advise_word<'a>(said: &mut Diagnostic, words: impl Iterator<Item = &'a str>) {
     let Some(word) = undefined(said) else {
         return;
     };
     let near = words.filter_map(|other| Some((slipped(word, other)?, other)));
     if let Some(near) = nearest(near) {
         said.message = format!("nothing defines `{word}`: did you mean `{near}`?");
+    }
+}
+
+/// Say of `said`, where it refuses a form for its word, what the rules about
+/// syntax know of it: the word one of them takes that may be meant, or, where
+/// they take this one, the shape they take it in.
+#[cfg(feature = "repository")]
+pub(crate) fn advise_rules(said: &mut Diagnostic, rules: &crate::syntax_rules::Rules) {
+    let Some(word) = undefined(said) else {
+        return;
+    };
+    if !rules.takes(word) {
+        return advise_word(said, rules.words());
+    }
+    // It is defined, so the form is refused, and not its word.
+    if said.path.last() == Some(&Segment::Operator) {
+        said.path.pop();
+    }
+    let shape = said.form.as_ref().and_then(|form| rules.shape(form));
+    if let Some(refusal) = &said.refusal {
+        said.message = match shape {
+            Some(shape) => format!("{refusal}: it is written `{shape}`"),
+            None => refusal.to_string(),
+        };
     }
 }
 
@@ -97,10 +129,14 @@ pub(crate) fn advise(
     relations: &Relations,
     words: &Words,
 ) {
+    let mut patterns = None;
     for said in said.iter_mut() {
         if let Some(word) = undefined(said)
             && !FORMS.contains(&word)
-            && !words.builtins().chain(WORDS).any(|known| known == word)
+            && !(words.builtins().chain(WORDS).chain(GATHERS)).any(|known| known == word)
+            && !patterns
+                .get_or_insert_with(|| quoted_words(trees))
+                .contains(word)
         {
             said.message = format!("nothing defines `{word}`");
             advise_word(said, WORDS.into_iter().chain(words.builtins()));
@@ -133,6 +169,41 @@ pub(crate) fn advise(
             && let Some(message) = known.advice(&said.refusal, tree)
         {
             said.message = message;
+        }
+    }
+}
+
+/// The words of the forms `trees` hold behind a backtick, as a rule about
+/// syntax says the forms it takes.
+fn quoted_words(trees: &[Syntax]) -> BTreeSet<String> {
+    let mut words = BTreeSet::new();
+    for tree in trees {
+        each(tree, |node| {
+            if let Some(word) = wrapped(node, QUASIQUOTE).and_then(Syntax::applies) {
+                words.insert(word.to_string());
+            }
+        });
+    }
+    words
+}
+
+/// Call `see` with each part of `tree`, itself among them.
+fn each<'a>(tree: &'a Syntax, mut see: impl FnMut(&'a Syntax)) {
+    let mut open = vec![tree];
+    while let Some(node) = open.pop() {
+        see(node);
+        match node {
+            Syntax::Application(operator, operand) => {
+                open.push(operator);
+                open.extend(&operand.items);
+                open.extend(operand.terms.values());
+            }
+            Syntax::Map(entries) => {
+                open.extend(entries.iter().flat_map(|(key, value)| [key, value]));
+            }
+            Syntax::Tuple(items) => open.extend(items),
+            Syntax::Said(form, _) => open.push(form),
+            _ => {}
         }
     }
 }
@@ -170,6 +241,13 @@ impl Known<'_> {
             .collect();
         let kind = given
             .or_else(|| values.iter().find_map(|value| uses.kind(value)))
+            .or_else(|| {
+                // A value whose type isn't known is taken by `any` alone.
+                let known = |value: &&&Syntax| {
+                    !matches!(value, Syntax::Variable(_) | Syntax::Blank) && option(value).is_none()
+                };
+                values.iter().find(known).map(|_| "any".into())
+            })
             .unwrap_or_else(|| match name.ends_with('!') {
                 true => "{…}".into(),
                 false => "text".into(),
@@ -305,8 +383,7 @@ impl Uses {
             entities: BTreeSet::new(),
         };
         let mut read = Vec::new();
-        let mut open = vec![tree];
-        while let Some(node) = open.pop() {
+        each(tree, |node| {
             if let Some((subject, relation, value)) = fact_parts(node)
                 && let Some(name) = relation.as_label()
             {
@@ -316,20 +393,7 @@ impl Uses {
                 uses.facts.push((name.to_string(), value));
                 read.push(node.clone());
             }
-            match node {
-                Syntax::Application(operator, operand) => {
-                    open.push(operator);
-                    open.extend(&operand.items);
-                    open.extend(operand.terms.values());
-                }
-                Syntax::Map(entries) => {
-                    open.extend(entries.iter().flat_map(|(key, value)| [key, value]));
-                }
-                Syntax::Tuple(items) => open.extend(items),
-                Syntax::Said(form, _) => open.push(form),
-                _ => {}
-            }
-        }
+        });
         uses.types = resolve::variable_types(&read, relations, |claim| &claim.value);
         uses
     }
@@ -341,6 +405,9 @@ impl Uses {
         }
         if let Some((kind, _)) = stating(value) {
             return Some(kind.form().to_string());
+        }
+        if let Some((word, _)) = typed_number(value) {
+            return Some(word.to_string());
         }
         if let Some((word, _)) = typed(value) {
             return Some(word.to_string());

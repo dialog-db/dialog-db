@@ -1,8 +1,8 @@
-//! What is said of a name nothing defines. Of a relation no concept declares: the declared name that may be
-//! meant, where one alone is near, and the concept to declare, with the type
-//! its use asks for and the domain of the concepts beside it. What it says to
-//! write is accepted. Of a word that begins a form: the word, and the one that
-//! may be meant.
+//! What is said of a name nothing defines. Of a relation no concept declares:
+//! the declared name that may be meant, where one alone is near, and the
+//! concept to declare, with the type its use asks for and the domain of the
+//! concepts beside it. What it says to write is accepted. Of a word that
+//! begins a form: the word, and the one that may be meant.
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -285,6 +285,40 @@ fn it_says_which_word_nothing_defines() -> Result<()> {
             let checked = check(&analyzer, &text);
             assert_eq!(checked.refusals().next(), None, "{text}");
         }
+    }
+    Ok(())
+}
+
+/// A word the notation has, where it is no form of its own, is not said to be
+/// undefined, nor is one a rule of the same text takes.
+#[dialog_common::test]
+fn it_says_of_no_known_word_that_nothing_defines_it() -> Result<()> {
+    for form in ["(count ?x)", "(max ?x)", "(min ?x)", "(distinct ?x)"] {
+        assert_eq!(said(PARTS, form)?, [format!("nothing says what {form} is")]);
+    }
+    Ok(())
+}
+
+/// The concept shown takes the value it is shown for, whatever it is.
+#[dialog_common::test]
+fn it_shows_a_concept_that_takes_the_value() -> Result<()> {
+    for (value, kind) in [
+        ("(natural 4)", "natural"),
+        ("(integer 4)", "integer"),
+        ("[1 2]", "any"),
+        ("#{1 2}", "any"),
+        ("'x", "any"),
+        ("'(a b)", "any"),
+    ] {
+        let fact = format!("(assert (p:1 :person/held {value}))");
+        let refused = said(PARTS, &fact)?;
+        let [message] = refused.as_slice() else {
+            anyhow::bail!("{value}: {refused:?}");
+        };
+        let concept = shown(message)?;
+        assert!(concept.ends_with(&format!(":as {kind})")), "{message}");
+        let written = said(PARTS, &format!("{concept}\n{fact}"))?;
+        assert_eq!(written, Vec::<String>::new(), "{value}");
     }
     Ok(())
 }
