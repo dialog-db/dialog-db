@@ -198,9 +198,9 @@ async fn it_answers_each_question_as_the_chapter_shows() -> Result<()> {
             ],
         ),
         (
-            "(query (deduce (my:row :my/row* {:item ?item :name ?name})) (?item :grocery/name ?name)
+            "(query (deduce (?item :my/missing ?name)) (?item :grocery/name ?name)
                (unless (?item :grocery/done true)))",
-            vec![r#"{:item item:2 :name "Eggs"}"#],
+            vec![r#"(item:2 :my/missing "Eggs")"#],
         ),
     ] {
         assert_eq!(run(&mut notebook, text).await?, rows, "{text}");
@@ -265,15 +265,15 @@ async fn it_reads_the_newest_of_one_and_every_one_of_many() -> Result<()> {
 #[dialog_common::test]
 async fn it_follows_an_item_to_its_shop() -> Result<()> {
     let mut notebook = shops().await?;
-    let shops = "(query (deduce (my:row :my/row* {:name ?name :shop ?where}))
+    let shops = "(query (deduce (?item :my/bought {:name ?name :shop ?where}))
   (?item :grocery/name ?name :grocery/shop ?shop)
   (?shop :shop/name ?where))";
     assert_eq!(
         run(&mut notebook, shops).await?,
         [
-            r#"{:name "Bread" :shop "Bakery"}"#,
-            r#"{:name "Eggs" :shop "Market"}"#,
-            r#"{:name "Oat milk, 1 L" :shop "Market"}"#,
+            r#"(item:1 :my/bought {:name "Oat milk, 1 L" :shop "Market"})"#,
+            r#"(item:2 :my/bought {:name "Eggs" :shop "Market"})"#,
+            r#"(item:3 :my/bought {:name "Bread" :shop "Bakery"})"#,
         ]
     );
     Ok(())

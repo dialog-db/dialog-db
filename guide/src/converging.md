@@ -60,7 +60,7 @@ After the sync both replicas hold both:
 (item:3 :grocery/want* 3)
 ```
 
-A `select` can pick from them by rank. `(max ?n)` in the place of the value takes the greatest, and `(min ?n)` the least:
+A question can pick from them by rank. `(max ?n)` in the place of the value takes the greatest, and `(min ?n)` the least:
 
 ```clj
 (item:3 :grocery/want* (max ?n))

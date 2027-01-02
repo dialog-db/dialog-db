@@ -5,7 +5,7 @@
 //!
 //! ```clj
 //! (concept :app/nick :the demo.app/nick :as (option text))
-//! (query (deduce (my:row :my/row* {:name ?name :nick (option ?nick)}))
+//! (query (deduce (?p :my/card {:name ?name :nick (option ?nick)}))
 //!   (?p :app/name ?name)
 //!   (?p :app/nick (option ?nick)))
 //! ```

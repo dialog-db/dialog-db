@@ -5,9 +5,9 @@
 //! [`supply`].
 //!
 //! ```clj
-//! (select (cell/form {:of ?c :at ?n :line ?l :character ?h})
-//!   (cell {:of ?c :source ?s})
-//!   (syntax-read {:text ?s :at ?n :start-line ?l :start-character ?h}))
+//! (query (deduce (?c :my/form* {:at ?n :line ?l :character ?h}))
+//!   (?c :cell/source ?s)
+//!   ({:text ?s} syntax-read {:at ?n :start-line ?l :start-character ?h}))
 //! ```
 //!
 //! A place is said as an editor speaking LSP says it: a line and a
@@ -32,14 +32,14 @@
 //! given, as `syntax-analyze`'s is.
 //!
 //! ```clj
-//! (select (cell/expanded {:of ?c :at ?n :is ?e :said ?r})
-//!   (cell {:of ?c :source ?s})
-//!   (syntax-read {:text ?s :at ?n :tree ?t})
-//!   (syntax-expand {:tree ?t :expanded ?e :said ?r}))
+//! (query (deduce (?c :my/expanded* {:at ?n :is ?e :said ?r}))
+//!   (?c :cell/source ?s)
+//!   ({:text ?s} syntax-read {:at ?n :tree ?t})
+//!   ({:tree ?t} syntax-expand {:expanded ?e :said ?r}))
 //! ```
 //!
-//! A document asks `syntax-read` and `syntax-expand` in a `select`, or a `query` a select
-//! asks, alone: a rule is stored and read back from its body, and the
+//! A document asks `syntax-read` and `syntax-expand` in a `query`
+//! alone: a rule is stored and read back from its body, and the
 //! engine refuses a rule holding a formula whose code is not its own. It
 //! does not ask `syntax-analyze` yet: its `forms` is a list of a
 //! document's trees, and no query a document writes can build one, since

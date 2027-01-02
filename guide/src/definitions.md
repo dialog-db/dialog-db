@@ -80,7 +80,7 @@ The **second rule** writes, and does the work. While there is a toggle for an it
 
 The **view** reads the item's record and derives a line of markup, a checkbox that invokes the toggle for its item. A view is a rule whose value is markup, and `view/html` checks that markup while it compiles. It needs no concept.
 
-Three more forms are not definitions. `(assert FACT)` and `(retract FACT)` write one fact, once, and take no conditions. `(select PATTERN)` asks. To find something and then write to it, define a rule that writes and invoke the command it reads.
+Four more forms are not definitions. `(assert FACT)` and `(retract FACT)` write one fact, once, and take no conditions. A fact by itself asks, and `(query (deduce FACT) condition…)` asks as a rule that is not kept. To find something and then write to it, define a rule that writes and invoke the command it reads.
 
 All the forms in one source text are applied together. If one is refused, none is.
 
@@ -310,14 +310,14 @@ An optional premise never leaves an item out. It gives a row with the quantity o
 To ask only for items that have a quantity, say so with a premise that a missing value does not meet. The type is one:
 
 ```clj
-(query (deduce (my:row :my/row* {:item ?item :n ?n})) (?item :grocery/name _ :grocery/quantity (option ?n)) (natural ?n))
+(query (deduce (?item :my/quantity ?n)) (?item :grocery/name _ :grocery/quantity (option ?n)) (natural ?n))
 ```
 
 A rule needs the same premise before it can conclude `?n`, since it cannot conclude a value that is not there. When the value itself does not matter, `_` asks that there is one, and `unless` asks that there is none:
 
 ```clj
-(query (deduce (my:row :my/row* {:item ?item})) (?item :grocery/name _) (?item :grocery/quantity _))
-(query (deduce (my:row :my/row* {:item ?item})) (?item :grocery/name _) (unless (?item :grocery/quantity _)))
+(query (deduce (?item :my/counted true)) (?item :grocery/name _) (?item :grocery/quantity _))
+(query (deduce (?item :my/uncounted true)) (?item :grocery/name _) (unless (?item :grocery/quantity _)))
 ```
 
 Neither needs the mark, and nor does a value written out, `(?item :grocery/quantity 2)`. They bind no variable, so there is none that could turn out to be empty.

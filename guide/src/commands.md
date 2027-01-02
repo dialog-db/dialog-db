@@ -98,7 +98,7 @@ A tap on an item that is not on the list, `(:grocery/toggle! {:item item:99})`, 
 
 Every rule is read the same way: what it says holds while its conditions are met. A command is a condition that is met for one turn, so the conditions of a rule that reads one are met for that turn, whichever verb it has. What differs is what the rule says.
 
-`deduce` says what is so now. Its fact is part of what a select reads for as long as the conditions are met. Nothing is stored, so when a condition goes, the fact goes with it.
+`deduce` says what is so now. Its fact is part of what a question reads for as long as the conditions are met. Nothing is stored, so when a condition goes, the fact goes with it.
 
 `assert` and `retract` change what comes next. The fact is written to the repository, or taken out of it. What is stored carries over from one turn to the next, so the fact stays after the conditions have gone, until something retracts it.
 
@@ -132,7 +132,7 @@ The verb and the command are separate choices. A deduction may have a command am
   (?item :grocery/name _))
 ```
 
-During the turn of a tap on the bread, `(item:3 :grocery/tapped true)` holds, and another rule can have it as a condition and write. After the turn a select for it finds nothing, and what that other rule wrote is still there.
+During the turn of a tap on the bread, `(item:3 :grocery/tapped true)` holds, and another rule can have it as a condition and write. After the turn a question for it finds nothing, and what that other rule wrote is still there.
 
 No rule is a procedure that some code has to call. Every rule is stored in the repository with the data, and Dialog runs it where the data is.
 

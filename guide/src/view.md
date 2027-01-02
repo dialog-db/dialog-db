@@ -132,7 +132,7 @@ A plain `?n` is refused here as it is in a condition, with a message that says w
 
 ## Drawing it
 
-Three views are defined, and still nothing is on a screen. The part of an app that draws is the **view layer**. It is given one question, a select of a view, and a place to draw:
+Three views are defined, and still nothing is on a screen. The part of an app that draws is the **view layer**. It is given one question, which asks for a view, and a place to draw:
 
 ```clj
 (app:grocery :grocery/page {:html ?page})
@@ -223,7 +223,7 @@ An edit does not have to start with a tap. The market is renamed with a plain `(
 
 ## What a view is
 
-A view is a rule that deduces a tree. The view layer is whatever keeps a select of that tree standing and applies its edits to something a person can see. For `view/html` the tree is HTML, and the view layer is a page. The rule, the subscription and the edits are not about HTML at all: they are the rules of the [data model](./model.md) and the subscriptions of the [Queries](./queries.md#subscriptions) chapter, used for one more thing.
+A view is a rule that deduces a tree. The view layer is whatever keeps a question for that tree standing and applies its edits to something a person can see. For `view/html` the tree is HTML, and the view layer is a page. The rule, the subscription and the edits are not about HTML at all: they are the rules of the [data model](./model.md) and the subscriptions of the [Queries](./queries.md#subscriptions) chapter, used for one more thing.
 
 So the app is not a program that walks the data and paints it. It is the rules that say what follows from the groceries, three of them deducing markup, the rules that say what a request means, and a page that applies edits.
 

@@ -26,17 +26,17 @@ It matches every fact of the relation `demo.grocery/name` and fills `?item` and 
 (item:2 :grocery/tag* "baking")
 ```
 
-A question of several patterns says first what one answer is, as a record or a list with the blanks in it. The patterns follow. This asks for what is bought at the bakery:
+A question of several patterns is a `query`. It says first the fact that an answer is, in `(deduce …)`, and the patterns follow. This asks for what is bought at the bakery:
 
 ```clj
-(query (deduce (my:row :my/row* {:item ?item :name ?name}))
+(query (deduce (?item :my/at-bakery ?name))
   (?item :grocery/name ?name)
   (?item :grocery/shop shop:bakery))
 ```
 
 ```clj
-{:item item:3 :name "Bread"}
-{:item item:4 :name "Flour"}
+(item:3 :my/at-bakery "Bread")
+(item:4 :my/at-bakery "Flour")
 ```
 
 Both patterns say `?item`, so a name counts only where the same entity has the bakery as its shop. That is all a join is. Nothing declares that items belong to shops, and no key ties two tables together. Two patterns share a blank, and any two relations can be asked about together this way, whoever wrote them.
@@ -44,54 +44,59 @@ Both patterns say `?item`, so a name counts only where the same entity has the b
 A pattern can also follow a value. Where the value of one fact is an entity, the same blank can stand as the value in one pattern and as the entity in the next:
 
 ```clj
-(query (deduce (my:row :my/row* [?name ?where]))
+(query (deduce (?item :my/bought {:name ?name :shop ?where}))
   (?item :grocery/name ?name :grocery/shop ?shop)
   (?shop :shop/name ?where))
 ```
 
 ```clj
-["Bread" "Bakery"]
-["Eggs" "Market"]
-["Flour" "Bakery"]
-["Oat milk, 1 L" "Market"]
+(item:1 :my/bought {:name "Oat milk, 1 L" :shop "Market"})
+(item:2 :my/bought {:name "Eggs" :shop "Market"})
+(item:3 :my/bought {:name "Bread" :shop "Bakery"})
+(item:4 :my/bought {:name "Flour" :shop "Bakery"})
 ```
 
 The first pattern names two relations of one entity, which is short for two patterns that share `?item`.
 
 ## What an answer is
 
-What stands first in a `select` is what stands in the `(deduce …)` of a [rule](./model.md#a-rule): it is filled in from the patterns, once for each way they hold. A `select` is a rule asked once and not kept, so it needs no concept and no name.
+A query is a [rule](./model.md#a-rule) that is asked once and not kept. Its `(deduce …)` means what it means in a rule: the fact is filled in from the patterns, once for each way they hold. A query worth keeping becomes a rule by writing `rule` in place of `query`, and giving what it deduces a concept.
 
-It may hold values written out, which is a way to tell the answers of several questions apart:
+Nothing of a query is stored. The relation it answers with, `:my/at-bakery`, is its own. It needs no concept, and no other question sees it. Where a query uses the name of a relation there is, its answer holds what the query deduces and none of the facts stored under that name.
+
+Every answer is a fact, so it is about an entity, and a plain name says one value of it, as everywhere. A star says every one. A shop sells several things:
 
 ```clj
-(query (deduce (my:row :my/row* {:list :bakery :name ?name}))
-  (?item :grocery/name ?name :grocery/shop shop:bakery))
+(query (deduce (?shop :my/sells* ?name))
+  (?item :grocery/shop ?shop)
+  (?item :grocery/name ?name))
 ```
 
 ```clj
-{:list :bakery :name "Bread"}
-{:list :bakery :name "Flour"}
+(shop:bakery :my/sells* "Bread")
+(shop:bakery :my/sells* "Flour")
+(shop:market :my/sells* "Eggs")
+(shop:market :my/sells* "Oat milk, 1 L")
 ```
 
-Equal answers are one answer. `(query (deduce (my:row :my/row* [?shop])) (_ :grocery/shop ?shop))` gives each shop once, however many items it has.
+Without the star this query is refused, and the message says to write it. Equal answers are one answer: `(query (deduce (?shop :my/used true)) (_ :grocery/shop ?shop))` gives each shop once, however many items it has.
 
-And it may gather, as a rule does. `(count ?item)` is how many there are for each combination of the other blanks in the answer, here for each shop:
+A query gathers as a rule does. `(count ?item)` is how many there are for the entity in front, here for each shop:
 
 ```clj
-(query (deduce (my:row :my/row* {:shop ?shop :name ?where :items (count ?item)}))
-  (?shop :shop/name ?where)
+(query (deduce (?shop :my/items (count ?item)))
+  (?shop :shop/name _)
   (?item :grocery/shop ?shop))
 ```
 
 ```clj
-{:shop shop:bakery :name "Bakery" :items 2}
-{:shop shop:market :name "Market" :items 2}
+(shop:bakery :my/items 2)
+(shop:market :my/items 2)
 ```
 
-The pattern `(?shop :shop/name ?where)` says which shops there are, whether or not they have items, so a shop with none would be there with `0`. Without such a pattern the question is refused, and the message shows one to add. [Definitions](./definitions.md#the-rule-and-the-view) has the whole rule, which is the same for a `deduce`.
+The pattern `(?shop :shop/name _)` says which shops there are, whether or not they have items, so a shop with none would be there with `0`. Without such a pattern the query is refused, and the message shows one to add. [Definitions](./definitions.md#the-rule-and-the-view) has the whole rule.
 
-`(distinct ?x)` gathers the set, and `(max ?x)` and `(min ?x)` give the greatest and the least. With no other blank in it, `(query (deduce (my:row :my/row* {:items (count ?item)})) (?item :grocery/name _))` counts them all.
+`(distinct ?x)` gathers the set, and `(max ?x)` and `(min ?x)` give the greatest and the least. A count of everything is about no item, so it names an entity of its own: `(query (deduce (list:all :my/items (count ?item))) (?item :grocery/name _))` counts them all.
 
 ## One value, or every one
 
@@ -112,7 +117,7 @@ A star asks for every value:
 
 `(item:2 :grocery/tag ?tag)`, without the star, gives one of the two, the last written.
 
-Between one and all, a `select` can pick by rank. `(max ?x)` in the place of the value takes the greatest of an entity's values and `(min ?x)` the least:
+Between one and all, a question can pick by rank. `(max ?x)` in the place of the value takes the greatest of an entity's values and `(min ?x)` the least:
 
 ```clj
 (item:2 :grocery/tag* (max ?tag))
@@ -155,14 +160,14 @@ Storage never records that a relation has no value (see [Facts](./facts.md#nothi
 `(unless …)` asks for the opposite, that nothing matches:
 
 ```clj
-(query (deduce (my:row :my/row* {:item ?item :name ?name}))
+(query (deduce (?item :my/missing ?name))
   (?item :grocery/name ?name)
   (unless (?item :grocery/done true)))
 ```
 
 ```clj
-{:item item:3 :name "Bread"}
-{:item item:4 :name "Flour"}
+(item:3 :my/missing "Bread")
+(item:4 :my/missing "Flour")
 ```
 
 [Definitions](./definitions.md#what-may-be-missing) has the whole of it, with a concept that says a relation may be missing.

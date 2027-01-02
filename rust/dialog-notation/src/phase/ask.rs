@@ -265,7 +265,7 @@ fn lowered(
         return Err((
             Path::new(),
             Error::Refused(format!(
-                "{tree} is applied to a struct: a select takes a fact and its premises"
+                "{tree} is applied to a struct: a question is a fact, `(?t :rel ?v)`"
             )),
         )
             .into());
@@ -273,9 +273,7 @@ fn lowered(
     let Some(first) = operand.items.first().cloned() else {
         return Err((
             Path::new(),
-            Error::Refused(format!(
-                "{tree} asks nothing: write `(query (deduce (my:row :my/row* [?t ?v])) (?t :rel ?v) …)`"
-            )),
+            Error::Refused(format!("{tree} asks nothing: write a fact, `(?t :rel ?v)`")),
         )
             .into());
     };
@@ -293,7 +291,7 @@ fn lowered(
         };
         return Err((vec![Segment::Item(0)], error).into());
     }
-    // `(select (?def :syntax ?form) …)` reports what it asks, so the head is
+    // `(?def :syntax ?form)` reports what it asks, so the head is
     // a premise too.
     let asks_itself = usize::from(asks_stored(&first));
     if asks_itself > 0 {
@@ -496,9 +494,7 @@ fn lowered(
     let Some((head, premises)) = read.split_first() else {
         return Err((
             Path::new(),
-            Error::Refused(format!(
-                "{tree} asks nothing: write `(query (deduce (my:row :my/row* [?t ?v])) (?t :rel ?v) …)`"
-            )),
+            Error::Refused(format!("{tree} asks nothing: write a fact, `(?t :rel ?v)`")),
         )
             .into());
     };

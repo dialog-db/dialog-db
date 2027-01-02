@@ -179,7 +179,7 @@ The remainder `math-modulo` gives has the sign of the number that is divided:
 
 An integer has 128 bits and a sign, so it ends at 2^127 - 1. A result past either end is no result for that row, and neither is one of a natural above that end and an integer.
 
-The size of a type is how its numbers are read, and not how they are computed. The `300` of `200`, read as a `natural8`, and `100` is the number `300` wherever no sized field holds it: in the rows of a `select`, in a field of `any`, and in the next formula. What a formula makes is compared by its value with what another premise reads, so where `:a/n8` reads a stored `0.5` as `0`, `(?p :a/n8 ?r)` does not hold with a formula that makes `0.5`.
+The size of a type is how its numbers are read, and not how they are computed. The `300` of `200`, read as a `natural8`, and `100` is the number `300` wherever no sized field holds it: in the rows of an answer, in a field of `any`, and in the next formula. What a formula makes is compared by its value with what another premise reads, so where `:a/n8` reads a stored `0.5` as `0`, `(?p :a/n8 ?r)` does not hold with a formula that makes `0.5`.
 
 Sized types do not mix this way yet: a `natural:8` and an `integer:` in one formula are refused when the rule is checked.
 
@@ -193,7 +193,7 @@ A rule that writes a variable into a concept listing its cases reads it by those
 
 A case the listing does not have counts as missing, so a `coalesce` gives its fallback for it. With `(?t :todo/state (option ?s)) ({:source ?s :fallback :todo} coalesce ?v)`, a card whose stored state is `:huge` is concluded as `:todo`. To tell such a card from one with no state, read the state in a rule that writes into no listing. A value can also be typed as a record, `(?t :c/any ({:title text :note (option text)} ?card))`: a record that has a text under `:title`, and under `:note` a text or nothing. A concept that says it holds a record is read whole by that type, without your writing it, and what is stored there of another type is no match. A record with more members is a match.
 
-A `select` of the state itself, `(?t :todo/state ?s)`, leaves out a card whose state the listing does not have. So does one that reads a listed member of a record by its name, `(?t :x/card {:state ?s})`. A member the pattern does not name is held to nothing: `(?t :x/card {:title ?title})` answers whatever the state is. To see what is stored, unlisted cases too, read the attribute through a concept that says `any`.
+A question for the state itself, `(?t :todo/state ?s)`, leaves out a card whose state the listing does not have. So does one that reads a listed member of a record by its name, `(?t :x/card {:state ?s})`. A member the pattern does not name is held to nothing: `(?t :x/card {:title ?title})` answers whatever the state is. To see what is stored, unlisted cases too, read the attribute through a concept that says `any`.
 
 Dialog works this way so that apps using different lenses on the same relation can share it. An app with lower precision does not destroy detail that an app with higher precision cares about, because writing back what it read changes nothing. And the app with lower precision still observes the data at the level of precision it is able to handle, instead of failing on a number it did not expect.
 

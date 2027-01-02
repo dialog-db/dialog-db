@@ -680,7 +680,7 @@ impl Mistyped {
                 self.a_declared()
             ),
             true => format!(
-                "{} folds {}, which the select's premises bind as {}, into a concept of {}: {}; \
+                "{} folds {}, which the query's premises bind as {}, into a concept of {}: {}; \
                  bind {} as {}, or declare the concept's type",
                 self.write,
                 self.variable,
@@ -736,7 +736,7 @@ impl Mistyped {
         match number(&self.bound) && number(&self.declared) {
             true => format!("a value bound so is not {}", self.a_declared()),
             false => format!(
-                "no {} is {}, so the select would answer nothing",
+                "no {} is {}, so the question would answer nothing",
                 self.bound,
                 self.a_declared()
             ),

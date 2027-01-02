@@ -511,7 +511,7 @@ fn once(rule: &Rule, form: &Syntax) -> Result<Step, Error> {
     };
     if let Some(name) = query.asks() {
         return Err(Error::Refused(format!(
-            "({name} …) is asked in a `select` alone: a write's premises are a rule"
+            "({name} …) is asked in a `query` alone: a write's premises are a rule"
         )));
     }
     Ok(Step::Write(Box::new(Write {
@@ -664,16 +664,16 @@ impl Query {
     pub(crate) fn either(mut queries: Vec<Query>) -> Result<Query, Error> {
         let unlike = || {
             Error::Unsupported(
-                "a select has a premise that means either of several forms, and with one of \
-                 them its rows come from no rule: ask for each in a select of its own, or \
-                 read the premise in a rule and select what it concludes"
+                "a query has a premise that means either of several forms, and with one of \
+                 them its rows come from no rule: ask for each in a query of its own, or \
+                 read the premise in a rule and ask for what it concludes"
                     .into(),
             )
         };
         if let Some(formula) = queries.iter().find_map(Query::asks) {
             return Err(Error::Unsupported(format!(
-                "a select that asks `{formula}` has a premise that means either of several \
-                 forms, and no rule may hold the formula: ask for each in a select of its own"
+                "a query that asks `{formula}` has a premise that means either of several \
+                 forms, and no rule may hold the formula: ask for each in a query of its own"
             )));
         }
         let mut sites: Vec<String> = Vec::new();
@@ -1175,7 +1175,7 @@ impl Query {
                 .cloned()
                 .ok_or_else(|| Error::Refused(format!("a match binds no {name}"))),
             Slot::Built(_) | Slot::Field(..) => Err(Error::Unsupported(
-                "a part of a struct in a select asking a formula whose code is the notation's"
+                "a part of a struct in a query asking a formula whose code is the notation's"
                     .into(),
             )),
         }
@@ -1723,7 +1723,7 @@ pub(crate) fn premised(form: &Syntax) -> Result<Query, Error> {
     let query = || {
         let rule = Rule::parse(form)?;
         let Head::Report(read) = &rule.head else {
-            return Err(Error::Refused(format!("{form} is no select")));
+            return Err(Error::Refused(format!("{form} asks nothing")));
         };
         match report(&rule, read, &site(form), For::Premises)? {
             Step::Query(query) => Ok(*query),
@@ -1978,14 +1978,9 @@ pub(crate) fn ruled(rule: Rule, form: &Syntax) -> Result<Vec<Step>, Error> {
     }
     if rule.when.is_empty() {
         if !rule.unless.is_empty() {
-            return Err(Error::Refused(match rule.head {
-                Head::Report(_) => format!(
-                    "{form} says what must not hold and nothing that must: the first part of a \
-                     select is its head, what each answer says, and is not read, so write what \
-                     must hold again after it, as a premise"
-                ),
-                _ => format!("{form} says what must not hold and nothing that must"),
-            }));
+            return Err(Error::Refused(format!(
+                "{form} says what must not hold and nothing that must"
+            )));
         }
         return Ok(vec![ground(&rule.head)?]);
     }
@@ -4646,7 +4641,7 @@ impl Scope {
         }
         if !self.asks {
             return Err(Error::Refused(format!(
-                "({name} …) is asked in a `select` alone: a rule is stored and read back from its \
+                "({name} …) is asked in a `query` alone: a rule is stored and read back from its \
                  body, and Dialog-DB refuses a rule holding a formula whose code is the \
                  notation's; a write's premises and a view's layer are rules"
             )));
@@ -5733,7 +5728,7 @@ fn unlisted_subject(error: &TypeError, rule: &Rule, read: &Read) -> Option<Error
     }
     let subject = written.join(" and ");
     Some(Error::Refused(format!(
-        "nothing says which {subject} to list: every fact this select reads of it may be \
+        "nothing says which {subject} to list: every fact this question reads of it may be \
          missing, `(option ?v)`; read one without `option`, or name the subject"
     )))
 }

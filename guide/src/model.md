@@ -53,7 +53,7 @@ A concept also says what the value is, and Dialog holds a writer to it. `(assert
 
 ## Asking
 
-`(select …)` around a fact asks for the facts like it. A name that starts with `?` is a blank to fill:
+A fact by itself asks for the facts like it. A name that starts with `?` is a blank to fill:
 
 ```clj
 (?item :grocery/name ?name)
@@ -101,17 +101,19 @@ So the question has to say what it means about a value that may be missing. `(op
 (item:2 :grocery/name "Eggs")
 ```
 
-A question can also ask for something *not* to be there. A question with more than one condition says first what an answer is, here a record of the item and its name, and then the conditions. `(unless …)` around a condition holds when nothing matches it. This asks for what is not in the basket yet:
+A question can also ask for something *not* to be there. That takes more than one condition, and a `query` holds them: first the fact to answer with, in `(deduce …)`, and then the conditions. `(unless …)` around a condition holds when nothing matches it. This asks for what is not in the basket yet:
 
 ```clj
-(query (deduce (my:row :my/row* {:item ?item :name ?name}))
+(query (deduce (?item :my/missing ?name))
   (?item :grocery/name ?name)
   (unless (?item :grocery/done true)))
 ```
 
 ```clj
-{:item item:2 :name "Eggs"}
+(item:2 :my/missing "Eggs")
 ```
+
+The name `:my/missing` is made up on the spot. It belongs to this question alone, so it needs no concept and nothing is stored under it.
 
 ## Changing a fact, and taking one back
 
@@ -171,18 +173,18 @@ A shop is a thing of its own, so it gets an entity of its own, and an item point
 The value of `:grocery/shop` is an entity. A question follows it by using one blank in two places, once as a value and once as an entity:
 
 ```clj
-(query (deduce (my:row :my/row* {:name ?name :shop ?where}))
+(query (deduce (?item :my/bought {:name ?name :shop ?where}))
   (?item :grocery/name ?name :grocery/shop ?shop)
   (?shop :shop/name ?where))
 ```
 
 ```clj
-{:name "Bread" :shop "Bakery"}
-{:name "Eggs" :shop "Market"}
-{:name "Oat milk, 1 L" :shop "Market"}
+(item:1 :my/bought {:name "Oat milk, 1 L" :shop "Market"})
+(item:2 :my/bought {:name "Eggs" :shop "Market"})
+(item:3 :my/bought {:name "Bread" :shop "Bakery"})
 ```
 
-The record says what each answer shows, so the shop is there by its name, and its entity, which only ties the two conditions together, is not.
+The fact says what each answer shows, so the shop is there by its name, and its entity, which only ties the two conditions together, is not.
 
 ## A rule
 
@@ -381,8 +383,8 @@ The next chapter stays with the questions: what one can say, and what Dialog doe
 | `(assert FACT)` | Writes a fact, which holds until it is retracted |
 | `(rule (deduce FACT) condition…)` | A rule: the fact holds while the conditions are met |
 | `(retract FACT)` | Takes a written fact back |
-| `(select FACT)` | Asks for the facts that fit |
-| `(query (deduce (my:row :my/row* {:name ?name})) condition…)` | Asks for a record, or a list `[?name]`, for each way the conditions hold |
+| `FACT`, with blanks | Asks for the facts that fit |
+| `(query (deduce FACT) condition…)` | Asks for what a rule written so would hold, and keeps nothing |
 
 | In a fact or a condition | Means |
 |---|---|
