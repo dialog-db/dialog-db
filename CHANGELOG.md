@@ -211,7 +211,7 @@ Only a program that uses the Rust API meets these:
 
 ### Breaking: an answer holds the members a question names
 
-[#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM).
+[#2915](https://github.com/dialog-db/dialog-db/pull/2915).
 
 A question that takes a record apart was answered with the whole record. It is
 answered with the members it names:
