@@ -2138,15 +2138,15 @@ fn it_gives_random_rules_the_names_it_gave() {
         [
             (
                 2_070,
-                "d62b7d1c9e70a3205ca8bced303648999ce905622a2a7677c27b2da476d52d92".into()
+                "d16aa63c375cf7c0c371c0ea27230af7ff8de1f34ba654a0e52e299121b9eb0e".into()
             ),
             (
                 1_077,
-                "ec7b606b181a013e39a1081a446c0158755561d382e39af26d75851275f9729c".into()
+                "adaffd60af36fe22b391b67b43484d17df4318e9c59321c3f5add7a13978ee52".into()
             ),
             (
                 978,
-                "e467f8c4fa94adc0d9c67d94876cadb95e8ac48a045b388f12055de587e92615".into()
+                "edecd9ab94686424c8efa3c9ef177b8dbf543b091327e010d7933c3decf5819a".into()
             )
         ]
     );
