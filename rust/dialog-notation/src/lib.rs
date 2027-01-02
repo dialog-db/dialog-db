@@ -1575,8 +1575,9 @@ pub enum Error {
     /// of under a name with no star, which says one: the name and the variable.
     #[error(
         "?{1} can take several values each time this rule runs, and {0} is written as one. To keep \
-         each of them, write {every}. To keep one, read ?{1} of one entity by a name with no `*`, \
-         or, where it has an order, have a rule of its own pick it, \
+         each of them, write {every}. To keep one, name the entity ?{1} is read of, one written \
+         out or one the command brings, in place of `_` or a variable that may be any, and read \
+         it by a name with no `*`; or, where it has an order, have a rule of its own pick it, \
          `(rule (deduce {one}) …)`, and write what that concludes",
         every = .2.every,
         one = .2.one

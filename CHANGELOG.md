@@ -1994,8 +1994,9 @@ Why: a retraction must never be lost, whatever rules conclude.
 ### Breaking: a rule writes a name with no star with one value
 
 [#2744](https://github.com/dialog-db/dialog-db/pull/2744),
-[#2880](https://github.com/dialog-db/dialog-db/pull/2880) and
-[#2904](https://github.com/dialog-db/dialog-db/pull/2904).
+[#2880](https://github.com/dialog-db/dialog-db/pull/2880),
+[#2904](https://github.com/dialog-db/dialog-db/pull/2904) and
+[#2911](https://github.com/dialog-db/dialog-db/pull/2911).
 
 A name with no star says one value and a name with one says every value. A
 `deduce` was held to that and a rule that writes was not:
@@ -2029,16 +2030,18 @@ What this changes for you:
     (assert (?team :team/member ?name)))
   ```
 
-  Read from one record or tuple of several parts, `(?person :team/person
-  {:team ?team :name ?name})`, it is refused the same.
+  Read from one record or tuple, `(?person :team/person {:team ?team :name ?name})`,
+  it is refused the same.
 
   Write `:team/member*`, or let a rule that deduces pick one, `(max ?name)`, and
   read that. A rule that finds a neighbour backwards,
   `(?over :layer/below {:layer ?layer})`, is refused alike: deduce the neighbour,
   `(?layer :layer/above {:at (min ?at) :layer ?over})`, and read it forwards.
-- What is read without a star of any entity, `(_ :grocery/user ?who :in :session)`,
-  is taken for one, though nothing checks that one entity alone has it. A `deduce`
-  doesn't take it for one.
+- What is read of any entity, `(_ :grocery/user ?who :in :session)`, is refused too,
+  as it is in a `deduce`: two entities may each have one. So is what is read of a
+  variable that nothing else settles, which says what `_` does, through single
+  facts, one field of a record or a whole one. Name the entity,
+  `(app:grocery :grocery/user ?who :in :session)`, or write the star.
 - The refusal shows the line to write with its star, and the rule that picks one
   (`Error::SeveralWritten` holds both, as `Instead`). The refusals of a `deduce`
   open with the same words and name the star too.
