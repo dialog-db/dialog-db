@@ -208,6 +208,42 @@ Only a program that uses the Rust API meets these:
 - A premise read as a whole number or a decimal, `uint` with `decimal`, gives a
   stored 1.5 as 1 ([#1844](https://github.com/dialog-db/dialog-db/issues/1844)).
 
+### A name nothing defines is refused with the name that may be meant
+
+[#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM)
+
+A refusal of a relation no concept declares asks whether a declared one is
+meant, where one alone is near, and shows a concept to declare that fits the
+use:
+
+```
+:gozala/age is a relation no concept declares: did you mean `:person/age`? If
+not, declare it, `(concept :gozala/age :the io.gozala/age :as natural)`
+```
+
+A name is near where a letter or two differ, or where it is alike after the
+slash and takes the value written. One of the same text goes before the others.
+
+What this changes for you:
+
+- The type shown is the one the use asks for: that of the value written, or of
+  the variable where another fact reads it. It was always `text`.
+- The attribute shown ends in the word of the name, and is in the domain of the
+  concepts that begin alike, or of the text's others. It was always
+  `domain.name/name`.
+- `(html/view …)` is refused as ``nothing defines `html/view`: did you mean
+  `view/html`?``, at the word alone. It was the whole form, quoted in full. The
+  words are the notation's own, those of the host's macros and those of the
+  macros the text uses.
+- `Error::Undeclared` and `Error::Unknown` are as they were. What is new is in
+  the `message` of the `Diagnostic`, which says more than its `refusal` printed.
+- Only what the check has read is asked. A concept of an earlier text that this
+  one doesn't name is not suggested, since a check doesn't read all the names a
+  store holds.
+
+Why: the refusal showed a declaration of the wrong type for a name that was only
+misremembered, and quoted a whole view for one wrong word.
+
 ### A count, a set, a `max` or a `min` stands in no fact that is read
 
 [#2892](https://github.com/dialog-db/dialog-db/pull/2892)

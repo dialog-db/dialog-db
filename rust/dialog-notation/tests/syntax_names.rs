@@ -640,7 +640,7 @@ async fn it_refuses_a_page_that_posts_a_command_its_author_does_not_claim() -> R
         assert_eq!(unclaimed(&refused), [":app/lost!"], "{markup}");
         let said = &refused.diagnostics()[0].message;
         assert!(
-            said.contains("(concept :app/lost :the domain.name/name :as {:field text})"),
+            said.contains("(concept :app/lost :the domain.name/lost :as {:field text})"),
             "{said}"
         );
         let claimed = format!("{rule}\n(concept :app/lost :the demo.app/lost :as {{:of entity}})");

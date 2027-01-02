@@ -1393,6 +1393,7 @@ fn compiled(
         written_at(first);
     }
     for diagnostic in &mut checked.diagnostics {
+        crate::meant::advise_word(diagnostic, rules.words());
         let Some(Segment::Item(at)) = diagnostic.path.first().cloned() else {
             continue;
         };

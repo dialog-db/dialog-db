@@ -1496,6 +1496,11 @@ impl Rules {
         self.words.contains(word)
     }
 
+    /// The words the rules' patterns apply.
+    pub(crate) fn words(&self) -> impl Iterator<Item = &str> {
+        self.words.iter().map(String::as_str)
+    }
+
     /// `forms` as the facts they are kept as. Each form is read once by
     /// every pattern of its word, by the notation's matcher asked for
     /// every way the form fits ([`every`]), and what is kept of it is
