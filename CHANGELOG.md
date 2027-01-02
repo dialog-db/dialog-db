@@ -508,6 +508,68 @@ Nothing stored changes.
 
 Why: a thing that has its value from another has to agree with it.
 
+### Breaking: `:in _` reads in any layer, as a layer nothing else names does
+
+[#2887](https://github.com/dialog-db/dialog-db/pull/2887).
+
+`_` in the place of a layer is any layer, as `_` is any entity in the place of
+the entity: `:in _` and `:in ?layer` are one rule where nothing else names
+`?layer`. It used to elect one value among those of every layer.
+
+```clj
+(concept :shop/here :the demo.shop/here :as entity)
+(assert (app:it :shop/here shop:market))
+(assert (app:it :shop/here shop:bakery :in :session))
+(select (app:it :shop/here ?shop :in _))
+; (app:it :shop/here shop:market)
+; (app:it :shop/here shop:bakery), which alone it answered
+```
+
+A read that names no layer still reads `:memory` alone, and a starred read
+`:in _` still gives each value once.
+
+What this changes for you:
+
+- A plain read `:in _` has a row for each layer that holds a value. A rule that
+  concludes one value from it is refused, as it was with `:in ?layer`. Write the
+  layer that answers (`:in :session`, or none for `:memory`), conclude with a
+  star, or pick with `max` or `min`.
+- `(?most = (max ?each))` beside `(?t :app/score* ?each :in _)` is the greatest
+  over all layers. Inside a plain read, `(?t :app/score (max ?x) :in _)`, it is
+  each layer's.
+- `(unless (?t :app/done _ :in _))` asks whether no layer holds a value. With a
+  value in place of the `_` it is refused, as with `:in ?layer`, for a relation
+  of one value: conclude the value by a rule with a star and ask for that, or
+  name the layer.
+- `(retract (?t :app/title _ :in _))` takes the fact back from every layer. It
+  was refused. In a rule a retraction still names its layer.
+- `:in ?layer` is accepted wherever `:in _` is, if nothing else names `?layer`:
+  beside `(option ?x)`, in a read of a view, and in a count.
+- The value elected among all layers is read with the primitive form,
+  `(_ claim-one {:the :demo.shop/here :of app:it :is (entity ?shop)})`.
+- An entry read `:in ?layer`, `(?t :app/note {:k ?v} :in ?layer)`, is each
+  layer's where a rule concludes entries of that collection too. It was one
+  layer's alone where nothing else named `?layer`.
+- In Rust, `Conjunction::repeats` names the variables nothing reads, where it was
+  a `bool`.
+
+Why: `_` means "whichever" everywhere else, and one spelling gave fewer rows
+than the other with nothing that said so. A read over several layers also keeps
+one row where rows differ only in a layer that nothing reads, so a record of
+many members in several layers doesn't multiply them.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten and no name of a stored rule changes. A rule that
+  0.5 or an earlier build of 0.6 stored with `_` for its layer goes on electing
+  one value among all layers, and is shown in the primitive form above, which is
+  saved as the same rule.
+- A text that says `:in _` of a plain read is another rule now than the one it
+  was stored as. Saved again it stands beside the old one, which goes on
+  answering until it is uninstalled.
+- An older build reads the rules this one stores: they hold a variable for the
+  layer, as `:in ?layer` always did.
+
 ### A rule that puts a record together reads its conditions side by side
 
 [#2829](https://github.com/dialog-db/dialog-db/pull/2829).

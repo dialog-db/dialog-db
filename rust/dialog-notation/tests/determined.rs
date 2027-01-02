@@ -747,9 +747,9 @@ async fn the_remedies_an_undetermined_entry_names_are_accepted_and_run() -> Resu
         ),
         (
             "(rule (deduce (?p :k/s {?k ?t})) (?p :k/which ?k) (?p :k/one ?t :in ?l))",
-            "`:in _`",
+            "`:in :session`",
             "",
-            "(rule (deduce (?p :k/s {?k ?t})) (?p :k/which ?k) (?p :k/one ?t :in _))",
+            "(rule (deduce (?p :k/s {?k ?t})) (?p :k/which ?k) (?p :k/one ?t :in :session))",
             r#"(n:1 :k/s {"w" 5})"#,
         ),
     ];
@@ -768,6 +768,7 @@ async fn the_remedies_an_undetermined_entry_names_are_accepted_and_run() -> Resu
 {instead}
 (assert (n:1 :k/which "w"))
 (assert (n:1 :k/one 5))
+(assert (n:1 :k/one 5 :in :session))
 (assert (n:1 :k/m* {{"w" 6}}))
 (assert (n:1 :k/n* 9))"#
             ))

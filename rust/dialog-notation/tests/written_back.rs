@@ -37,7 +37,7 @@ const NAMES: &str = "(concept :task/name :the app.task/name :as text)
     (concept :task/form :the app.task/form :as any)";
 
 /// Forms that come back as they are, part for part and name for name.
-const WRITTEN: [&str; 25] = [
+const WRITTEN: [&str; 33] = [
     "(rule (deduce (?task :task/title ?name)) (?task :task/name ?name) (deduce (?task :task/tag* ?words)) (?task :task/note ?words))",
     "(rule (?task :task/name ?name) (deduce (?task :task/title ?name :task/done true)))",
     "(rule (?t :task/half ?h) (?h = 1.5) (assert (?t :task/done true)))",
@@ -63,6 +63,14 @@ const WRITTEN: [&str; 25] = [
     "(rule (?task :task/points 3) (deduce (?task :task/title \"three\")))",
     "(rule (deduce (?one :task/title ?name)) (?one :task/name ?name) (?one :task/blocks ?two) (?two :task/name ?name))",
     "(rule (?task :task/points ?count) ({:of ?count :with 1} math-sum ?next) (deduce (?task :task/points* ?next)))",
+    "(rule (deduce (?task :task/tag* ?tag)) (?task :task/name ?tag :in _))",
+    "(rule (deduce (?task :task/tag* ?tag)) (?task :task/note ?tag :in ?layer))",
+    "(rule (deduce (?task :task/tag* ?tag)) (?task :task/name ?tag :in _) (?task :task/note _ :in ?there))",
+    "(rule (deduce (?task :task/tag* ?tag)) (?task :task/tag* ?tag :in _) (?task :task/name _))",
+    "(rule (?end :task/end! {:item ?t}) (?t :task/name ?name :in _) (assert (?t :task/tag* ?name)))",
+    "(rule (deduce (?task :task/title \"bare\")) (?task :task/points _) (unless (?task :task/name _ :in _)))",
+    "(rule (deduce (?task :task/tag* ?tag :in ?layer)) (?task :task/name ?tag :in ?layer))",
+    "(rule (deduce (?task :task/tag* ?tag)) (_ claim-one {:is (text ?tag) :of ?task :the :app.task/name}))",
 ];
 
 struct Space<'a, E> {

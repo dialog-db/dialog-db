@@ -28,6 +28,10 @@ use dialog_storage::provider::storage::VolatileSpace;
 use dialog_storage::resource::Resource as _;
 use dialog_varsig::{Did, Principal as _};
 
+#[path = "support/elects.rs"]
+mod elects;
+use elects::elects;
+
 /// The entries of each log, over every layer.
 const ENTRIES: usize = 6_000;
 
@@ -144,6 +148,10 @@ fn rule(at: usize, reversed: bool, content: &str) -> [String; 2] {
     if reversed {
         premises.reverse();
     }
+    // The limits are of rules that elect one value across every layer.
+    let premises: Vec<String> = (premises.iter())
+        .map(|premise| elects(CLAIMS, premise))
+        .collect();
     let named = window(name, reversed, content);
     // In the domain a concept no claim declared had, which the trees the
     // limits are of were built with. A claim in another domain puts what is

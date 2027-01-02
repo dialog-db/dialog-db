@@ -935,8 +935,8 @@ const TWO: &[(&str, &str, &str)] = &[
     ),
     (
         "the memory layer, or any",
-        "(rule (deduce (?t :o/v ?b)) (?t :c/b ?b))",
-        "(rule (deduce (?t :o/v ?b)) (?t :c/b ?b :in _))",
+        "(rule (deduce (?t :o/v* ?b)) (?t :c/b ?b))",
+        "(rule (deduce (?t :o/v* ?b)) (?t :c/b ?b :in _))",
     ),
     (
         "one entity or two",
