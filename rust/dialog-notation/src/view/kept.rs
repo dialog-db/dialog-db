@@ -333,7 +333,7 @@ impl<T> Kept<T> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(in crate::view) mod tests {
     use std::collections::BTreeMap;
 
     use dialog_corpus::{Entity, Value};
@@ -367,21 +367,24 @@ mod tests {
               (?b :board/name ?bn) (?l :list/board ?b) (?l :list/view {{:html ?list}}))
             "#
         );
-        let (views, shapes) = views(&text)?;
+        let (views, shapes) = views(&text, Lowers::Now)?;
         assert_eq!(views.len(), 3);
         Ok((views, shapes))
     }
 
     /// The views that `text` writes, and what each compiles to over those
     /// before it.
-    fn views(text: &str) -> Result<(Vec<Syntax>, Shapes), Error> {
+    pub(in crate::view) fn views(
+        text: &str,
+        lowers: Lowers,
+    ) -> Result<(Vec<Syntax>, Shapes), Error> {
         let mut analyzer = Analyzer::new()?;
         let analysis = analyzer.take(&crate::parse_document(text).trees);
         let said = &analysis.diagnostics;
         assert!(said.is_empty(), "{said:?}");
         let (mut views, mut shapes) = (Vec::new(), Shapes::new());
         for tree in analysis.analyzed {
-            for step in crate::compile::compiled_with(&tree, &shapes, Lowers::Now)? {
+            for step in crate::compile::compiled_with(&tree, &shapes, lowers)? {
                 if let Step::Shaped(shaped) = step {
                     shapes.insert(shaped.name.clone(), *shaped);
                     views.push(tree.clone());
@@ -532,14 +535,17 @@ mod tests {
             let lists: String = (0..lists)
                 .map(|at| format!("[:ul ... (distinct [:li ?g {at}])]"))
                 .collect();
-            let (views, shapes) = views(&format!(
-                r#"
+            let (views, shapes) = views(
+                &format!(
+                    r#"
                 (concept :card/title :the app.card/title :as text)
                 (concept :card/tag :the app.card/tag :as text)
                 (concept :card/view :the app.card/view :as {{:html any}})
                 (view/html (?c :card/view [:li ?t {lists}]) (?c :card/title ?t) (?c :card/tag* ?g))
                 "#
-            ))?;
+                ),
+                Lowers::Now,
+            )?;
             let text = views[0].to_string().len();
             Ok((entry(&views[0], "app.card/view", &shapes).weight(), text))
         };
@@ -651,7 +657,7 @@ mod tests {
               (?l :list/name ?n) (?l :list/card {?k ?c}) (?c :list/name ?t))
             (view/html (?l :entry/view [:p ?n]) (?l :list/name ?n))
             "#;
-        let (views, mut shapes) = views(text)?;
+        let (views, mut shapes) = views(text, Lowers::Now)?;
         shapes.remove("app.list/view");
         let by: Vec<&str> = shapes_reached(&views[0], &shapes).into_keys().collect();
         assert_eq!(by, ["app.list.card/entry"]);

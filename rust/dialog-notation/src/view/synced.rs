@@ -875,4 +875,80 @@ mod from_branch {
         }
         Err(refused)
     }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use crate::view::kept::tests::views;
+        use crate::view::policy::for_unit_tests::policies;
+        use crate::view::shape::UNLOWERED;
+
+        const PAGE: &str = "app.board/page";
+        const LIST: &str = "app.list/view";
+
+        /// The list view that says `said`, and the page that places it, each
+        /// as a branch holds it.
+        fn held(said: &str) -> Result<[View; 2], Error> {
+            let text = format!(
+                r#"
+                (concept :board/name :the app.board/name :as text)
+                (concept :list/board :the app.list/board :as entity)
+                (concept :list/name :the app.list/name :as text)
+                (concept :board/page :the app.board/page :as {{:html any}})
+                (concept :list/view :the app.list/view :as {{:html any}})
+                (view/html (?l :list/view [:section [:b "{said}"] ?ln]) (?l :list/name ?ln))
+                (view/html (?b :board/page [:main [:h1 ?bn] [:div ... (distinct ?list)]])
+                  (?b :board/name ?bn) (?l :list/board ?b) (?l :list/view {{:html ?list}}))
+                "#
+            );
+            let (forms, shapes) = views(&text, Lowers::Later)?;
+            let view = |form: &Syntax, name: &str| View {
+                rule: shapes[name].rule().expect("a rule").this(),
+                form: Ok(Arc::new((form.clone(), read_attributes(form)))),
+            };
+            Ok([view(&forms[0], LIST), view(&forms[1], PAGE)])
+        }
+
+        fn holds(views: Vec<View>, drawn: bool) -> Held {
+            let rules = views.iter().map(|view| view.rule.clone()).collect();
+            Held {
+                views,
+                rules,
+                drawn,
+            }
+        }
+
+        /// Only the page is lowered at first. Where it cannot be, for a view it
+        /// places, that view is the one refused, and the one stored before it
+        /// is drawn in its place.
+        #[test]
+        fn it_draws_the_view_before_one_that_cannot_be_lowered() -> Result<(), Error> {
+            let [newer, page] = held(UNLOWERED)?;
+            let [older, _] = held("older")?;
+            let (bad, good) = (newer.rule.clone(), older.rule.clone());
+            let found = BTreeMap::from([
+                (PAGE.to_string(), holds(vec![page], true)),
+                (LIST.to_string(), holds(vec![newer, older], false)),
+            ]);
+            let analyzer = Analyzer::new()?.with_policies(policies());
+
+            // Lowered later, the newer one is taken, and the page fails.
+            let mut later = analyzer.clone();
+            keep(&found, &mut later, Lowers::Later);
+            let rule = |with: &Analyzer, of: &str| with.shapes()[of].rule().map(|rule| rule.this());
+            assert_eq!(rule(&later, LIST), Some(bad.clone()));
+            assert!(later.shapes()[PAGE].lowerable().is_err());
+
+            for only_draws in [true, false] {
+                let (with, said) = kept_by(&found, &analyzer, only_draws);
+                assert_eq!(rule(&with, LIST), Some(good.clone()));
+                assert!(with.shapes()[PAGE].lowerable().is_ok());
+                assert_eq!(said.keys().collect::<Vec<_>>(), [LIST]);
+                let why = format!("{bad} is not drawn: ");
+                assert!(said[LIST].contains(&why), "{}", said[LIST]);
+                assert!(said[LIST].contains(UNLOWERED), "{}", said[LIST]);
+            }
+            Ok(())
+        }
+    }
 }

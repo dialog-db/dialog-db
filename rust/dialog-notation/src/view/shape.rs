@@ -179,6 +179,11 @@ pub struct Shaped {
     once: Once,
 }
 
+/// A shape that says this, or that places one that does, cannot be lowered in
+/// the crate's own tests. No form is known that compiles and cannot be.
+#[cfg(test)]
+pub(crate) const UNLOWERED: &str = "a text that cannot be lowered";
+
 /// What is found out of a shape when it is asked. It follows from the rest of
 /// the shape, so two that are the same but for it are equal.
 #[derive(Clone, Default)]
@@ -2637,6 +2642,10 @@ impl Shaped {
 
     fn lowers(&self) -> Result<(), ShapeError> {
         let unlowered = |error: &dyn std::fmt::Display| ShapeError::Unlowered(error.to_string());
+        #[cfg(test)]
+        if format!("{self:?}").contains(UNLOWERED) {
+            return Err(unlowered(&UNLOWERED));
+        }
         let mut subjects = vec![self.constant().cloned()];
         if self.constant().is_none() {
             let probe = "dialog:shape-probe"
