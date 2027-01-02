@@ -208,6 +208,26 @@ Only a program that uses the Rust API meets these:
 - A premise read as a whole number or a decimal, `uint` with `decimal`, gives a
   stored 1.5 as 1 ([#1844](https://github.com/dialog-db/dialog-db/issues/1844)).
 
+### A view that reads a record a rule concludes says nothing of that rule
+
+([#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM))
+
+A view may read a record that a plain rule concludes, `{:name ?name :age ?age}`
+of two facts say. In a space that was opened again, a read of such a view said
+"the view the branch holds of … is read whole, not drawn: no form of a view is
+the rule deduce:1:…". The rule is no view: it builds nothing in parts, and it is
+read as any rule is.
+
+What this changes for you:
+
+- That warning is gone for a rule whose stored text compiles to the rule
+  itself. The answers were right before and are the same.
+- It is still said of a stored view whose text comes to another rule than the
+  one it is stored beside.
+
+Why: the warning named a rule by its id and asked for nothing a person could
+do.
+
 ### A count, a set, a `max` or a `min` stands in no fact that is read
 
 [#2892](https://github.com/dialog-db/dialog-db/pull/2892)
