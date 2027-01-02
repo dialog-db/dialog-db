@@ -541,6 +541,7 @@ impl Display for Equality {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pattern::ListPattern;
     use futures_util::TryStreamExt;
 
     /// A tuple taken apart gives what its `...` took as a tuple, and where
@@ -553,7 +554,7 @@ mod tests {
         };
         let tuple = |items: Vec<Value>| Value::from(Composite::tuple(items).expect("a tuple"));
         let set = |items: Vec<Value>| Value::from(Composite::set(items).expect("a set"));
-        let run = crate::pattern::ListPattern::tuple([]).with_run(Term::var("rest"));
+        let run = ListPattern::tuple([]).with_run(Term::var("rest"));
         let equality = Equality::between(Term::<Any>::var("all"), Pattern::List(run));
         let read = HashSet::from(["rest".to_string()]);
         for (items, sorted) in [
