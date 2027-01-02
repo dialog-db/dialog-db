@@ -549,7 +549,8 @@ fn holds(tree: &Syntax, part: &Syntax) -> bool {
 
 /// Into `found`, each part of `tree` that types the value of a read by a
 /// listing, `(?t :todo/state (#[:done :todo] ?state))`, or a member of its
-/// record, of any relation the fact says: in a premise of a definition, of
+/// record, of any relation the fact says, or that is a premise itself,
+/// `(#[:done :todo] ?state)`: in a premise of a definition, of
 /// a view or of a select, within `unless` there, and in the `:when` of a
 /// definition written by its clauses. In a head, a write or a
 /// macro's clause the same form types no read.
@@ -563,6 +564,9 @@ fn read_listings<'a>(tree: &'a Syntax, words: &crate::phase::Words, found: &mut 
         }
     }
     fn premise<'a>(written: &'a Syntax, found: &mut Vec<&'a Syntax>) {
+        if crate::phase::listing(written).is_some() {
+            return found.push(written);
+        }
         let Syntax::Application(_, operand) = written else {
             return;
         };

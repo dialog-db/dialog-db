@@ -1910,8 +1910,19 @@ pub(crate) fn engine_premise(premise: &Premise) -> Result<Syntax, Error> {
     };
     match premise {
         Premise::Fact(fact) => engine_read(fact),
+        // A choice is the entity each of its cases is, and which they are.
         Premise::Type { kind, of } => {
-            Ok(application(label(kind)?, vec![of.clone()], BTreeMap::new()))
+            let (word, terms) = match super::cases(kind) {
+                Some(_) => {
+                    let cases = super::claim::Type::read(kind)?.cell();
+                    (
+                        "entity".to_string(),
+                        BTreeMap::from([("cases".into(), cases)]),
+                    )
+                }
+                None => (kind.to_string(), BTreeMap::new()),
+            };
+            Ok(application(label(&word)?, vec![of.clone()], terms))
         }
         Premise::Constraint { left, name, right } => match name.as_str() {
             "=" => Ok(application(
