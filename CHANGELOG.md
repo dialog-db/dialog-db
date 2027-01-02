@@ -377,6 +377,11 @@ else, so four words are learned as one, and a rule and a query agree.
   `(max {:age ?age :name ?name} :by ?age)`. Nothing is rewritten. A text that
   spells it `{:age (max ?age) :name ?name}` is refused when it is read again.
   A space of 0.5 holds no such rule: 0.5.1 refuses a rule that folds.
+- A rule that gathers and reads a float written `1.0` is named as the one that
+  writes `1`, as one without a gather is, and `(?top = (max ?age))` shown in a
+  record beside a count as `(max ?age)` in its place is. A rule a candidate of
+  0.6 stored under the other name stays, so submit its text only after an
+  `uninstall` of the old one.
 
 ### A count, a set, a `max` or a `min` stands in no fact that is read
 
