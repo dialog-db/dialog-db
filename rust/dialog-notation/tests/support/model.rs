@@ -391,7 +391,7 @@ impl Spread {
         }
         row += "]";
         match self.link {
-            Link::Keyed => format!("... {{?k{by} {row}}}"),
+            Link::Keyed => format!("... (list {row} :by ?k{by})"),
             _ => format!("... (distinct {row})"),
         }
     }

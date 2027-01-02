@@ -56,7 +56,7 @@ async fn comes_to_by(ways: &[Eval], rules: &str, cases: &[(&str, Option<&str>)])
         for ((given, expected), expanded) in cases.iter().zip(expanded) {
             let came = match expanded {
                 Ok(expanded) => expanded.forms,
-                Err(Error::Unknown(_) | Error::Lacking(..)) => Vec::new(),
+                Err(Error::Unknown(_) | Error::Lacking(..) | Error::Beyond(..)) => Vec::new(),
                 Err(error) => bail!("{rules} by {eval:?}, {given}: {error}"),
             };
             let entities = |forms: &[Syntax]| -> Result<Vec<Entity>> {

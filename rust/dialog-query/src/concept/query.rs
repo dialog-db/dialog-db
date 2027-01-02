@@ -42,7 +42,7 @@ use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
 use crate::corpus::{CorpusRelation, Type, Value};
 use crate::error::TypeError;
 use crate::matching::{self, by_places};
-use crate::notation::{is_gathered, is_queried};
+use crate::notation::is_gathered;
 use crate::pattern::{self, Pattern};
 use crate::planner::{Conjunction, Disjunction, LOOKED_UP, Plan, Ranges, RelativeBound};
 #[cfg(test)]
@@ -3831,13 +3831,7 @@ where
     Env: crate::Scope<'a>,
 {
     for attribute in attributes {
-        let name = attribute.to_string();
-        // A query answers what its own rule concludes and no stored fact, so
-        // none is looked for: that would be a wait before its first read.
-        if is_queried(&name) {
-            continue;
-        }
-        let key = name.into_bytes();
+        let key = attribute.to_string().into_bytes();
         let absent = match env.memo().and_then(|memo| memo.stored_absent(&key)) {
             Some(absent) => absent,
             None => {

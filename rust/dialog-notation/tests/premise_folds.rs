@@ -486,7 +486,7 @@ async fn it_counts_in_a_view_that_another_places() -> Result<()> {
 (concept :p/hall :the app.p/hall :as {:html any})
 (concept :p/house :the app.p/house :as {:html any})
 (view/html (?b :p/card [:p ?m \" \" ?n]) (?b :board/name ?m) (?b :board/score* ?each) (?n = (count ?each)))
-(view/html (p:1 :p/hall [:div ... {?m ?c}]) (?b :p/card {:html ?c}) (?b :board/name ?m))
+(view/html (p:1 :p/hall [:div ... (list ?c :by ?m)]) (?b :p/card {:html ?c}) (?b :board/name ?m))
 (view/html (p:2 :p/house [:main ?h]) (p:1 :p/hall {:html ?h}))";
     let mut here = Replica::new(operator.clone(), here)?;
     here.write(SCORES).await?;

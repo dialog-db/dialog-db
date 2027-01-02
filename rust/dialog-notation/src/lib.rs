@@ -382,7 +382,11 @@ impl Error {
             Error::TestsItself(a) => Error::TestsItself(a),
             Error::Unshown(a) => Error::Unshown(say(&a)),
             Error::Bare(form) => Error::Bare(say(&form)),
+            Error::SeveralUnless(written, each, both) => {
+                Error::SeveralUnless(say(&written), say(&each), both.map(|both| say(&both)))
+            }
             Error::Lacking(a, keys) => Error::Lacking(say(&a), keys),
+            Error::Beyond(a, keys, wider) => Error::Beyond(say(&a), keys, wider),
             // A relation is shown as it was written.
             Error::Undeclared(a) => Error::Undeclared(a),
             Error::Modified(a) => Error::Modified(a),
@@ -1107,10 +1111,32 @@ pub enum Error {
          conclude it under another name, or test there for a relation the query does not conclude"
     )]
     TestsItself(String),
+    /// An `unless` of several facts, as written; an `unless` of each, which
+    /// leaves out what one of them holds of; and, where one fact can say them
+    /// all, the `unless` of that, which leaves out what all of them hold of.
+    #[error(
+        "{0} holds several facts, and an `unless` takes one. To leave out what any of them \
+         holds of, write an `unless` for each, `{1}`. To leave out only what all of them hold \
+         of, {both}",
+        both = match .2 {
+            Some(both) => format!("say them in one fact, `{both}`"),
+            None => "conclude that in a rule of its own, `(rule (deduce (?x :app/found true)) …)`, \
+                     and write `(unless (?x :app/found true))`".to_string(),
+        }
+    )]
+    SeveralUnless(String, String, Option<String>),
     /// A form, the one given, leaves out what every rule that would take it
     /// needs: the keys, as written, `:note`.
     #[error("nothing says what {0} is without {1}: a rule of its word would take it with that")]
     Lacking(String, String),
+    /// A form, the one given, says keys that no rule of its word takes, as
+    /// written, `:note`; and the record of a rule's pattern that would take
+    /// them, `{:item ?item ...}`.
+    #[error(
+        "{0} says {1}, which no rule of its word takes. To take any other key, end the record in \
+         the rule's pattern with `...`, `{2}`"
+    )]
+    Beyond(String, String, String),
     /// A fact names a relation, the one given as written, `:grocery/done`,
     /// that no `claim` declares.
     #[error("{0} is a relation no concept declares: declare it, `{claim}`", claim = declaration(.0))]

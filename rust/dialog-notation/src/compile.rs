@@ -735,10 +735,27 @@ impl Query {
     /// gives one.
     #[cfg(feature = "repository")]
     pub(crate) fn scans(&self) -> impl Iterator<Item = AttributeQueryAll> + '_ {
-        self.premises.iter().flat_map(|premise| match premise {
-            DialogPremise::Assert(read @ Proposition::Concept(_)) => facts_of(read, None),
-            _ => Vec::new(),
-        })
+        let own = self.premises.iter().filter_map(|premise| match premise {
+            DialogPremise::Assert(read @ Proposition::Concept(_)) => Some(read),
+            _ => None,
+        });
+        let own = own.filter(|read| !reads_a_query(read));
+        let own = own.flat_map(|read| facts_of(read, None));
+        let concluding = self.concluding().into_iter();
+        own.chain(concluding.flat_map(|read| facts_of(&read, None)))
+    }
+
+    /// What the rules read that conclude what a query answers, `(query (deduce
+    /// FACT) premise…)`. They are laid over the read of it, and are as known
+    /// as its own premises are.
+    #[cfg(feature = "repository")]
+    fn concluding(&self) -> Vec<Proposition> {
+        let concludes = |rule: &&DeductiveRule| {
+            let mut concluded = rule.concluded().into_iter();
+            concluded.any(|field| is_queried(&field.the().to_string()))
+        };
+        let rules = self.laid.iter().filter(concludes);
+        rules.flat_map(|rule| rule.descriptor().when).collect()
     }
 
     /// The facts the rules it [knows](Self::known) ask the store for, of the
@@ -777,6 +794,25 @@ impl Query {
             heads.chain(read).collect::<Vec<Relation>>()
         });
         relations.collect::<BTreeSet<_>>().into_iter()
+    }
+}
+
+/// Whether `relation` is one a query concludes, `(query (deduce FACT) …)`.
+#[cfg(feature = "repository")]
+fn is_queried(relation: &str) -> bool {
+    let rest = relation.strip_prefix(dialog_query::notation::QUERIED);
+    rest.is_some_and(|rest| rest.starts_with('.'))
+}
+
+/// Whether `read` reads what a query concludes.
+#[cfg(feature = "repository")]
+fn reads_a_query(read: &Proposition) -> bool {
+    match read {
+        Proposition::Concept(read) => {
+            let mut fields = read.predicate.with().iter();
+            fields.any(|(_, field)| is_queried(&field.the().to_string()))
+        }
+        _ => false,
     }
 }
 
@@ -854,7 +890,8 @@ impl Query {
             DialogPremise::Assert(premise) => Some(premise),
             _ => None,
         });
-        let mut open: Vec<String> = asserted.flat_map(read).collect();
+        let concluding = self.concluding();
+        let mut open: Vec<String> = asserted.chain(&concluding).flat_map(read).collect();
         let mut seen = BTreeSet::new();
         while let Some(relation) = open.pop() {
             let Some(shaped) = shapes.get(&relation) else {
@@ -5154,6 +5191,19 @@ fn rule_refused(error: TypeError, read: &Read) -> Error {
         // Which premise it is as written, [`crate::check`] finds.
         TypeError::NegatedPattern { premise } => {
             Error::NegatedPattern(premise, crate::phase::negated::IN_TWO.into())
+        }
+        // A variable after `...` that the engine finds to hold no collection.
+        TypeError::TypeInference { reason } => {
+            let heads = read.fields.iter().filter_map(|field| match &field.term {
+                Term::Struct(head) => Some(head),
+                _ => None,
+            });
+            let mut taken = heads.flat_map(crate::view::shape::spread::taken);
+            let scattered = taken.find(|name| reason.contains(&format!("variable ?{name} ")));
+            match scattered {
+                Some(name) => crate::view::shape::ShapeError::Scattered(name.into()).into(),
+                None => refused("the rule", TypeError::TypeInference { reason }),
+            }
         }
         error => refused("the rule", error),
     }

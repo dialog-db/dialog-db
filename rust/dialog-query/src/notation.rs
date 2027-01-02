@@ -53,15 +53,6 @@ pub fn is_gathered(relation: &str) -> bool {
 /// query, so it answers what the query's own rule derives and no stored fact.
 pub const QUERIED: &str = "dialog.n.q";
 
-/// Whether `relation` is one a query concludes ([`QUERIED`]). The rules that
-/// conclude it are laid over the reads that name it, so a read of it has none
-/// to look for among those stored.
-pub fn is_queried(relation: &str) -> bool {
-    relation
-        .strip_prefix(QUERIED)
-        .is_some_and(|rest| rest.starts_with('.') && rest.contains('/'))
-}
-
 /// The namespace of the relations a select's report derives, each named
 /// by a hash of its site, `dialog.n.report.q<site>`: laid over its query.
 pub const REPORTED: &str = "dialog.n.report.q";

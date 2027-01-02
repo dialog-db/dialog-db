@@ -339,7 +339,7 @@ fn list_page(list: &str, name: &str, todos: &[(&str, &str)]) -> String {
     format!(r#"({list} :list/page {{:html [:section [:h1 "{name}"] [:ul{rows}]]}})"#)
 }
 
-/// The fixture's `:list/page`, as written: its `... {?position [:li …]}` spreads
+/// The fixture's `:list/page`, as written: its `... (list [:li …] :by ?position)` spreads
 /// the item once for each entry of the list's `:list/item`, the premise
 /// only the repeated markup names, in the order of the entries' keys, so
 /// by position. A todo put at a position between the others is shown
@@ -607,14 +607,14 @@ async fn it_lays_out_a_handler_in_a_repeat_and_a_repeat_inside_another() -> Resu
                  (?list :list/name _)
                  (?list :list/item {{?position ?todo}})
                  (?todo :todo/title ?title)
-                 (?view = [:ul ... {{?position [:li [:button {{:onclick (:todo/complete! {{:todo ?todo}})}} ?title]]}}]))
+                 (?view = [:ul ... (list [:li [:button {{:onclick (:todo/complete! {{:todo ?todo}})}} ?title]] :by ?position)]))
                (concept :list/nested :the app.list/nested :as {{:html any}})
                (view/html (?list :list/nested ?view)
                  (?list :list/name _)
                  (?list :list/item {{?position ?todo}})
                  (?todo :todo/title ?title)
                  (?todo :todo/tag* ?tag)
-                 (?view = [:ul ... {{?position [:li ?title ... (distinct [:b ?tag])]}}]))"#
+                 (?view = [:ul ... (list [:li ?title ... (distinct [:b ?tag])] :by ?position)]))"#
         ))
         .await?;
     assert_eq!(

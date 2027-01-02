@@ -274,8 +274,8 @@ fn it_refuses_a_mix_in_a_view_and_nested_arithmetic_under_unless() {
         }
     }
     for document in [
-        "(query (deduce (my:row :my/row* [?p ?x])) (?p :a/n ?x) (?p :r/n ?r) (unless ({:of ?x :with 0} math-sum ?_n) ({:of ?_n :with 1} math-sum ?r)))",
-        "(rule (deduce (?p :dst/any ?r)) (?p :a/n ?x) (?p :r/n ?r) (unless ({:of ?x :with 0} math-sum ?_n) ({:of ?_n :times 1} math-product ?r)))",
+        "(query (deduce (my:row :my/row* [?p ?x])) (?p :a/n ?x) (?p :r/n ?r) (unless ({:of ?x :with 0} math-sum ?_n)) (unless ({:of ?_n :with 1} math-sum ?r)))",
+        "(rule (deduce (?p :dst/any ?r)) (?p :a/n ?x) (?p :r/n ?r) (unless ({:of ?x :with 0} math-sum ?_n)) (unless ({:of ?_n :times 1} math-product ?r)))",
     ] {
         let refused = refusals(document);
         if !matches!(refused.as_slice(), [Error::Refused(_)]) {

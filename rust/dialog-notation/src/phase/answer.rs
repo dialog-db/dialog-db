@@ -39,6 +39,21 @@ pub(crate) fn head(tree: &Syntax) -> Option<(&Syntax, &[Syntax])> {
     shaped.then_some((first, premises))
 }
 
+/// The variable `name` without the tag that sets an expansion's own variables
+/// apart, `?due-1f0c55a2b9e4`. A stored rule numbers its variables, and one is
+/// said as `?x3`.
+#[cfg(feature = "repository")]
+pub(super) fn untagged(name: &str) -> String {
+    let own = match name.rsplit_once('-') {
+        Some((own, tag)) if tag.len() == 12 && tag.chars().all(|c| c.is_ascii_hexdigit()) => own,
+        _ => return name.to_string(),
+    };
+    match own.starts_with(|c: char| c.is_ascii_digit()) {
+        true => format!("x{own}"),
+        false => own.to_string(),
+    }
+}
+
 /// The question `tree` of one fact of `_`, any entity, with a variable for it:
 /// each answer is a fact, which shows the entity it is of.
 pub(crate) fn of_any(tree: &Syntax) -> Option<Syntax> {

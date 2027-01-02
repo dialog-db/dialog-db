@@ -247,7 +247,7 @@ const SIDE_BY_SIDE: &str = r#"
   (app:main :app/name _)
   (app:main :app/as {?ka ?x}) (?x :a/text ?a)
   (app:main :app/bs {?kb ?y}) (?y :b/text ?b)
-  (?html = [:div ... {?ka [:p ?a]} ... {?kb [:i ?b]}]))
+  (?html = [:div ... (list [:p ?a] :by ?ka) ... (list [:i ?b] :by ?kb)]))
 "#;
 
 /// [`SIDE_BY_SIDE`] as the test means it: each repeat's rows told apart
@@ -310,7 +310,7 @@ const BAG: &str = r#"
 (view/html (app:main :app/bag ?html)
   (app:main :app/name _)
   (app:main :app/entry* {?at ?item}) (?item :item/title ?title)
-  (?html = [:ul ... {?at [:li {:data-item ?item} ?title]}]))
+  (?html = [:ul ... (list [:li {:data-item ?item} ?title] :by ?at)]))
 "#;
 
 /// [`BAG`] as the test means it: a row told apart by its member, in the
@@ -651,7 +651,7 @@ const BOARDS: &str = r#"
 (rule (deduce (?b :board/view {:name  ?bn
                                  :lists [... (distinct {:name  ?ln
                                               :cards [... (distinct {:title ?ct
-                                                           :items [... {?k {:text ?it :done ?id}}]
+                                                           :items (list {:text ?it :done ?id} :by ?k)
                                                            :tags  [... (distinct {:tag ?gt})]})]})]}))
   (?b :board/name ?bn)
   (?l :list/board ?b) (?l :list/name ?ln)
@@ -1741,7 +1741,7 @@ const KEYED: &str = r#"
 (concept :app/items :the app.app.items :as {text entity})
 (concept :item/title :the app.item/title :as text)
 (concept :app/ranked :the app.app/ranked :as any)
-(rule (deduce (?a :app/ranked {:items [... {?k {:title ?t}}]}))
+(rule (deduce (?a :app/ranked {:items (list {:title ?t} :by ?k)}))
   (?a :app/name _)
   (?a :app/items {?k ?i}) (?i :item/title ?t))
 "#;
@@ -1854,7 +1854,7 @@ const POSITIONED: &str = r#"
 (concept :todo/position :the app.todo/position :as text)
 (concept :todo/title :the app.todo/title :as text)
 (concept :app/ordered :the app.app/ordered :as any)
-(rule (deduce (?l :app/ordered {:items [... {?pos {:title ?title}}]}))
+(rule (deduce (?l :app/ordered {:items (list {:title ?title} :by ?pos)}))
   (?l :app/name _)
   (?l :list/todo* ?t) (?t :todo/position ?pos) (?t :todo/title ?title))
 "#;

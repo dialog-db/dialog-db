@@ -5,7 +5,7 @@
 //! gathered premise is its own. An empty source gives `#{}`. The entries
 //! of a keyed collection are gathered as the records of a concept
 //! answering each, or spread in the order of their keys,
-//! `[... {?k {:key ?k :block ?b}}]`; a map value, `(distinct {?k ?b})`,
+//! `(list {:key ?k :block ?b} :by ?k)`; a map value, `(distinct {?k ?b})`,
 //! went with `query` (`track-concept.md` C14).
 
 #![allow(deprecated)]

@@ -35,7 +35,7 @@ use dialog_query::concept::query::{ConceptRules, Exact, Installed, PlanCache};
 use dialog_query::definition::NamedDefinition;
 use dialog_query::definition::syntax::SyntaxRule;
 use dialog_query::error::EvaluationError;
-use dialog_query::notation::{is_gathered, is_queried};
+use dialog_query::notation::is_gathered;
 use dialog_query::planner::Conjunction;
 use dialog_query::query::{Application, Output};
 use dialog_query::recall::{BodyMemo, Memo};
@@ -2244,14 +2244,6 @@ impl Clone for QueryEnv<'_> {
     }
 }
 
-/// Whether `descriptor` reads the relation a query concludes its answer in,
-/// `(query (deduce FACT) premise…)`.
-fn concludes_a_query(descriptor: &ConceptDescriptor) -> bool {
-    descriptor.attribute_field().is_some_and(|(_, field)| {
-        matches!(field.the(), The::Relation(the) if is_queried(the.as_str()))
-    })
-}
-
 /// Execute a select against a single line, transparently routing through
 /// a branch's remote upstream when configured. Extracted as a freestanding
 /// helper so every line in a [`QueryEnv`] shares the exact same read path
@@ -3826,11 +3818,6 @@ impl<'a> QueryEnv<'a> {
         index: Index,
         key: &Entity,
     ) -> Result<Vec<Resolved>, EvaluationError> {
-        // None stored is looked for: a peer's that concludes what a query
-        // does is set aside, and reported under `dialog.rule/invalid`.
-        if derived_relation(key).is_some_and(is_queried) {
-            return Ok(Vec::new());
-        }
         if let Some(stored) = self.stored_rules(line) {
             let manifest = &self.format().await?.manifest;
             return Ok(self.rules_among(line, stored, index, key, manifest));
@@ -4498,7 +4485,6 @@ impl QueryEnv<'_> {
         let mut selectors = Vec::with_capacity(2);
         for name in [own, cover] {
             if is_gathered(name)
-                || is_queried(name)
                 || builtin_derived().contains(name)
                 || cache.derives(&key, name).is_some()
             {
@@ -4633,10 +4619,6 @@ impl QueryEnv<'_> {
         if self.held_in_memory(&selector) {
             return Ok(true);
         }
-        // What a query concludes is by the rules laid over it alone.
-        if is_queried(name) {
-            return Ok(false);
-        }
         let answers = of_each(&self.sources, |line, source| {
             self.line_derives(line, source, &on, selector.clone())
         })
@@ -4767,18 +4749,9 @@ impl QueryEnv<'_> {
             .resolve_bundles(input, plan_cache, &mut skipped)
             .await?;
         // The analysis draws its graph over the rules of every type.
-        let whole = every.as_deref().unwrap_or(&bundle);
-        let program = match concludes_a_query(input) {
-            false => self.program_of(input, whole).await?,
-            // Nothing reads what a query concludes, so it is on no cycle, and
-            // each read of its body is analysed as it is made. What the walk
-            // adds is which of them are made together: where that is not at
-            // hand it is not waited for, and the body is read at once.
-            true => match Box::pin(self.program_of(input, whole)).now_or_never() {
-                Some(program) => program?,
-                None => return Ok((bundle, skipped)),
-            },
-        };
+        let program = self
+            .program_of(input, every.as_deref().unwrap_or(&bundle))
+            .await?;
         let node = program.root();
         let sources = program.sources();
         let analysis = program.analysis();
@@ -7155,12 +7128,8 @@ impl<'a> QueryEnv<'a> {
                     };
                     return Ok((bundle, None));
                 }
-                // Nothing reads what a query concludes, so no recursion goes
-                // through it, and its reads find their collections as they
-                // are evaluated: what they name is not asked ahead of them.
-                let queried = concludes_a_query(descriptor);
                 for (rule, installed) in rules {
-                    let reads = !queried && ProgramAnalysis::reads_relations(&rule);
+                    let reads = ProgramAnalysis::reads_relations(&rule);
                     let Some(heads) = self.head_for(&rule, &on, skipped) else {
                         continue;
                     };

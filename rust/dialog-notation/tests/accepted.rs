@@ -261,11 +261,9 @@ fn it_refuses_a_repeat_whose_row_is_a_repeat_before_laying_it_out() -> Result<()
              (?p :app/label* {{:name ?l}}) (?p :app/tag* ?t))"
         )
     };
+    // The set of one set is that set, and no repeat of a repeat.
     let (refusal, _) = checked(&page("[:ul ... #{... (distinct [:li ?t])}]"))?;
-    assert!(
-        matches!(refusal, Some(Error::Shape(ShapeError::Malformed(_)))),
-        "{refusal:?}"
-    );
+    assert!(refusal.is_none(), "{refusal:?}");
     let (refusal, _) = checked(&page("[:ul ... (distinct [... (distinct [:li ?t])])]"))?;
     assert!(
         matches!(refusal, Some(Error::Shape(ShapeError::Unread(_)))),
