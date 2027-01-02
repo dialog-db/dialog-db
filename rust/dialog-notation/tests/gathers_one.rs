@@ -202,6 +202,21 @@ async fn it_says_first_that_a_field_beside_has_several() -> Result<()> {
     Ok(())
 }
 
+/// A count of the very thing the head is of is told as that: a star would not
+/// make it more.
+#[dialog_common::test]
+async fn it_says_that_the_head_is_of_what_it_counts() -> Result<()> {
+    for word in ["count", "distinct"] {
+        let text = format!("(rule (deduce (?p :post/all ({word} ?p))) (?p :post/tag ?t))");
+        let refused = refusal(&text)?;
+        assert!(
+            matches!(&refused, Some(Error::Shape(ShapeError::Beside(_, of))) if of == "p"),
+            "{text}: {refused:?}"
+        );
+    }
+    Ok(())
+}
+
 /// The message says why, and both lines its author may have meant.
 #[dialog_common::test]
 async fn it_shows_the_line_to_write() -> Result<()> {
@@ -212,6 +227,20 @@ async fn it_shows_the_line_to_write() -> Result<()> {
          which gives one value for each thing the head is of. To gather each of them, write \
          (?p :post/tag* ?t). Where one is meant, write ?t in its place"
     );
+    Ok(())
+}
+
+/// Read by two names, the line shown is the same in whatever order they stand.
+#[dialog_common::test]
+async fn it_shows_one_line_in_any_order() -> Result<()> {
+    let (title, tag) = ("(?p :post/title ?t)", "(?p :post/tag ?t)");
+    for read in [format!("{title} {tag}"), format!("{tag} {title}")] {
+        let refused = refusal(&format!("(rule (deduce (?p :post/most (max ?t))) {read})"))?;
+        assert!(
+            matches!(&refused, Some(Error::GathersOne(_, _, line)) if line == "(?p :post/tag* ?t)"),
+            "{read}: {refused:?}"
+        );
+    }
     Ok(())
 }
 

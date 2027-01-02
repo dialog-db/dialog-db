@@ -486,12 +486,19 @@ fn gathers_one(core: &Core, primitive: &Definition) -> Vec<Refusal> {
     };
     let found = found.into_iter().map(|(at, word, gathered)| {
         let of = crate::view::shape::names(&gathered);
-        let mut read = core.when.iter().map(|member| &member.form);
-        let starred = read.find_map(|form| read_starred(form, &of));
+        let read = core.when.iter().map(|member| &member.form);
+        let starred = starred_of(read, &of);
         let error = Error::GathersOne(word, gathered.to_string(), starred.unwrap_or_default());
         (core.assert[at].written(&[Segment::Item(1)]), error)
     });
     found.collect()
+}
+
+/// The premise that gives each value of one of `names` once its relation has a
+/// star ([`read_starred`]). Of several the same one is shown in whatever order they
+/// are written.
+fn starred_of<'a>(premises: impl Iterator<Item = &'a Syntax>, names: &[String]) -> Option<String> {
+    premises.filter_map(|form| read_starred(form, names)).min()
 }
 
 /// `premise` with the star its relation lacks, where its value reads one of
@@ -531,7 +538,7 @@ pub(super) fn gathers_as_written(error: Error, written: &Syntax) -> Error {
     let gathered = operand.items.iter().find_map(|part| {
         if let Some(named) = super::fold::names_a_gather(part) {
             let read = [named.of.clone()];
-            let read = || (operand.items.iter()).find_map(|part| read_starred(part, &read));
+            let read = || starred_of(operand.items.iter(), &read);
             return (named.word == word).then(|| {
                 (
                     Syntax::Variable(named.of.clone()),

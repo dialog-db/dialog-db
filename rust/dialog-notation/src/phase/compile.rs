@@ -794,8 +794,12 @@ pub(crate) fn gathers_one(definition: &Definition) -> Result<Vec<(usize, String,
         for gathered in gathers {
             let (mut beside, names) = (gathered.beside, gathered.names);
             // `{:t ?t :n (count ?t)}` of each `?t` says it beside its count, and
-            // is refused as that ([`shape::ShapeError::Beside`]).
+            // so does `(?t :app/n (count ?t))`: refused as that
+            // ([`shape::ShapeError::Beside`]).
             if let Syntax::Variable(of) = &gathered.of {
+                if given.contains(of) && matches!(&*gathered.word, "count" | "distinct") {
+                    continue;
+                }
                 beside.remove(of);
             }
             let one = shape::determined(&given.union(&beside).cloned().collect(), premises);
