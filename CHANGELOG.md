@@ -208,6 +208,41 @@ Only a program that uses the Rust API meets these:
 - A premise read as a whole number or a decimal, `uint` with `decimal`, gives a
   stored 1.5 as 1 ([#1844](https://github.com/dialog-db/dialog-db/issues/1844)).
 
+### A form can be laid out on lines
+
+[#2912](https://github.com/dialog-db/dialog-db/pull/2912) and
+[#2914](https://github.com/dialog-db/dialog-db/pull/2914)
+
+`Syntax::laid_out` gives the text of a form as a person would write it, over lines
+of 80 columns, and `Syntax::laid_out_within(width)` over lines of another width. A
+form that fits stays on one line. In one that doesn't, each part of a fact and each
+entry of a record has a line of its own:
+
+```clj
+(db:session
+ :db/session
+ {:branch did:key:z6Mk72kaUnFfR7dh1JnEQeeZVLwk6RCUZwm6sKRmhtokdrW9
+  :operator did:key:z6MkfYn1SqVpapsNaBmkgCoqhxxvKw5GaP3xkc2goWz1XNi7})
+```
+
+A rule always has each condition and each conclusion on a line of its own, and
+`(rule` stands alone above them:
+
+```clj
+(rule
+  (deduce (?person :person/label ?name))
+  (?person :person/name ?name))
+```
+
+What this changes for you:
+
+- Use it where a person reads or edits an answer or a stored rule. The text reads
+  back as the same form.
+- `Syntax::printed` and `Display` still give one line, and errors show forms in one.
+
+Why: a condition on the line of `(rule` looks like something other than a condition,
+and a record of long values on one line can't be read.
+
 ### A count, a set, a `max` or a `min` stands in no fact that is read
 
 [#2892](https://github.com/dialog-db/dialog-db/pull/2892)
