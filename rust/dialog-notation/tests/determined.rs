@@ -70,7 +70,7 @@ fn it_refuses_a_root_showing_a_formula_over_an_undetermined_input() -> Result<()
 (rule (deduce (?b :board/page {{:html [:p ?s]}}))
   (?b :board/name _)
   (?b :board/score* ?x)
-  ({{:of ?x :with 1}} math-sum ?s))"
+  ([?x 1] math-sum ?s))"
     ))?;
     assert!(
         matches!(&refused, Some(Error::Shape(ShapeError::Undetermined(hole))) if hole == "s"),
@@ -92,7 +92,7 @@ fn it_tells_rows_apart_by_the_answer_of_a_formula_they_show() -> Result<()> {
 (rule (deduce (?b :board/view {{:name ?n :sums [... (distinct {row})]}}))
   (?b :board/name ?n)
   (?b :board/score* ?x)
-  ({{:of ?x :with 1}} math-sum ?s))"
+  ([?x 1] math-sum ?s))"
             ),
             "board/view",
         )?;
@@ -110,7 +110,7 @@ async fn it_keeps_a_row_for_each_score_a_formula_sums() -> Result<()> {
 (rule (deduce (?b :board/view {{:name ?n :sums [... (distinct {{:sum ?s}})]}}))
   (?b :board/name ?n)
   (?b :board/score* ?x)
-  ({{:of ?x :with 1}} math-sum ?s))"
+  ([?x 1] math-sum ?s))"
     );
     let mut notebook = Notebook::open().await?;
     notebook.submit(&notebook_text).await?;
@@ -530,7 +530,7 @@ fn it_refuses_a_concept_head_one_definition_gives_several_candidates() -> Result
 (concept :board/total :the app.board/total :as {{:sum any}})
 (rule (deduce (?b :board/total {{:sum ?s}}))
   (?b :board/score* ?x)
-  ({{:of ?x :with 1}} math-sum ?s))"
+  ([?x 1] math-sum ?s))"
     ))?;
     assert!(
         matches!(&refused, Some(Error::Shape(ShapeError::Undetermined(hole))) if hole == "s"),
@@ -704,6 +704,13 @@ async fn the_remedies_an_undetermined_entry_names_are_accepted_and_run() -> Resu
     // with what that answers of `n:1`.
     let remedies = [
         (
+            "(rule (deduce (?p :k/s {?k ?t})) (?p :k/m* {?k ?t}))",
+            "the collection with a star",
+            "",
+            "(rule (deduce (?p :k/s* {?k ?t})) (?p :k/m* {?k ?t}))",
+            r#"(n:1 :k/s {"w" 6})"#,
+        ),
+        (
             "(rule (deduce (?p :k/s {?k ?t})) (?p :k/which ?k) (?p :k/n* ?t))",
             "a relation named with no `*`",
             "",
@@ -747,9 +754,9 @@ async fn the_remedies_an_undetermined_entry_names_are_accepted_and_run() -> Resu
         ),
         (
             "(rule (deduce (?p :k/s {?k ?t})) (?p :k/which ?k) (?p :k/one ?t :in ?l))",
-            "`:in _`",
+            "`:in :session`",
             "",
-            "(rule (deduce (?p :k/s {?k ?t})) (?p :k/which ?k) (?p :k/one ?t :in _))",
+            "(rule (deduce (?p :k/s {?k ?t})) (?p :k/which ?k) (?p :k/one ?t :in :session))",
             r#"(n:1 :k/s {"w" 5})"#,
         ),
     ];
@@ -768,6 +775,7 @@ async fn the_remedies_an_undetermined_entry_names_are_accepted_and_run() -> Resu
 {instead}
 (assert (n:1 :k/which "w"))
 (assert (n:1 :k/one 5))
+(assert (n:1 :k/one 5 :in :session))
 (assert (n:1 :k/m* {{"w" 6}}))
 (assert (n:1 :k/n* 9))"#
             ))

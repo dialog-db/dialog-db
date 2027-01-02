@@ -126,6 +126,8 @@ The relation keeps every fact, and the read says which one it wants. [When Both 
 
 A number is compared the way the relation's type reads it (see [Facts](./facts.md#numbers)). A question for a quantity of `2` through a relation whose concept says `natural` also finds a stored `2.5`, because that is what a reader of the relation sees there.
 
+A condition can also ask for an order, `(?quantity > 2)` or `(?one < ?other)`. Two numbers of any types have one, and so do two texts and two entities. A text is never before or after a number, so a question that compares the two is refused, and the error says what each side is.
+
 A value can be a set itself, and a pattern takes it apart by its members. `#{?a ?b}` is met by a set of two, whatever they are, and by no other:
 
 ```clj

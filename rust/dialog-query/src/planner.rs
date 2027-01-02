@@ -342,8 +342,9 @@ impl Planner {
                 }
             }
 
-            let repeats =
-                steps.len() > 1 && steps.iter().filter(|step| step.repeats()).nth(1).is_some();
+            let unread = types.unread();
+            let repeating = steps.iter().filter(|step| step.repeats(unread));
+            let repeats = (repeating.count() > 1).then(|| unread.clone());
             Conjunction {
                 steps,
                 cost,

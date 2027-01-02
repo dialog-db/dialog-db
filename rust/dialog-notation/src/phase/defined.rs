@@ -30,6 +30,7 @@ use crate::pattern::{REST, rest_of};
 use crate::primitive::{Keyed, LIST, QUASIQUOTE, QUOTE, TYPED};
 use crate::syntax::{Parameters, Syntax};
 
+use super::arguments;
 use super::core::Kind;
 use super::keyword;
 use super::primitive::{self, Fact, Premise, The};
@@ -227,6 +228,12 @@ impl Making {
                 let input = match input {
                     Syntax::Map(_) if name == "entity-from" && !says_more(input) => {
                         quote(input.value()?)?
+                    }
+                    // A list of arguments is no value, also where each of them
+                    // is one.
+                    input if let Some(items) = arguments::items(name, input) => {
+                        let items = items.iter().map(|item| self.shape(item));
+                        composite(Composite::tuple(items.collect::<Result<Vec<_>, _>>()?))?
                     }
                     input => self.shape(input)?,
                 };

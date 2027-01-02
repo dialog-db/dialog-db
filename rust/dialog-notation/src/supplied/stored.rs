@@ -592,11 +592,28 @@ impl Claims {
 
     /// The parts of a rule or an effect.
     fn rule(&self, shown: &Definition, types: Types) -> Rule {
+        let mut named = Vec::new();
+        shown.form().variables(&mut named);
+        // A layer that nothing else names is any, `_`. An author who named it
+        // has the name back from the map, as of any variable used once.
+        let any = |layer: &Syntax| match layer {
+            Syntax::Variable(name) => named.iter().filter(|other| *other == name).count() == 1,
+            _ => false,
+        };
         let fact = |fact: &Fact, role| Member {
             word: None,
-            written: self
-                .fact(fact, role, types)
-                .map(|said| Written::Fact(Box::new(said))),
+            written: self.fact(fact, role, types).and_then(|mut said| {
+                if matches!(role, Role::Read) && any(&said.layer) {
+                    // A starred read `:in _` is stored with `_` for its layer.
+                    // One stored with a variable, by an older build, is
+                    // another rule, which the primitive form alone says.
+                    if matches!(fact.selector, Pick::Many) {
+                        return None;
+                    }
+                    said.layer = Syntax::Blank;
+                }
+                Some(Written::Fact(Box::new(said)))
+            }),
             primitive: Some(fact.form()),
             together: Vec::new(),
         };
@@ -672,6 +689,16 @@ impl Claims {
     /// where an author writes no such fact.
     fn fact(&self, fact: &Fact, role: Role, types: Types) -> Option<Said> {
         if fact.deduced.is_some() {
+            return None;
+        }
+        // A read of one value in the layer `_` elects it across every layer,
+        // which an author's `:in _` does not: the primitive form alone says it.
+        // Whether there is one is the same of either.
+        if matches!(role, Role::Read)
+            && fact.layer == Syntax::Blank
+            && !matches!(fact.selector, Pick::Many)
+            && crate::phase::written_type(&fact.is).map_or(&fact.is, |(_, is)| is) != &Syntax::Blank
+        {
             return None;
         }
         let (the, is) = match &fact.the {
@@ -1225,21 +1252,19 @@ fn election(is: &Syntax) -> Option<(String, String, String)> {
     }
 }
 
-/// `shown` without each `({:of 1 :by ?n} math-quotient ?0)` the compile puts
+/// `shown` without each `([1 ?n] math-quotient ?0)` the compile puts
 /// beside a quotient by `?n`, and with a number that only the quotient reads,
 /// `(?1 = 3)`, in its place there. `None` where it has none.
 fn unguarded(shown: &Definition) -> Option<Definition> {
     let mut plain = shown.clone();
     let quotient = |premise: &Premise| match premise {
         Premise::Formula {
-            input: Syntax::Map(entries),
+            input: Syntax::Tuple(parts),
             name,
             output,
         } if name == "math-quotient" => {
             let one = Syntax::Constant(Value::UnsignedInt(1));
-            let of_one =
-                (entries.iter()).any(|(key, value)| member(key) == Some("of") && *value == one);
-            Some((of_one, output.clone()))
+            Some((parts.first() == Some(&one), output.clone()))
         }
         _ => None,
     };

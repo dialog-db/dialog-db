@@ -328,10 +328,7 @@ async fn it_splits_a_float_sum_exactly_whatever_rows_come_first() -> Result<()> 
         notebook.branch.refresh(&notebook.operator).await?;
         let premises = "(?p :a/f2 ?x) (?p :b/f2 ?y) (?p :r/f2 ?r)";
         let all = answer(&mut notebook, &asking(premises)).await;
-        for (holds, fails) in [(
-            "({:of ?x :with ?y} math-sum ?r)",
-            "(unless ({:of ?x :with ?y} math-sum ?r))",
-        )] {
+        for (holds, fails) in [("([?x ?y] math-sum ?r)", "(unless ([?x ?y] math-sum ?r))")] {
             let held = answer(&mut notebook, &asking(&format!("{premises} {holds}"))).await;
             let failed = answer(&mut notebook, &asking(&format!("{premises} {fails}"))).await;
             match (&all, &held, &failed) {

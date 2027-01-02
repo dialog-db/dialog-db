@@ -387,9 +387,9 @@ fn deduce(premises: Vec<Syntax>, fact: Syntax) -> Syntax {
     apply("deduce", vec![Syntax::Map(sides)])
 }
 
-/// `({:source ?source :fallback fallback} coalesce into)`.
+/// `({:value ?source :default fallback} coalesce into)`.
 fn coalesced(source: Syntax, fallback: Syntax, into: Syntax) -> Syntax {
-    let given = vec![(keyword("source"), source), (keyword("fallback"), fallback)];
+    let given = vec![(keyword("value"), source), (keyword("default"), fallback)];
     apply_parts(Syntax::Map(given), "coalesce", into)
 }
 
