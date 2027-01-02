@@ -208,6 +208,32 @@ Only a program that uses the Rust API meets these:
 - A premise read as a whole number or a decimal, `uint` with `decimal`, gives a
   stored 1.5 as 1 ([#1844](https://github.com/dialog-db/dialog-db/issues/1844)).
 
+### `(?all = #{9 ... ?names})` finds a tuple whatever else is read
+
+[#PRN](https://github.com/dialog-db/dialog-db/pull/PRN)
+
+`#{9 ... ?names}` is one set for the tuple `["b" "a"]`, for `["a" "b" "a"]` and for
+the set `#{"a" "b"}`. Where one condition reads `?names` and another reads `?all`, the
+equality holds of each of them now, in whatever order the conditions stand.
+
+What this changes for you:
+
+- `(?s :s/all ?all) (?r :s/part ?names) (?all = #{9 ... ?names})` lost the rows
+  whose `?names` is a tuple, though each condition is true of them, and found them
+  where no condition read `?all`. It finds them now. So does a set written in the
+  fact, `(?s :s/all #{9 ... ?names})`, one inside another value, and rules already
+  stored.
+- It also finds the set that holds the `9` itself, `#{9 "a"}` as `?names` and as
+  `?all`.
+- Under `unless` the same rows are left out, where they were kept.
+- Where nothing else reads `?names`, it is the set of the other members, as before.
+- Such a query reads every `?names` and looks up the set each one makes, where it
+  took each `?all` apart and looked up what was left. Of 1,000 of each, half of them
+  tuples, on an empty device, that is 13 waves of fetches for 1,000 rows, where it
+  was 9 for 500.
+
+Why: adding a condition that is true should never take a row away.
+
 ### Breaking: a comparison that can never hold is refused
 
 [#2884](https://github.com/dialog-db/dialog-db/pull/2884).

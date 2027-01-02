@@ -65,6 +65,17 @@ pub struct Equality {
     /// too ([`Self::meeting`]). Part of a plan, and never of what is stored.
     #[serde(skip)]
     pub meets: Vec<String>,
+    /// The variables of the sets it makes of what other premises read, each of
+    /// which it waits for ([`Self::making`]). Part of a plan, and never of
+    /// what is stored.
+    #[serde(skip)]
+    pub waits: Vec<String>,
+}
+
+/// The parameter that holds the variable at `at` of those an equality
+/// [waits](Equality::waits) for.
+fn waited(at: usize) -> String {
+    format!("waits-{at}")
 }
 
 /// The kind a side of an equality has: a leaf's own, and any composite's
@@ -154,6 +165,7 @@ impl Equality {
             this: equal(self.this),
             is: equal(self.is),
             meets: self.meets,
+            waits: self.waits,
         }
     }
 
@@ -243,6 +255,7 @@ impl Equality {
             this: Pattern::Term(this),
             is: Pattern::Term(is),
             meets: Vec::new(),
+            waits: Vec::new(),
         }
     }
 
@@ -253,6 +266,7 @@ impl Equality {
             this: this.into(),
             is: is.into(),
             meets: Vec::new(),
+            waits: Vec::new(),
         }
     }
 
@@ -269,6 +283,49 @@ impl Equality {
         let runs = self.tuple_runs().into_iter().map(str::to_string);
         self.meets = runs.filter(|name| read.contains(name)).collect();
         self
+    }
+
+    /// This equality with each set that takes members after `...` into
+    /// variables of `known`, those other premises read, the set of what its
+    /// parts are. `None` where it holds no such set.
+    ///
+    /// `#{9 ... ?list}` builds one set from the tuple `["a" "b"]`, from
+    /// `["b" "a" "b"]` and from the set `#{"a" "b"}`, and `#{"a" "b"}` says
+    /// nothing of which. So where another premise reads `?list`, this waits
+    /// for it and makes the set, and is equal to the same values whatever else
+    /// is read.
+    pub(crate) fn making(&self, known: &HashSet<String>) -> Option<Self> {
+        let mut waits = Vec::new();
+        let made = Self {
+            this: self.this.of_known_parts(known, &mut waits),
+            is: self.is.of_known_parts(known, &mut waits),
+            meets: self.meets.clone(),
+            waits: Vec::new(),
+        };
+        waits.sort_unstable();
+        waits.dedup();
+        (!waits.is_empty()).then_some(Self { waits, ..made })
+    }
+
+    /// What this equality says of its sides beside the sets that take members
+    /// after `...`, as an equality of its own. `None` where it says nothing
+    /// more, or holds no such set.
+    ///
+    /// Beside [`making`](Self::making) it gives the variables that stand
+    /// outside the sets without waiting for those inside.
+    pub(crate) fn beside_sets(&self) -> Option<Self> {
+        if !self.this.gathers_sets() && !self.is.gathers_sets() {
+            return None;
+        }
+        let beside = Self {
+            this: self.this.without_gathered_sets(),
+            is: self.is.without_gathered_sets(),
+            ..self.clone()
+        };
+        let says = |side: &Pattern, other: &Pattern| {
+            side.is_composite() && !side.variables().is_empty() && !other.has_blank()
+        };
+        (says(&beside.this, &beside.is) || says(&beside.is, &beside.this)).then_some(beside)
     }
 
     /// The variables that stand after `...` in a tuple of either side.
@@ -324,6 +381,17 @@ impl Equality {
                 cardinality: Cardinality::One,
             },
         );
+        for at in 0..self.waits.len() {
+            schema.insert(
+                waited(at),
+                Field {
+                    description: "Variable of a set that is made of it.".into(),
+                    content_type: None,
+                    requirement: Requirement::Required(None),
+                    cardinality: Cardinality::One,
+                },
+            );
+        }
         schema
     }
 
@@ -334,7 +402,11 @@ impl Equality {
     pub fn estimate(&self, env: &Environment) -> Option<usize> {
         // A side that is only ever built, the set of what its parts
         // are, is no way to bind its variables from the other side.
-        let ready = |side: &Pattern| side.is_bound(env) || !side.builds_only();
+        // With the sets it makes of known variables it takes the rest apart.
+        let ready = |side: &Pattern| match self.waits.as_slice() {
+            [] => side.is_bound(env) || !side.builds_only(),
+            waits => waits.iter().all(|name| env.contains(name)),
+        };
         if (self.this.is_bound(env) | self.is.is_bound(env)) && ready(&self.this) && ready(&self.is)
         {
             Some(EQUALITY_COST)
@@ -351,6 +423,9 @@ impl Equality {
                 Pattern::Term(term) => params.insert(name.to_string(), term.clone()),
                 shape => params.set(name.to_string(), shape.clone()),
             }
+        }
+        for (at, name) in self.waits.iter().enumerate() {
+            params.insert(waited(at), Term::var(name.clone()));
         }
         params
     }
