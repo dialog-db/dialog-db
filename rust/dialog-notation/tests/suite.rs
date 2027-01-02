@@ -575,6 +575,8 @@ mod select_orders;
 mod select_trips;
 #[path = "send.rs"]
 mod send;
+#[path = "set_after_dots.rs"]
+mod set_after_dots;
 #[path = "set_pattern.rs"]
 mod set_pattern;
 #[path = "shaped.rs"]

@@ -36,7 +36,7 @@ use crate::primitive::{LIST, QUASIQUOTE, QUOTE};
 use crate::syntax::{Parameters, Syntax, tagged};
 use crate::view::shape::is_view;
 
-use super::stored::{bare_word, spelled_out};
+use super::stored::{bare_word, outside_backtick, spelled_out};
 
 /// The word of a gather that gives the one row there is.
 const FIRST: &str = "first";
@@ -930,6 +930,13 @@ impl Writing {
         held.unwrap_or_else(|| vec![self.put(item)])
     }
 
+    /// Whether a variable in `tree` stands for something.
+    fn stands_in(&self, tree: &Syntax) -> bool {
+        let mut names = Vec::new();
+        tree.variables(&mut names);
+        names.iter().any(|name| self.given.contains_key(name))
+    }
+
     /// `tree` with what each variable in it stands for in its place.
     fn put(&mut self, tree: &Syntax) -> Syntax {
         if let Some(Syntax::Variable(name)) = option(tree)
@@ -938,6 +945,12 @@ impl Writing {
         {
             let row = self.gathers[*at].is.clone();
             return apply("option", vec![self.put(&row)]);
+        }
+        // A set is stored after a backtick, and a gather in it is none there.
+        if let Some(set) = wrapped(tree, QUASIQUOTE).filter(|held| crate::select::is_set(held))
+            && self.stands_in(set)
+        {
+            return self.put(&outside_backtick(set));
         }
         match tree {
             Syntax::Variable(name) => match self.given.get(name).map(|(given, _)| given.clone()) {

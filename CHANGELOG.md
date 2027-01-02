@@ -1516,6 +1516,30 @@ meant by nobody, and no other mark than `...` should say which keys may be there
 - A stored rule about syntax whose template writes `` `{…} `` in a condition is read
   anew at each use, so what it writes from now on is read as above.
 
+### A set after `...` gives its members to a tuple, and to another set
+
+[#2889](https://github.com/dialog-db/dialog-db/pull/2889)
+
+`...` takes one collection, and a set is one wherever it comes from. So
+`[9 ... ?set]`, where a condition read `?set`, is `9` and then the members of the
+set, in the order the set keeps them, which is the order `[9 ... (distinct ?x)]`
+had already. And `#{9 ... (distinct ?x)}` is the set of `9` and what is gathered.
+
+What this changes for you:
+
+- `[9 ... ?set]` in a rule, a select or a view gives the members. It was accepted
+  and answered nothing.
+- `#{9 ... (distinct ?x)}` is taken. It was refused.
+- A condition `(?all = [9 ... ?rest])`, and a fact `(?l :l/all [9 ... ?rest])`,
+  holds of a set that another condition reads as `?rest`, whatever order the
+  conditions stand in. Where no other reads `?rest`, it is the tuple of the items,
+  as before.
+- A `select` shows `#{9 ... ?set}` filled. It printed the name of a variable it had
+  made.
+
+Why: whether a set was read or gathered is nothing a reader of the rule can see at
+the `...`, so the two can't differ there.
+
 ### Breaking: `...` takes one collection, and a list says its order
 
 [#2872](https://github.com/dialog-db/dialog-db/pull/2872)
@@ -1546,9 +1570,9 @@ What this changes for you:
   refused, `ShapeError::Scattered`, with both lines to write. Of a concept with
   the type `any` they were taken, and the values that were no collection were
   left out without a word.
-- `#{... (distinct ?t)}` is the set `(distinct ?t)`. It was refused. Beside other
-  members it is refused, `ShapeError::SetAmong`, and a rule of its own gathers
-  the set. A list in a set is refused, `ShapeError::ListInSet`.
+- `#{... (distinct ?t)}` is the set `(distinct ?t)`. It was refused, and
+  so was one beside other members, `#{9 ... (distinct ?t)}`, which is the set of
+  both. A list in a set is refused, `ShapeError::ListInSet`.
 - In markup a list stands after `...`, `[:ul ... (list [:li ?t] :by ?at)]`. One
   without it is refused, `ShapeError::Undotted`. In a condition `... {?k ?v}` is
   refused too, `ShapeError::KeyedRead`, which shows `... ?rest`.
