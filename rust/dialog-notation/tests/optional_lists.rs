@@ -299,7 +299,7 @@ const LISTS: &[Case] = &[
         ],
     },
     Case {
-        rule: "(rule (deduce (?l :list/all [... {?name [?name %note]}])) ROWS)",
+        rule: "(rule (deduce (?l :list/all (list [?name %note] :by ?name))) ROWS)",
         select: LIST,
         answers: [
             &[r#"(l:1 :list/all [["Eggs"] ["Milk" "oat"]])"#],
@@ -366,7 +366,7 @@ const LISTS: &[Case] = &[
         ],
     },
     Case {
-        rule: "(rule (deduce (?l :list/all {:all [... {?name %note}]})) ROWS)",
+        rule: "(rule (deduce (?l :list/all {:all (list %note :by ?name)})) ROWS)",
         select: LIST,
         answers: [
             &[r#"(l:1 :list/all {:all ["oat"]})"#],
@@ -454,7 +454,7 @@ fn it_says_what_to_write() -> Result<()> {
             "`... (distinct ?note)`|`... (distinct (option ?note))`",
         ),
         (
-            "(rule (deduce (?l :list/all [... {?name %note}])) ROWS)",
+            "(rule (deduce (?l :list/all (list %note :by ?name))) ROWS)",
             "`... {?name ?note}`|`... {?name (option ?note)}`",
         ),
     ] {

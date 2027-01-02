@@ -685,10 +685,16 @@ const CASES: &[Case] = &[
         "lists",
         "a list in the order of a value",
         &[
-            ("(rule (deduce (?t :o/v [... {?g [?g ?g]}])) %)", &[B, TAG]),
-            ("(rule % (deduce (?t :o/v [... {?g [?g ?g]}])))", &[B, TAG]),
             (
-                "(deduce {:when #{%} :assert #{(?t :o/v [... {?g [?g ?g]}])}})",
+                "(rule (deduce (?t :o/v (list [?g ?g] :by ?g))) %)",
+                &[B, TAG],
+            ),
+            (
+                "(rule % (deduce (?t :o/v (list [?g ?g] :by ?g))))",
+                &[B, TAG],
+            ),
+            (
+                "(deduce {:when #{%} :assert #{(?t :o/v (list [?g ?g] :by ?g))}})",
                 &[B, TAG],
             ),
         ],
@@ -960,8 +966,8 @@ const TWO: &[(&str, &str, &str)] = &[
     ),
     (
         "a list in one order or another",
-        "(rule (deduce (?t :o/v [... {?n ?u}])) (?t :c/b _) (?u :c/to ?t) (?u :c/n ?n) (?u :c/m ?m))",
-        "(rule (deduce (?t :o/v [... {?m ?u}])) (?t :c/b _) (?u :c/to ?t) (?u :c/n ?n) (?u :c/m ?m))",
+        "(rule (deduce (?t :o/v (list ?u :by ?n))) (?t :c/b _) (?u :c/to ?t) (?u :c/n ?n) (?u :c/m ?m))",
+        "(rule (deduce (?t :o/v (list ?u :by ?m))) (?t :c/b _) (?u :c/to ?t) (?u :c/n ?n) (?u :c/m ?m))",
     ),
     (
         "a macro given another name",

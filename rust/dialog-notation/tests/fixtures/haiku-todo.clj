@@ -132,7 +132,7 @@
   (?todo :todo/title ?title)
   (?view = [:section
              [:h1 ?name]
-             [:ul ... {?position [:li [:a {:href ["/todos/" ?todo]} ?title]]}]]))
+             [:ul ... (list [:li [:a {:href ["/todos/" ?todo]} ?title]] :by ?position)]]))
 
 ; One todo, and a button that marks it done.
 (concept :todo/page :the app.todo/page :as {:html any})

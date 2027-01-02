@@ -51,7 +51,7 @@ const VIEWS: [&str; 8] = [
     "(?p :z/title _) (?p :z/log {?k ?m}) (?p :z/log {?j ?o}) (?p :z/log {?i ?q})
      (?v = [:main [:p (count ?k)] [:b (count ?o)] [:ul ... (distinct [:li {:of ?q}])]])",
     // The key shown.
-    "(?p :z/title _) (?p :z/log {?k ?m}) (?v = [:ul ... {?k [:li {:of ?m}]}])",
+    "(?p :z/title _) (?p :z/log {?k ?m}) (?v = [:ul ... (list [:li {:of ?m}] :by ?k)])",
     // The key shown, in a set.
     "(?p :z/title _) (?p :z/log {?k ?m}) (?v = [:ul ... (distinct [:li {:of ?m} ?k])])",
 ];

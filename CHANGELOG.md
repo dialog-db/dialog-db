@@ -257,7 +257,7 @@ What this changes for you:
   longer facts, so code that reads them has to change too.
 - A head may hold constants (`{:query :shops …}`), be a list
   (`[?shop ?item]`), nest records, lists and sets, and gather with `count`,
-  `distinct`, `max`, `min` and `[... {?at ?row}]`. It gathers for each
+  `distinct`, `max`, `min` and `(list ?row :by ?at)`. It gathers for each
   combination of the other variables in it, and equal answers are one. It
   needs no concept, and nothing is stored.
 - It gathers as a rule does. Nothing to gather is `0`, `#{}` or `[]`, `max` and
@@ -676,10 +676,10 @@ What this changes for you:
   Another program draws a view, and changes what it drew, by its rule alone.
 - Two rules that gather the same share the work, as before, and nothing asks for
   more round trips.
-- A list in order is a spread, `[... {?at ?t}]`, in any value a rule concludes:
+- A list in order is `(list ?t :by ?at)`, in any value a rule concludes:
 
   ```clj
-  (rule (deduce (?l :list/titles [... {?at ?t}]))
+  (rule (deduce (?l :list/titles (list ?t :by ?at)))
     (?l :list/name _)
     (?i :item/list ?l)
     (?i :item/title ?t)
@@ -688,8 +688,7 @@ What this changes for you:
 
   To order by more than one thing, let the key be a tuple of them,
   `(?key = [?at ?t])`: it orders by its parts, the first first, in a page too.
-  What orders is not in the result. `(list ?t :by ?at)` is refused, and the
-  message shows this instead.
+  What orders is not in the result.
 - A spread shows an item once for each key it stands at. One that stood under two
   keys was shown once, at its least. `{1 "a"} {1 "b"} {2 "b"}` gives
   `["a" "b" "b"]`.
@@ -717,8 +716,8 @@ What this changes for you:
   nothing, as before.
 - Each fact of a rule gathers by itself, as before: beside `(deduce (?s :s/tag*
   ?t))`, a `(deduce (?s :s/size (count ?i)))` counts once for each `?s`, and not for
-  each `?t`. A list may stand beside another fact too, `(deduce (?s :s/names [...
-  {?at ?t}]))`. One in a page may not: write the page as a rule of its own.
+  each `?t`. A list may stand beside another fact too, `(deduce (?s :s/names
+  (list ?t :by ?at)))`. One in a page may not: write the page as a rule of its own.
 - What a condition reads of a count, a set, the greatest or the least is named by
   `=`, and the word means the same in a head and in a condition: `?x` is what is
   counted.
@@ -1079,6 +1078,47 @@ What this changes for you:
   link another rule derives read as before.
 
 Why: the value says nothing of the row, so what has it is the same for each.
+
+### Breaking: `...` takes one collection, and a list says its order
+
+[#NNNN](https://github.com/dialog-db/dialog-db/pull/NNNN)
+
+`...` puts the items of one collection where it stands. That is a variable that
+holds one, a set, `(distinct ?x)`, or a list, `(list ?x :by ?at)`:
+
+```clj
+(rule (deduce (?l :list/titles (list ?t :by ?at)))
+  (?l :list/name _)
+  (?i :item/list ?l)
+  (?i :item/title ?t)
+  (?i :item/position ?at))
+(view/html (?l :list/view [:ul ... (list [:li ?t] :by ?at)]) …)
+```
+
+What this changes for you:
+
+- `... {?at ?t}`, which said a list before, is refused,
+  `ShapeError::Keyed`, and the message shows `... (list ?t :by ?at)`. A record
+  with one entry is that record everywhere now. In a macro's template it was
+  refused already, so no stored macro holds it.
+- A list stands where a value does, `(list ?t :by ?at)`, and after `...` among
+  other items, `["first" ... (list ?t :by ?at)]`, in rules, views and selects.
+  One with no `:by`, or by what is no variable, is refused,
+  `ShapeError::Unlisted`.
+- `[... ?t]` and `#{... ?t}` where `?t` takes several values for one subject are
+  refused, `ShapeError::Scattered`, with both lines to write. Of a concept with
+  the type `any` they were taken, and the values that were no collection were
+  left out without a word.
+- `#{... (distinct ?t)}` is the set `(distinct ?t)`. It was refused. Beside other
+  members it is refused, `ShapeError::SetAmong`, and a rule of its own gathers
+  the set. A list in a set is refused, `ShapeError::ListInSet`.
+- `{:a 1 ... (distinct ?t)}` and the same with a list are refused,
+  `ShapeError::ListInRecord`: a record takes the entries of a record. A rule
+  with one was taken and concluded nothing.
+
+Why: a variable after `...` was one collection in one place and each of several
+values in another, and a record with one entry was a list after `...` and a
+record elsewhere. The word says which it is.
 
 ### Breaking: a branch that has a remote is not migrated without it
 
