@@ -416,7 +416,7 @@
              [:h2 "Layers"]
              [:p {:class "caption"} "Tick a layer to show it; edits go to the one marked. Higher layers win."]
              [:ol {:class "layer-list"}
-               ... {?at [:li {:class "layer" :data-layer ?layer :data-at ?at
+               ... (list [:li {:class "layer" :data-layer ?layer :data-at ?at
                           :data-visible ?visible :data-editing ?editing
                           :data-dragging ?dragged :data-over ?hovered
                           :draggable "true"
@@ -439,7 +439,7 @@
                         "Up"]
                       [:button {:class "lower" :aria-label "Move down"
                                 :onclick (:todo/lower-layer! {:layer ?layer})}
-                        "Down"]]}]
+                        "Down"]] :by ?at)]
              [:form {:class "create-layer"
                      :onsubmit {:assert (:todo/create-layer!
                                           {:name .currentTarget.elements.name.value})
@@ -471,7 +471,7 @@
                [:input {:name "title" :aria-label "New todo" :placeholder "Add a todo"}]
                [:button {:type "submit"} "Add"]]
              [:ul {:class "todo-list"}
-               ... {?at [:li {:class "todo" :data-item ?todo :data-done ?done
+               ... (list [:li {:class "todo" :data-item ?todo :data-done ?done
                           :draggable "true"
                           :ondragstart (:todo/drag-todo! {:item ?todo})
                           :ondragover {:prevent-default true}
@@ -488,7 +488,7 @@
                         ?label]
                       [:button {:class "remove" :aria-label "Remove"
                                 :onclick (:todo/remove! {:item ?todo})}
-                        "Remove"]]}]]))
+                        "Remove"]] :by ?at)]]))
 
 ; The page: a header, and the todos beside the layers. How it looks is
 ; the notebook's stylesheet, `layered-todo.css`, over these classes.
