@@ -208,6 +208,24 @@ Only a program that uses the Rust API meets these:
 - A premise read as a whole number or a decimal, `uint` with `decimal`, gives a
   stored 1.5 as 1 ([#1844](https://github.com/dialog-db/dialog-db/issues/1844)).
 
+### A name near one the store holds is suggested
+
+[#2927](https://github.com/dialog-db/dialog-db/pull/2927)
+
+A text refused for a relation no concept declares is told of the names the
+store holds too, and not only of those the same text declares. A notebook checks
+each cell by itself, so a name declared in the cell above was never suggested.
+
+What this changes for you:
+
+- `check_on` and `check_forms_on` read all the names the store's memory layer
+  holds, in one read, once a text is refused for such a name. An accepted text
+  reads none of them and waits for nothing more.
+- If the names can't be read, the refusal is said without a suggestion.
+- The store's names don't change what is accepted: the text stays refused.
+
+Why: the name that is meant is most often one declared before.
+
 ### A newcomer's mistake is refused with the line to write
 
 [#2926](https://github.com/dialog-db/dialog-db/pull/2926)
@@ -266,9 +284,8 @@ What this changes for you:
   macros the text uses.
 - `Error::Undeclared` and `Error::Unknown` are as they were. What is new is in
   the `message` of the `Diagnostic`, which says more than its `refusal` printed.
-- Only what the check has read is asked. A concept of an earlier text that this
-  one doesn't name is not suggested, since a check doesn't read all the names a
-  store holds.
+- `check` and `check_forms` ask only what they have read. The names a store holds
+  are asked by `check_on` and `check_forms_on`, above.
 
 Why: the refusal showed a declaration of the wrong type for a name that was only
 misremembered, and quoted a whole view for one wrong word.

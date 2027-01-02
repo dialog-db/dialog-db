@@ -11,6 +11,10 @@ use anyhow::{Context, Result};
 use dialog_notation::compiler::check;
 use dialog_notation::{Analyzer, Error, Severity};
 
+#[path = "support/session.rs"]
+mod session;
+use session::Notebook;
+
 /// What the check of `document`, after `before` is applied, refuses.
 fn said(before: &str, document: &str) -> Result<Vec<String>> {
     let mut analyzer = Analyzer::new()?;
@@ -320,5 +324,57 @@ fn it_shows_a_concept_that_takes_the_value() -> Result<()> {
         let written = said(PARTS, &format!("{concept}\n{fact}"))?;
         assert_eq!(written, Vec::<String>::new(), "{value}");
     }
+    Ok(())
+}
+
+/// A name an earlier text declared is suggested to a session that has read
+/// nothing of it, from the store the text is checked against, with its domain
+/// for a name of the same group. What was stored is not what is taken: the text
+/// stays refused, and what it is led to is accepted.
+#[dialog_common::test]
+async fn it_asks_whether_a_stored_name_is_meant() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(PARTS).await?;
+    let (branch, operator) = (&notebook.branch, &notebook.operator);
+    let cases = [
+        (
+            "(select (?p :person/agee ?a))",
+            ":person/agee is a relation no concept declares: did you mean `:person/age`? If not, \
+             declare it, `(concept :person/agee :the io.gozala.person/agee :as text)`",
+        ),
+        (
+            "(assert (p:1 :person/born 1990))",
+            ":person/born is a relation no concept declares: declare it, `(concept :person/born \
+             :the io.gozala.person/born :as natural)`",
+        ),
+        // Of the wrong type, so it isn't what is meant.
+        (
+            "(assert (p:1 :person/agee \"old\"))",
+            ":person/agee is a relation no concept declares: declare it, `(concept :person/agee \
+             :the io.gozala.person/agee :as text)`",
+        ),
+    ];
+    for (text, says) in cases {
+        for form_by_form in [false, true] {
+            let analyzer = Analyzer::new()?;
+            let checked = match form_by_form {
+                true => dialog_notation::check_forms_on(&analyzer, branch, text, operator).await?,
+                false => dialog_notation::check_on(&analyzer, branch, text, operator).await?,
+            };
+            let refused: Vec<_> = checked.refusals().collect();
+            let [refused] = refused.as_slice() else {
+                anyhow::bail!("{text}: {refused:?}");
+            };
+            assert_eq!(refused.message, says);
+            assert!(
+                matches!(refused.refusal, Some(Error::Undeclared(_))),
+                "{refused:?}"
+            );
+            assert!(checked.steps().is_empty());
+        }
+    }
+    let meant = "(select (?p :person/age ?a))";
+    let checked = dialog_notation::check_on(&Analyzer::new()?, branch, meant, operator).await?;
+    assert_eq!(checked.refusals().next(), None);
     Ok(())
 }
