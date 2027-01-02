@@ -1808,19 +1808,19 @@ async fn it_saves_unsaved_claims_in_no_trip_more() -> Result<()> {
 #[tokio::test(start_paused = true)]
 async fn it_waits_no_longer_to_apply_a_shape_again_than_a_rule() -> Result<()> {
     let _alone = simulation::counting().await;
-    let text = |value: &str| {
+    let text = |value: &str, read: &str| {
         format!(
             "(concept :k400/loud :the app.k400/loud :as any)
-             (rule (deduce (?t :k400/loud {value})) (?t :k7/v ?v) (?t :k8/v ?x))"
+             (rule (deduce (?t :k400/loud {value})) (?t :k7/v ?v) (?t {read} ?x))"
         )
     };
     let mut waited = Vec::new();
-    for value in [
-        "{:v ?v :x ?x}",
-        "{:v ?v :many (count ?x)}",
-        "{:v ?v :rows [... (distinct ?x)]}",
+    for (value, read) in [
+        ("{:v ?v :x ?x}", ":k8/v"),
+        ("{:v ?v :many (count ?x)}", ":k8/v*"),
+        ("{:v ?v :rows [... (distinct ?x)]}", ":k8/v"),
     ] {
-        let text = text(value);
+        let text = text(value, read);
         waited.push(
             cost_after(Before::Evaluated, &text, Names::Told, 1, true)
                 .await?

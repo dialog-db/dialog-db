@@ -9,6 +9,7 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::{Context, Result};
 use dialog_notation::compiler::check;
+use dialog_notation::view::shape::ShapeError;
 use dialog_notation::{Analyzer, Error};
 
 #[path = "support/session.rs"]
@@ -177,6 +178,24 @@ async fn it_refuses_a_gather_of_one() -> Result<()> {
         assert!(
             matches!(&refused, Some(Error::GathersOne(by, gathered, starred))
                 if by == word && gathered == of && starred == line),
+            "{text}: {refused:?}"
+        );
+    }
+    Ok(())
+}
+
+/// Beside an item where a shop has several, that is what is refused, and not that
+/// each item has one time to count.
+#[dialog_common::test]
+async fn it_says_first_that_a_field_beside_has_several() -> Result<()> {
+    for word in ["count", "distinct"] {
+        let text = format!(
+            "(rule (deduce (?s :shop/newest {{:item ?i :at ({word} ?at)}}))
+               (_ :item/shop ?s) (?i :item/shop ?s) (?i :item/at ?at))"
+        );
+        let refused = refusal(&text)?;
+        assert!(
+            matches!(&refused, Some(Error::Shape(ShapeError::Undetermined(of))) if of == "i"),
             "{text}: {refused:?}"
         );
     }

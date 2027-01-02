@@ -783,6 +783,12 @@ pub(crate) fn gathers_one(definition: &Definition) -> Result<Vec<(usize, String,
         if let The::Entry { key, .. } = &fact.the {
             given.push(key);
         }
+        // Beside what has several values under a name for one, which is refused as
+        // that ([`singular`]), how many are gathered is not the mistake to tell.
+        let one = fact.selector == Selector::One;
+        if one && shape::undetermined(&given, &fact.is, premises).is_some() {
+            continue;
+        }
         let given: BTreeSet<String> = given.into_iter().flat_map(shape::names).collect();
         let anywhere = shape::determined(&BTreeSet::new(), premises);
         for gathered in gathers {
