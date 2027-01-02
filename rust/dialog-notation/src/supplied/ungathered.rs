@@ -29,6 +29,7 @@ use dialog_corpus::Value;
 
 use crate::pattern::{replaced, rest, rest_of};
 use crate::phase::compile::FOLDS;
+use crate::phase::fold::{redomained_all, renamed_by_rule};
 use crate::phase::view::events;
 use crate::phase::{apply, keyword, member, members, option, set, wrapped, written_type};
 use crate::primitive::{LIST, QUASIQUOTE, QUOTE};
@@ -179,7 +180,12 @@ fn written(form: &Syntax, to: To) -> Option<Syntax> {
         .filter(|(key, _)| member(key) != Some("when"))
         .map(|(key, held)| (key.clone(), writing.put(held)))
         .collect();
-    let (mut when, folds) = writing.when();
+    let (mut when, mut folds) = writing.when();
+    // The branch answers by a fold only under the name made from it.
+    let named = renamed_by_rule(&mut folds).into_iter().collect();
+    for form in &mut when {
+        *form = redomained_all(std::mem::replace(form, Syntax::Blank), &named);
+    }
     let writes = |(key, _): &&mut (Syntax, Syntax)| matches!(member(key), Some("assert"));
     if let Some((_, facts)) = written.iter_mut().find(|part| writes(part)) {
         of_any(&mut when, facts);
