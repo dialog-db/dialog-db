@@ -7,9 +7,9 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::{Context as _, Result};
-use dialog_notation::Analyzer;
 use dialog_notation::compiler::check;
 use dialog_notation::live::Live;
+use dialog_notation::{Analyzer, Step};
 
 #[path = "support/session.rs"]
 mod session;
@@ -132,5 +132,51 @@ fn it_refuses_two_that_are_gathered_of_each_other() -> Result<()> {
         refused[0].contains("conclude one of them by a rule of its own"),
         "{refused:?}"
     );
+    Ok(())
+}
+
+/// A rule whose gathers hang on no other is stored under the name it had before
+/// one could (#2873), also where a gather in the head is of what goes with one
+/// after `=`.
+#[dialog_common::test]
+fn it_names_rules_of_other_shapes_as_before() -> Result<()> {
+    let members = "(?t :team/name _) (?p :person/team ?t)";
+    let oldest = format!("{members} (?p :person/age ?age) (?top = (max ?age))");
+    for (head, premises, name) in [
+        (
+            "?top",
+            oldest.clone(),
+            "deduce:1:GAVup7kzjVxNJpyPcdoZq2nkyuP6jeHvMhipoqwZkvMH",
+        ),
+        (
+            "{:top ?top :n ?c}",
+            format!("{oldest} (?c = (count ?p))"),
+            "deduce:1:FXReTQWAdu9dMjXNHqyVexNNT3FnV48F9yMRc92jX1C",
+        ),
+        (
+            "?c",
+            format!("{members} (?c = (count ?p)) (?c > 0)"),
+            "deduce:1:DoGScM7kXvHeZdigVxZFexYeZW2puH7BKmDfspqTqBqd",
+        ),
+        (
+            "(count ?who)",
+            format!("{oldest} (?who :person/team ?t) (?who :person/age ?top)"),
+            "deduce:1:6dmZJ7fsSCVPuwKaGftvy61Lemn88SsuzkCBaiEqFJRU",
+        ),
+    ] {
+        let rule = format!("(rule (deduce (?t :out/v {head})) {premises})");
+        let checked = check(&Analyzer::new()?, &format!("{CLAIMED} {rule}"));
+        let mut names = Vec::new();
+        for step in checked.steps() {
+            match step {
+                Step::Deduce(rule) => names.push(rule.this().to_string()),
+                Step::Shaped(rule) => {
+                    names.extend(rule.stored.iter().map(|rule| rule.this().to_string()));
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(names, [name], "{rule}");
+    }
     Ok(())
 }

@@ -1118,7 +1118,9 @@ Why: a condition that is written was not applied, and nothing said so.
 
 - What is stored for such a rule changes, and its name with it. A rule that an
   earlier candidate of 0.6 stored keeps giving the wrong answer until its text is
-  saved again. No other rule is stored differently. 0.5 can't hold such a rule.
+  saved again: one where what is gathered after `=` is read by a condition that
+  another `=` gathers of. No other rule is stored differently. 0.5 can't hold
+  such a rule, so none comes of a move from it.
 
 ### Breaking: a branch that has a remote is not migrated without it
 
