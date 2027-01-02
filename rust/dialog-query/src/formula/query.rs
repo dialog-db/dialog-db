@@ -198,6 +198,7 @@ define_formulas! {
     "text/common-suffix-length" => CommonSuffixLength(CommonSuffixLength, super::string::CommonSuffixLengthQuery),
 
     "collection/member"       => CollectionMember(super::collection::Member, super::collection::MemberQuery),
+    "collection/length"       => CollectionLength(super::collection::Length, super::collection::LengthQuery),
     "collection/concatenate"  => CollectionConcatenate(super::collection::Concatenate, super::collection::ConcatenateQuery),
     "collection/whole"        => CollectionWhole(super::collection::Whole, super::collection::WholeQuery),
 

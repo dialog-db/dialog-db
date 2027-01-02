@@ -577,6 +577,8 @@ mod select_trips;
 mod send;
 #[path = "set_after_dots.rs"]
 mod set_after_dots;
+#[path = "set_members.rs"]
+mod set_members;
 #[path = "set_pattern.rs"]
 mod set_pattern;
 #[path = "shaped.rs"]

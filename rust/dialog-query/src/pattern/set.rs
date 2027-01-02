@@ -138,8 +138,9 @@ pub enum SetPatternError {
     /// set a variable there would be is nothing a set says, and a set
     /// pattern gives one row.
     #[error(
-        "a set pattern says `{part}` without `...`, and it holds a variable or a blank: a part \
-         written without `...` is one member written out. Write `... {part}` to take every \
+        "a set pattern says `{part}` without `...`, and it holds a variable or a blank. Beside \
+         `...`, under `unless` and in a set that is made, such a part is one member written \
+         out. Write `... {part}` to take every \
          member that fits, or `... ?rest` and a premise `(?rest collection-member ?member)` \
          to have a row for each member"
     )]
