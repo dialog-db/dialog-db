@@ -198,7 +198,7 @@ pub fn premises(proposition: &Proposition) -> Result<Vec<Premise>, Error> {
             Constraint::TypeOf(_) => {
                 let kind = cells.get("is").cloned().unwrap_or_default();
                 let kind = match term(&json!({ "?": { "name": "x", "type": kind } }))? {
-                    Syntax::Application(operator, _) => operator.to_string(),
+                    Syntax::Application(operator, _) => *operator,
                     other => return Err(Error::Refused(format!("a type check of {other}"))),
                 };
                 Ok(vec![Premise::Type {
@@ -715,7 +715,11 @@ pub fn proposition(premise: &Premise) -> Result<Proposition, Error> {
             json!({ "assert": engine, "where": { first: value(left)?, second: value(right)? } })
         }
         Premise::Type { kind, of } => {
-            json!({ "assert": "type", "where": { "of": value(of)?, "is": kind_json(kind)? } })
+            let kind = match super::cases(kind) {
+                Some(_) => listed_json(&super::claim::Type::read(kind)?)?,
+                None => kind_json(&kind.to_string())?,
+            };
+            json!({ "assert": "type", "where": { "of": value(of)?, "is": kind } })
         }
         Premise::Resolver {
             input,
@@ -1065,6 +1069,11 @@ pub(crate) fn kind_json(word: &str) -> Result<Json, Error> {
         .and_then(|variable| variable.get("type"))
         .cloned()
         .ok_or_else(|| Error::Unsupported(format!("a check of the type {word}")))
+}
+
+/// The type `kind`, a choice, as the engine's type check holds one.
+pub(crate) fn listed_json(kind: &super::claim::Type) -> Result<Json, Error> {
+    serde_json::to_value(crate::compile::kind_of(kind)?).map_err(|error| refused("the type", error))
 }
 
 /// The key a cell is named by in a record: `:of`, and a cell named as a

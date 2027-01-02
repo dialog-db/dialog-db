@@ -390,7 +390,7 @@ fn lowered(
     let checked = checked.as_slice();
     // What the premises say together, as in a rule: the checks of
     // `super::resolve::resolve`, what the first to refuse refuses said.
-    let checks: [&dyn Fn() -> Vec<(Syntax, Error)>; 8] = [
+    let checks: [&dyn Fn() -> Vec<(Syntax, Error)>; 9] = [
         // Arithmetic whose operands are no one kind of number.
         &|| super::view::arithmetic_misfit(checked, &[], relations),
         &|| super::resolve::tied_across_number_types(checked, relations),
@@ -405,6 +405,8 @@ fn lowered(
         &|| super::resolve::read_as_disjoint_types(checked, relations),
         // A comparison of two values never before or after one another.
         &|| super::view::never_ordered(checked, relations),
+        // A choice on its own that lists what its variable never holds.
+        &|| super::resolve::lists_what_no_read_holds(checked, relations),
         // Arithmetic not of one number type.
         &|| super::view::arithmetic_mixed(checked, &[], &[], &[], relations),
     ];

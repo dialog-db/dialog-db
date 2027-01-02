@@ -423,7 +423,6 @@ fn it_refuses_a_listing_that_types_no_read() -> Result<()> {
         "(select (?t :c/any ([] ?v)))",
         "(select (?t :c/any (#[:done :todo] :done)))",
         "(select (?t :c/any ?v :in (#[:memory :session] ?l)))",
-        "(rule (deduce (?t :out/v* ?v)) (?t :c/any ?v) (#[:done :todo] ?v))",
     ] {
         let refused = rules(text)?;
         assert!(
@@ -431,6 +430,156 @@ fn it_refuses_a_listing_that_types_no_read() -> Result<()> {
             "{text}: {refused:?}"
         );
     }
+    Ok(())
+}
+
+/// A listing on its own, `(#[:done :todo] ?v)`, holds of a value that is one of
+/// its cases, as `(text ?v)` holds of a text: in a select, a rule, a rule that
+/// writes and under `unless`.
+#[dialog_common::test]
+async fn it_reads_a_listing_as_a_condition_of_its_own() -> Result<()> {
+    let listed = "(#[:done :todo] ?v)";
+    let facts = [
+        "(concept :c/known :the xyz.c/known :as #[:todo :done :huge])",
+        "(assert (t:1 :c/any :done :c/known :done))",
+        "(assert (t:2 :c/any :huge :c/known :huge))",
+        "(assert (t:3 :c/any \"x\" :c/known :todo))",
+        "(assert (t:4 :c/any {:s :done}))",
+    ];
+    let mut notebook = open(&facts).await?;
+    for (select, expected) in [
+        (format!("(select [?t] (?t :c/any ?v) {listed})"), "[t:1]"),
+        (format!("(select [?t] {listed} (?t :c/any ?v))"), "[t:1]"),
+        (
+            format!("(select [?t] (?t :c/any ?v) (unless {listed}))"),
+            "[t:2] [t:3] [t:4]",
+        ),
+        (
+            format!("(select [?t] (?t :c/any {{:s ?v}}) {listed})"),
+            "[t:4]",
+        ),
+        (
+            format!("(select [?t] (?t :c/any ?w) (?w = ?v) {listed})"),
+            "[t:1]",
+        ),
+        (
+            "(select [?t] (?t :c/known ?v) ((variant :done :todo) ?v))".into(),
+            "[t:1] [t:3]",
+        ),
+        // The concept says the order, and the listing where it says none.
+        (
+            "(select [?t] (?t :c/known ?v) (#[:todo :done] ?v) (?v > :todo))".into(),
+            "[t:1]",
+        ),
+        (
+            format!("(select [?t] (?t :c/any ?v) {listed} (?v < :todo))"),
+            "[t:1]",
+        ),
+        (
+            "(select {:m (max ?v)} (?t :c/known ?v) (#[:todo :done] ?v))".into(),
+            "{:m :done}",
+        ),
+    ] {
+        let mut found = notebook.submit(&select).await?.0;
+        found.sort();
+        assert_eq!(found.join(" "), expected, "{select}");
+    }
+    for (rule, select, expected) in [
+        (
+            format!("(rule (deduce (?t :out/v* ?v)) (?t :c/any ?v) {listed})"),
+            "(select [?t] (?t :out/v* _))",
+            "[t:1]",
+        ),
+        (
+            format!("(rule (deduce (?t :out/v* ?v)) (?t :c/any ?v) (unless {listed}))"),
+            "(select [?t] (?t :out/v* _))",
+            "[t:2] [t:3] [t:4]",
+        ),
+        (
+            format!("(rule (deduce (?t :out/v* ?v)) (?t :c/any ?v) {listed} (?v < :todo))"),
+            "(select [?t] (?t :out/v* _))",
+            "[t:1]",
+        ),
+        // What it lists may be written where no more cases are taken.
+        (
+            format!(
+                "(rule (?t :c/any ?v) {listed} (unless (?t :out/few ?v)) (assert (?t :out/few ?v)))"
+            ),
+            "(select [?t] (?t :out/few _))",
+            "[t:1]",
+        ),
+    ] {
+        // As it was written, and as it is shown.
+        let mut written = rule.clone();
+        for _ in 0..2 {
+            let mut notebook =
+                open(&["(concept :out/few :the xyz.out/few :as #[:todo :done])"]).await?;
+            notebook.submit(&written).await?;
+            for fact in facts {
+                notebook.submit(fact).await?;
+            }
+            notebook.submit("(assert (t:5 :c/any 5))").await?;
+            notebook.submit("(retract (t:5 :c/any 5))").await?;
+            let mut found = notebook.submit(select).await?.0;
+            found.sort();
+            assert_eq!(found.join(" "), expected, "{written}");
+            let forms = notebook.submit("(select [?f] (?r :syntax ?f))").await?.0;
+            let form = forms.iter().find(|form| form.starts_with("['(rule"));
+            let form = form.ok_or_else(|| anyhow::anyhow!("{rule} is not shown: {forms:?}"))?;
+            written = form["['".len()..form.len() - 1].to_string();
+        }
+        // What a rule writes into a choice is read as one, as it is with
+        // `(text ?v)` and a text.
+        let narrowed = rule.replace("(?t :c/any ?v)", &format!("(?t :c/any {listed})"));
+        let shown = if select.contains(":out/few") {
+            &narrowed
+        } else {
+            &rule
+        };
+        assert_eq!(&written, shown);
+    }
+    Ok(())
+}
+
+/// A listing on its own is refused where it could never hold, or lists what the
+/// value never is, as one written where the value is read.
+#[dialog_common::test]
+fn it_refuses_a_listing_on_its_own_that_cannot_hold() -> Result<()> {
+    let claims = "(concept :c/known :the xyz.c/known :as #[:todo :done]) \
+                  (concept :c/word :the xyz.c/word :as text)";
+    let refused = |body: &str| -> Result<Error> {
+        let rule = format!("{claims} (rule (deduce (?t :out/v* ?t)) {body})");
+        match rules(&rule)? {
+            Err(Some(refused)) => Ok(refused),
+            other => panic!("{body}: {other:?}"),
+        }
+    };
+    for (body, why) in [
+        (
+            "(?t :c/known ?v) (#[:done :huge] ?v)",
+            "lists `:huge`, and the value is #[:todo :done]",
+        ),
+        (
+            "(?t :c/known ?v) (unless (#[:done :huge] ?v))",
+            "lists `:huge`, and the value is #[:todo :done]",
+        ),
+        (
+            "(?t :c/word ?v) (#[:done] ?v)",
+            "lists `:done`, and the value is text",
+        ),
+    ] {
+        let refused = refused(body)?;
+        assert!(
+            matches!(&refused, Error::Refused(said) if said.contains(why)),
+            "{body}: {refused:?}"
+        );
+    }
+    let orders = refused("(?t :c/known ?v) (#[:done :todo] ?v) (?v > :todo)")?;
+    assert!(matches!(&orders, Error::RankedApart(..)), "{orders:?}");
+    let apart = refused("(?t :c/any ?v) (#[:done] ?v) (#[:todo] ?v)")?;
+    assert!(matches!(&apart, Error::Disjoint(..)), "{apart:?}");
+    let blank = refused("(?t :c/any _) (#[:done] _)")?;
+    assert!(matches!(&blank, Error::BlankInput(..)), "{blank:?}");
     Ok(())
 }
 
