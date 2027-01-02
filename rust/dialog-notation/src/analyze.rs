@@ -395,8 +395,12 @@ fn unbuilt<'a>(tree: &'a Syntax, words: &crate::phase::Words) -> Vec<(&'a Syntax
             continue;
         }
         // A list equated to a variable, `([:h1 ?t] = ?h)`, binds it as
-        // `(?h = [:h1 ?t])` does: it elects nothing.
-        let equated = matches!(operand.items.first(), Some(Syntax::Reference(word)) if word == "=");
+        // `(?h = [:h1 ?t])` does, and one before the name of a formula is what
+        // the formula takes, `([?a ?b] math-sum ?c)`: it elects nothing.
+        let equated = matches!(
+            operand.items.first(),
+            Some(Syntax::Reference(word)) if word == "=" || crate::phase::arguments::takes_list(dialog_query::formula::name::short(word))
+        );
         // A record types a read alone, so the head of a concept takes none
         // either; a list of values there is the ranked sentinel.
         let concluded = |part: &Syntax| {
@@ -545,7 +549,8 @@ fn holds(tree: &Syntax, part: &Syntax) -> bool {
 
 /// Into `found`, each part of `tree` that types the value of a read by a
 /// listing, `(?t :todo/state (#[:done :todo] ?state))`, or a member of its
-/// record, of any relation the fact says: in a premise of a definition, of
+/// record, of any relation the fact says, or that is a premise itself,
+/// `(#[:done :todo] ?state)`: in a premise of a definition, of
 /// a view or of a select, within `unless` there, and in the `:when` of a
 /// definition written by its clauses. In a head, a write or a
 /// macro's clause the same form types no read.
@@ -559,6 +564,9 @@ fn read_listings<'a>(tree: &'a Syntax, words: &crate::phase::Words, found: &mut 
         }
     }
     fn premise<'a>(written: &'a Syntax, found: &mut Vec<&'a Syntax>) {
+        if crate::phase::listing(written).is_some() {
+            return found.push(written);
+        }
         let Syntax::Application(_, operand) = written else {
             return;
         };
@@ -914,6 +922,29 @@ impl Analyzer {
     /// ([`serving`](Self::serving)).
     pub(crate) fn serves(&self, attribute: &str) -> bool {
         self.served.contains(attribute)
+    }
+
+    /// This analyzer, for the texts a program makes of the rules an earlier
+    /// release ran. What such a rule did it goes on doing where the check
+    /// refuses only what a person writes anew, and the check says so as a
+    /// warning. Three refusals are relaxed so:
+    ///
+    /// - several values written under a name with no star
+    ///   ([`Error::SeveralWritten`](crate::Error::SeveralWritten)), told with the
+    ///   line that keeps each of them;
+    /// - a comparison of two types that are never ordered
+    ///   ([`Error::Unordered`](crate::Error::Unordered)), which answers nothing
+    ///   and under `unless` leaves nothing out;
+    /// - a gather of what it finds one of
+    ///   ([`Error::GathersOne`](crate::Error::GathersOne)), which is told with the
+    ///   line that finds each.
+    ///
+    /// All else the check refuses is refused, two constants under one name
+    /// ([`Error::TwoWritten`](crate::Error::TwoWritten)) among it.
+    pub fn for_migration(mut self) -> Self {
+        self.state.relations.move_rules();
+        self.edition = Edition::next();
+        self
     }
 
     /// This analyzer, reading a view's template under `policies`: each

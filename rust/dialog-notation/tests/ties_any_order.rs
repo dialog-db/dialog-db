@@ -201,10 +201,11 @@ fn it_checks_a_tie_and_a_direct_read_alike() -> Result<()> {
     let analyzer = analyzer()?;
     for (at, (a, _)) in TYPES.iter().enumerate() {
         for (b, _) in &TYPES[at + 1..] {
-            let read = [format!("(?c :c/{a} ?n)"), format!("(?c :c/{b} ?n)")];
+            // What is gathered is of each that is held.
+            let read = [format!("(?c :c/{a}* ?n)"), format!("(?c :c/{b}* ?n)")];
             let tied = [
-                format!("(?c :c/{a} ?a)"),
-                format!("(?c :c/{b} ?b)"),
+                format!("(?c :c/{a}* ?a)"),
+                format!("(?c :c/{b}* ?b)"),
                 "(?n = ?a)".to_string(),
                 "(?n = ?b)".to_string(),
             ];
@@ -250,14 +251,14 @@ fn it_refuses_arithmetic_of_a_variable_tied_to_two_number_types_as_unsupported()
             format!("(?c :c/{b} ?b)"),
             "(?n = ?a)".to_string(),
             "(?n = ?b)".to_string(),
-            "({:of ?n :with 1} math-sum ?r)".to_string(),
+            "([?n 1] math-sum ?r)".to_string(),
         ];
         let premises: Vec<&str> = premises.iter().map(String::as_str).collect();
         assert_unsupported(
             &analyzer,
             SELECT,
             &premises,
-            &format!("({{:of ?n :with 1}} math-sum ?r) {said}"),
+            &format!("([?n 1] math-sum ?r) {said}"),
         )?;
     }
     // Where one of them is no number, the arithmetic is refused for it.
@@ -269,9 +270,9 @@ fn it_refuses_arithmetic_of_a_variable_tied_to_two_number_types_as_unsupported()
             "(?c :c/t ?b)",
             "(?n = ?a)",
             "(?n = ?b)",
-            "({:of ?n :with 1} math-sum ?r)",
+            "([?n 1] math-sum ?r)",
         ],
-        "({:of ?n :with 1} math-sum ?r)",
+        "([?n 1] math-sum ?r)",
         "text",
     )
 }
@@ -282,8 +283,8 @@ fn it_refuses_arithmetic_of_a_variable_tied_to_two_number_types_as_unsupported()
 #[dialog_common::test]
 fn it_never_picks_the_bound_that_fits_of_two() -> Result<()> {
     let analyzer = analyzer()?;
-    let quotient = "({:of ?q :by 2} math-quotient ?n)";
-    assert_accepted(&analyzer, &fold("f"), &["(?c :c/n ?q)", quotient])?;
+    let quotient = "([?q 2] math-quotient ?n)";
+    assert_accepted(&analyzer, &fold("f"), &["(?c :c/n* ?q)", quotient])?;
     let premises = |read: &'static str| ["(?c :c/n ?q)", quotient, read, "(?n = ?a)"];
     for (out, read, bound) in [
         ("f", "(?c :c/t ?a)", "text"),
@@ -307,7 +308,8 @@ fn it_never_picks_the_bound_that_fits_of_two() -> Result<()> {
             assert_mistyped(&analyzer, &form, &premises(read), &write, bound)?;
         }
     }
-    assert_accepted(&analyzer, &fold("f"), &premises("(?c :c/f ?a)"))
+    let each = ["(?c :c/n* ?q)", quotient, "(?c :c/f* ?a)", "(?n = ?a)"];
+    assert_accepted(&analyzer, &fold("f"), &each)
 }
 
 /// A variable is checked by all that ties bind its class to, at whatever
@@ -324,26 +326,32 @@ fn it_checks_a_chain_of_ties_as_a_direct_read() -> Result<()> {
         "(?n = ?m)",
         "(?m = ?b)",
     ];
+    // What is gathered is of each that is held.
+    let mut each = chain;
+    (each[0], each[1]) = ("(?c :c/f* ?a)", "(?c :c/i* ?b)");
     for out in ["f", "i"] {
-        assert_accepted(&analyzer, &fold(out), &chain)?;
+        assert_accepted(&analyzer, &fold(out), &each)?;
         assert_accepted(&analyzer, &send(out), &chain)?;
     }
     // Read itself as an integer and tied to a natural, it is a natural.
     let read = ["(?c :c/i ?n)", "(?c :c/n ?a)", "(?n = ?a)"];
     assert_accepted(&analyzer, &send("i"), &read)?;
     assert_accepted(&analyzer, &send("n"), &read)?;
-    assert_accepted(&analyzer, &fold("n"), &read)?;
+    let each = ["(?c :c/i* ?n)", "(?c :c/n* ?a)", "(?n = ?a)"];
+    assert_accepted(&analyzer, &fold("n"), &each)?;
     for (at, (a, _)) in TYPES.iter().enumerate() {
         for (b, _) in &TYPES[at + 1..] {
-            let direct = format!("(?c :c/{a} ?n) (?c :c/{b} ?n)");
-            let far = format!("(?c :c/{a} ?n) (?n = ?m) (?m = ?l) (?l = ?b) (?c :c/{b} ?b)");
+            let direct = "(?c :c/A ?n) (?c :c/B ?n)";
+            let far = "(?c :c/A ?n) (?n = ?m) (?m = ?l) (?l = ?b) (?c :c/B ?b)";
             for out in ["n", "i", "f", "g", "t"] {
-                for form in [fold(out), send(out)] {
+                for (form, star) in [(fold(out), "*"), (send(out), "")] {
                     let said = |premises: &str| -> Result<Option<String>> {
-                        let found = refusal(&analyzer, &form.replace('%', premises))?;
+                        let premises = premises.replace(":c/A", &format!(":c/{a}{star}"));
+                        let premises = premises.replace(":c/B", &format!(":c/{b}{star}"));
+                        let found = refusal(&analyzer, &form.replace('%', &premises))?;
                         Ok(found.map(|(_, message)| message))
                     };
-                    assert_eq!(said(&direct)?, said(&far)?, "{a} and {b}: {form}");
+                    assert_eq!(said(direct)?, said(far)?, "{a} and {b}: {form}");
                 }
             }
         }
@@ -424,9 +432,8 @@ async fn it_shows_a_count_tied_to_another_number_along_a_chain() -> Result<()> {
 #[dialog_common::test]
 fn it_lists_the_types_of_a_term_in_one_order() -> Result<()> {
     let analyzer = analyzer()?;
-    let sum = "({:of ?n :with 1} math-sum ?r)";
-    let said =
-        "({:of ?n :with 1} math-sum ?r) reads ?n as natural and natural16, no one number type";
+    let sum = "([?n 1] math-sum ?r)";
+    let said = "([?n 1] math-sum ?r) reads ?n as natural and natural16, no one number type";
     for premises in [
         &["(?c :c/n ?n)", "(?c :c/g ?n)", sum][..],
         &["(?c :c/g ?n)", "(?c :c/n ?n)", "(?c :c/a ?n)", sum],
@@ -457,10 +464,10 @@ fn it_refuses_two_sums_making_one_variable_alike() -> Result<()> {
         &[
             "(?c :c/n ?a)",
             "(?c :c/i ?b)",
-            "({:of ?a :with 1} math-sum ?r)",
-            "({:of ?b :with 1} math-sum ?r)",
+            "([?a 1] math-sum ?r)",
+            "([?b 1] math-sum ?r)",
         ],
-        "({:of ?b :with 1} math-sum ?r) reads ?b as integer and ?r as natural",
+        "([?b 1] math-sum ?r) reads ?b as integer and ?r as natural",
     )?;
     assert_unsupported(
         &analyzer,
@@ -468,10 +475,10 @@ fn it_refuses_two_sums_making_one_variable_alike() -> Result<()> {
         &[
             "(?c :c/n ?a)",
             "(?c :c/i ?b)",
-            "({:of ?a :with 1} math-sum ?r)",
-            "({:of ?b :times 2} math-product ?r)",
+            "([?a 1] math-sum ?r)",
+            "([?b 2] math-product ?r)",
         ],
-        "({:of ?b :times 2} math-product ?r) reads ?b as integer and ?r as natural",
+        "([?a 1] math-sum ?r) reads ?a as natural and ?r as integer",
     )?;
     // Nothing but their names tells these two apart.
     assert_unsupported(
@@ -481,10 +488,10 @@ fn it_refuses_two_sums_making_one_variable_alike() -> Result<()> {
             "(?c :c/n ?a)",
             "(?c :c/n ?b)",
             "(?c :c/g ?d)",
-            "({:of ?a :times ?d} math-product ?r)",
-            "({:of ?b :times ?d} math-product ?s)",
+            "([?a ?d] math-product ?r)",
+            "([?b ?d] math-product ?s)",
         ],
-        "each of 2 premises of the form `({:of ? :times ?} math-product ?)` reads ? as natural \
+        "each of 2 premises of the form `([? ?] math-product ?)` reads ? as natural \
          and ? as natural16",
     )?;
     assert_mistyped(
@@ -493,10 +500,10 @@ fn it_refuses_two_sums_making_one_variable_alike() -> Result<()> {
         &[
             "(?c :c/t ?a)",
             "(?c :c/t ?b)",
-            "({:of ?a :with 1} math-sum ?r)",
-            "({:of ?b :with 1} math-sum ?s)",
+            "([?a 1] math-sum ?r)",
+            "([?b 1] math-sum ?s)",
         ],
-        "each of 2 premises of the form `({:of ? :with 1} math-sum ?)`",
+        "each of 2 premises of the form `([? 1] math-sum ?)`",
         "text",
     )
 }
@@ -509,8 +516,8 @@ fn it_takes_what_two_sums_tied_to_one_variable_make_as_both() -> Result<()> {
     let analyzer = analyzer()?;
     let premises = [
         "(?c :c/n ?a) (?c :c/i ?b)",
-        "({:of ?a :with 1} math-sum ?r)",
-        "({:of ?b :with 1} math-sum ?s)",
+        "([?a 1] math-sum ?r)",
+        "([?b 1] math-sum ?s)",
         "(?n = ?r)",
         "(?n = ?s)",
     ];
@@ -539,14 +546,14 @@ async fn it_answers_an_accepted_tie_alike_in_every_order() -> Result<()> {
         ("i", "f", vec!["[x:1 3]", "[x:4 -4]"]),
     ] {
         let premises = [
-            format!("(?c :c/{a} ?a)"),
-            format!("(?c :c/{b} ?b)"),
+            format!("(?c :c/{a}* ?a)"),
+            format!("(?c :c/{b}* ?b)"),
             "(?n = ?a)".to_string(),
             "(?n = ?b)".to_string(),
         ];
         let far = [
-            format!("(?c :c/{a} ?n)"),
-            format!("(?c :c/{b} ?b)"),
+            format!("(?c :c/{a}* ?n)"),
+            format!("(?c :c/{b}* ?b)"),
             "(?n = ?m)".to_string(),
             "(?m = ?b)".to_string(),
         ];
@@ -575,7 +582,7 @@ fn it_says_one_conflict_of_a_sum_tied_to_a_text() -> Result<()> {
     let analyzer = analyzer()?;
     let mut said = Vec::new();
     for read in ["(?c :c/i ?b)", "(?c :c/n ?b)", "(?c :c/f ?b)"] {
-        let premises = [read, "({:of ?b :with 1} math-sum ?n)", "(?n = \"a\")"];
+        let premises = [read, "([?b 1] math-sum ?n)", "(?n = \"a\")"];
         let found = alike(&analyzer, "(rule (deduce (?c :out/t ?n)) %)", &premises)?;
         let Some((Error::Refused(_), message)) = found else {
             bail!("{read}: {found:?}");
@@ -592,14 +599,14 @@ fn it_says_one_conflict_of_a_sum_tied_to_a_text() -> Result<()> {
 fn it_checks_an_equality_with_a_list_alike_on_either_side() -> Result<()> {
     let analyzer = analyzer()?;
     for tie in ["(?x = [1 2])", "([1 2] = ?x)"] {
-        let tied = [tie, "(?c :c/n ?n)"];
+        let tied = [tie, "(?c :c/n* ?n)"];
         assert_accepted(&analyzer, &fold("n"), &tied)?;
-        let summed = [tie, "({:of ?x :with 1} math-sum ?n)", "(?c :c/n ?m)"];
+        let summed = [tie, "([?x 1] math-sum ?n)", "(?c :c/n ?m)"];
         assert_mistyped(
             &analyzer,
             &fold("i"),
             &summed,
-            "({:of ?x :with 1} math-sum ?n)",
+            "([?x 1] math-sum ?n)",
             "a list",
         )?;
     }
@@ -612,7 +619,7 @@ fn it_checks_an_equality_with_a_list_alike_on_either_side() -> Result<()> {
 #[dialog_common::test]
 fn it_checks_a_variable_of_hundreds_of_ties_promptly() -> Result<()> {
     let analyzer = analyzer()?;
-    let mut premises = vec!["({:of ?n :with ?m} math-sum ?r)".to_string()];
+    let mut premises = vec!["([?n ?m] math-sum ?r)".to_string()];
     for at in 0..200 {
         let (kind, _) = TYPES[at % TYPES.len()];
         premises.push(format!("(?c :c/{kind} ?a{at}) (?n = ?a{at}) (?m = ?a{at})"));
@@ -632,7 +639,7 @@ const GIVEN: [(&str, &str); 10] = [
     ("boolean", "(?c :c/b %)"),
     ("natural", "(?c :c/label ?p) (?p text-length %)"),
     ("text", "(?c :c/label ?q) (?q text-upper-case %)"),
-    ("natural", "(?c :c/n ?r) ({:of ?r :with 1} math-sum %)"),
+    ("natural", "(?c :c/n ?r) ([?r 1] math-sum %)"),
     (
         "natural",
         "(?c :c/label _) (?c :c/s* ?each) (% = (count ?each))",
@@ -694,7 +701,7 @@ fn it_says_to_declare_a_claim_only_of_a_read() -> Result<()> {
     for (gives, premise, declares) in [
         ("(?c :c/t ?n)", "(?c :c/t ?n)", true),
         (
-            "(?c :c/label ?p) ({:first ?p :second ?p} text-concatenate ?n)",
+            "(?c :c/label ?p) ([?p ?p] text-concatenate ?n)",
             "text-concatenate ?n) gives it as text",
             false,
         ),
@@ -870,11 +877,7 @@ fn it_says_the_same_of_two_types_in_any_order() -> Result<()> {
         ["(?t :w/any (text ?v))", "(?v = :done)", "(?t :w/one ?k)"],
         ["(?t :w/text ?v)", "(?v = ?w)", "(?t :w/one ?w)"],
         ["(?t :w/text ?v)", "(?t :w/one ?v)", "(?t :w/n ?v)"],
-        [
-            "(?t :w/n ?n)",
-            "({:of ?n :by 1} math-sum ?v)",
-            "(?t :w/text ?v)",
-        ],
+        ["(?t :w/n ?n)", "([?n 1] math-sum ?v)", "(?t :w/text ?v)"],
     ] {
         for form in [
             "(rule (deduce (?t :w/out* ?v)) BODY)",
@@ -919,9 +922,9 @@ fn it_gives_one_verdict_of_a_number_read_as_two_types() -> Result<()> {
         "(?c :c/label ?z)",
         "(?n = 1.5)",
         "(?c :c/i ?a)",
-        "({:of ?a :with 1} math-sum ?b)",
+        "([?a 1] math-sum ?b)",
         "(?n = ?b)",
-        "({:of ?n :with 1} math-sum ?r)",
+        "([?n 1] math-sum ?r)",
     ];
     let mut said = std::collections::BTreeSet::new();
     for (document, names) in spellings(form, &mixed) {
@@ -936,7 +939,7 @@ fn it_gives_one_verdict_of_a_number_read_as_two_types() -> Result<()> {
     assert_eq!(said.len(), 1, "{said:#?}");
     assert!(
         said.iter()
-            .all(|said| said.contains("({:of ?a :with 1} math-sum ?b) reads 1.5 as integer")),
+            .all(|said| said.contains("([?a 1] math-sum ?b) reads 1.5 as integer")),
         "{said:?}"
     );
 
@@ -948,7 +951,7 @@ fn it_gives_one_verdict_of_a_number_read_as_two_types() -> Result<()> {
             "(?n = ?a)",
             "(?c :c/t ?b)",
             "(?b text-length ?n)",
-            "({:of ?n :by 2} math-quotient ?r)",
+            "([?n 2] math-quotient ?r)",
         ],
     )?;
     // A length is a natural beside a read of `any` too, and no float.
@@ -971,9 +974,9 @@ fn it_names_a_variable_called_as_a_column_is() -> Result<()> {
         "(?c5 :c/label ?c1)",
         "(?c2 = 1.5)",
         "(?c5 :c/i ?c0)",
-        "({:of ?c0 :with 1} math-sum ?c3)",
+        "([?c0 1] math-sum ?c3)",
         "(?c2 = ?c3)",
-        "({:of ?c2 :with 1} math-sum ?c4)",
+        "([?c2 1] math-sum ?c4)",
     ];
     let mut said = std::collections::BTreeSet::new();
     for order in orders(&mixed) {
@@ -991,7 +994,7 @@ fn it_names_a_variable_called_as_a_column_is() -> Result<()> {
     assert_eq!(said.len(), 1, "{said:#?}");
     assert!(
         said.iter()
-            .all(|said| said.contains("({:of ?c0 :with 1} math-sum ?c3) reads 1.5 as integer")),
+            .all(|said| said.contains("([?c0 1] math-sum ?c3) reads 1.5 as integer")),
         "{said:?}"
     );
     Ok(())

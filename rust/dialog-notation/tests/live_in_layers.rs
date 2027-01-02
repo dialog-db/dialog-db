@@ -78,7 +78,7 @@ fn programs() -> Vec<(String, &'static str)> {
         (format!("{shown} {through}"), SELECT),
         (
             format!(
-                "(rule (deduce (w:2 :o/top ?t)) (w:1 :w/lo ?a) ({{:of ?a :with 3}} math-sum ?t)) {}",
+                "(rule (deduce (w:2 :o/top ?t)) (w:1 :w/lo ?a) ([?a 3] math-sum ?t)) {}",
                 row("(w:2 :o/top ?t) (?i :i/key ?k) (?t <= ?k) (?i :i/body ?b)")
             ),
             SELECT,
@@ -463,7 +463,8 @@ async fn it_keeps_a_live_query_over_a_rule_that_names_its_layers() -> Result<()>
     let body = "(e:0 :g/a ?lo :in ?l) (?x :d/a ?v) (?lo <= ?v)";
     let greatest = format!(
         "{pinned} (concept :o/row :the demo.o/row :as {{:v any}})
-                                     (rule (deduce (?x :o/row* {{:v (max ?v)}})) {body})"
+                                     (rule (deduce (?x :o/row* {{:v (max ?v)}}))
+                                       (e:0 :g/a ?lo :in ?l) (?x :d/a* ?v) (?lo <= ?v))"
     );
     let every = format!(
         "{pinned} (concept :o/row :the demo.o/row :as {{:v natural}})

@@ -19,6 +19,10 @@ use dialog_notation::{Analyzer, Step};
 use dialog_query::{DeductiveRule, InductiveRule};
 use dialog_repository::CommitError;
 
+#[path = "support/elects.rs"]
+mod elects;
+use elects::elects;
+
 #[path = "support/session.rs"]
 mod session;
 use session::Notebook;
@@ -215,7 +219,9 @@ const SHAPES: &[Shape] = &[
 /// The rules `text` compiles to beside [`CLAIMS`], in order, each line
 /// `deduce rule:…` or `induce rule:…`; or what refused it.
 fn identities(text: &str) -> Result<Vec<String>> {
-    let analyzer = Analyzer::new()?;
+    // Two of them pick among what a name with no star gives, which a person's
+    // text is refused for (`gathers_one`) and a rule stored before is not.
+    let analyzer = Analyzer::new()?.for_migration();
     let checked = check(&analyzer, &format!("{CLAIMS}\n{text}"));
     if let Some(refused) = checked.refusals().next() {
         return Ok(vec![format!("refused: {}", refused.message)]);
@@ -248,7 +254,8 @@ fn it_keeps_the_identity_of_a_rule_of_each_prelude_shape() -> Result<()> {
 
 /// Rules as the build before this change stored them, the two effects as
 /// they are stored since their names left their bodies (#1481): what each is
-/// written as (a member that names no layer in the body is written `:in _`),
+/// written as (a member that names no layer in the body is written `:in _`,
+/// and read as [`elects`] has it),
 /// and its body, the bytes under `dialog.rule/source`, in
 /// hexadecimal.
 const STORED: &[(&str, &str)] = &[
@@ -282,6 +289,7 @@ enum Stored {
 
 /// The one rule `text` compiles to.
 fn rule(text: &str) -> Result<Step> {
+    let text = elects(CLAIMS, text);
     let checked = check(&Analyzer::new()?, &format!("{CLAIMS}\n{text}"));
     anyhow::ensure!(
         checked.refusals().next().is_none(),
@@ -394,7 +402,7 @@ async fn it_answers_through_the_rules_an_older_build_stored() -> Result<()> {
     let before = notebook.submit(stored).await?.0;
     assert_eq!(before.len(), STORED.len());
     for (written, _) in STORED {
-        notebook.submit(written).await?;
+        notebook.submit(&elects(CLAIMS, written)).await?;
     }
     assert_eq!(notebook.submit(stored).await?.0, before);
     Ok(())

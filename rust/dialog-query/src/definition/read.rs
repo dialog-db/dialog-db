@@ -300,8 +300,13 @@ fn collected(
     gives: &Value,
 ) -> Result<Premise, ReadError> {
     let [of, per, order, when] = fields(GATHER, Part::Premise, body, COLLECTED)?;
-    let ordered = matches!(into, Collection::List | Collection::First);
-    if ordered != order.is_some() {
+    let ordered = order.is_some();
+    let fits = match into {
+        Collection::List | Collection::First => ordered,
+        Collection::Max | Collection::Min => true,
+        Collection::Count | Collection::Distinct => !ordered,
+    };
+    if !fits {
         return expected(Part::Premise, value);
     }
     let gives = collected_term(gives)?;
@@ -316,10 +321,16 @@ fn collected(
         Some(held) => variables(&held),
         None => Ok(Vec::new()),
     };
+    let order = named(order)?;
+    // One is the greatest by one thing. By itself is said by no order.
+    let picks = matches!(into, Collection::Max | Collection::Min);
+    if picks && ordered && order.len() != 1 {
+        return expected(Part::Premise, value);
+    }
     Ok(Premise::Collected(Box::new(Collected {
         of: shape(&present(GATHER, "of", of)?)?,
         per: variables(&present(GATHER, "per", per)?)?,
-        order: named(order)?,
+        order,
         when,
         into,
         gives,

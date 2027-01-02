@@ -2047,9 +2047,12 @@ mod tests {
             Error::AttributeDomain(..) => "attribute-domain",
             Error::UnstarredPosition(..) => "unstarred-position",
             Error::SeveralWritten(..) => "several-written",
+            Error::GathersOne(..) => "gathers-one",
             Error::TwoWritten(..) => "two-written",
             Error::ElectsOne(..) => "elects-one",
             Error::Unranked(..) => "unranked",
+            Error::NoCase(..) => "no-case",
+            Error::RankedApart(..) => "ranked-apart",
             Error::ClaimLayer(..) => "concept-layer",
             Error::FormLayer(..) => "form-layer",
             Error::InNoLayer(..) => "in-no-layer",
@@ -2058,6 +2061,7 @@ mod tests {
             Error::Contested(..) => "contested",
             Error::Misnamed(..) => "misnamed",
             Error::Disjoint(..) => "disjoint",
+            Error::Unordered(..) => "unordered",
             Error::Supplants(..) => "supplants",
             Error::Overlapping(..) => "overlapping",
             Error::ClaimlessConcept(..) => "undeclared-conclusion",
@@ -2647,7 +2651,7 @@ mod tests {
         let select = "(select (?t :b/m ?m))";
         // One whose value is a shape, by which every form is compiled again.
         let shape =
-            "(rule (deduce (?t :app-c/v {:l [... (distinct ?n)]})) (?t :b/m _) (?t :b/n ?n))";
+            "(rule (deduce (?t :app-c/v {:l [... (distinct ?n)]})) (?t :b/m _) (?t :b/n* ?n))";
         let steps = |checked: &Checked, at: usize| -> Vec<String> {
             let steps = checked.steps.iter().zip(&checked.step_forms);
             let of = steps.filter(|(_, form)| **form == at);

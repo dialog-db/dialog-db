@@ -17,7 +17,7 @@ use crate::syntax::{Parameters, Syntax};
 
 use super::claim::Type;
 use super::primitive::{Fact, Premise, Selector, The};
-use super::{apply, compile, keyword, stated, wrapped};
+use super::{apply, arguments, compile, keyword, stated, wrapped};
 
 /// The premise `tree` was made of.
 pub(crate) fn premise(tree: &Syntax) -> Result<Premise, Error> {
@@ -73,7 +73,7 @@ fn applied(
             _ => is,
         };
         return Ok(Premise::Constraint {
-            left: record(&mut ["source".to_string(), "fallback".to_string()].iter()),
+            left: arguments::of_cells(word, cell).ok_or_else(|| unread(tree))?,
             name: word.into(),
             right,
         });
@@ -92,12 +92,17 @@ fn applied(
             output: record(&mut operand.terms.keys()),
         }),
         [of] if operand.terms.is_empty() => Ok(Premise::Type {
-            kind: word.into(),
+            kind: Syntax::Reference(word.into()),
+            of: of.clone(),
+        }),
+        [of] if word == "entity" && cell("cases").is_some() => Ok(Premise::Type {
+            kind: Type::of_cell(&cell("cases").ok_or_else(|| unread(tree))?)?.form(),
             of: of.clone(),
         }),
         items => Ok(Premise::Formula {
             input: match items {
                 [input] => input.clone(),
+                _ if let Some(written) = arguments::of_cells(word, cell) => written,
                 _ => record(&mut operand.terms.keys().filter(|name| *name != "is")),
             },
             name: word.into(),

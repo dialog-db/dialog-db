@@ -476,8 +476,8 @@ async fn concludes_in_the_layer_a_head_says<E: Writer>(mut space: Space<E>) -> R
         (":o/plain*", [1, 1, 0, 1]),
         (":o/tab*", [1, 0, 1, 1]),
         (":o/same*", [2, 1, 1, 2]),
-        (":o/one", [1, 1, 1, 2]),
-        (":o/count", [1, 1, 1, 2]),
+        (":o/one", [2, 1, 1, 2]),
+        (":o/count", [2, 1, 1, 2]),
         (":o/picked*", [1, 0, 0, 1]),
         (":o/lost*", [0, 0, 0, 0]),
         (":o/stray*", [0, 0, 0, 0]),
@@ -668,7 +668,7 @@ async fn reads_a_type_on_a_circle_in_each_layer<E: Writer>(mut space: Space<E>) 
         ("(?t :k/e ?v :in ?l)", vec!["\"x\"", "\"y\""]),
         ("(?t :k/f (integer ?v) :in ?l)", vec!["3", "3"]),
         ("(?t :k/f 3 :in ?l)", vec!["3", "3"]),
-        ("(?t :k/f (integer ?v) :in _)", vec!["3"]),
+        ("(?t :k/f (integer ?v) :in _)", vec!["3", "3"]),
     ];
     let selects: Vec<_> = (reads.iter()).map(|(read, _)| asking(read)).collect();
     let facts = [

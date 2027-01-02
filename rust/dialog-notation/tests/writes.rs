@@ -9,6 +9,10 @@ use dialog_notation::apply::Writer;
 use dialog_notation::compiler::{check, check_forms};
 use dialog_notation::{Analyzer, Diagnostic, Error, Severity, Step};
 
+#[path = "support/elects.rs"]
+mod elects;
+use elects::elects;
+
 #[path = "support/driven.rs"]
 mod driven;
 #[path = "support/session.rs"]
@@ -456,7 +460,7 @@ async fn it_writes_what_a_concepts_read_binds() -> Result<()> {
             4,
         ),
         (
-            "(concept :app-k/w :the app.k/w :as any) (rule (deduce (?x :app-k/w ?v)) (?x :c/n ?n) ({:of ?n :with 1} math-sum ?v))",
+            "(concept :app-k/w :the app.k/w :as any) (rule (deduce (?x :app-k/w ?v)) (?x :c/n ?n) ([?n 1] math-sum ?v))",
             5,
         ),
         (
@@ -547,11 +551,12 @@ async fn it_types_a_concept_of_two_types_the_same_in_any_order() -> Result<()> {
 /// A rule that reads a concept's value, whole, compared with a number, or
 /// as a record's member, is the rule an earlier release installed: these
 /// are the entities it had before #1165 was fixed, when a member naming no
-/// layer was stored as one written `:in _` is now.
+/// layer was stored as one that elects across every layer ([`elects`]).
 #[dialog_common::test]
 fn it_keeps_the_identity_of_a_rule_that_reads_a_concepts_value() -> Result<()> {
     assert_eq!(
-        rules(
+        rules(&elects(
+            CLAIMS,
             "(concept :concept-k/w :the concept.k/w :as any) (rule (deduce (?x :concept-k/w ?v)) (?x :c/v* ?v-each :in _) (?v = (max ?v-each)))
              (rule (deduce (?t :out/yes true)) (?t :concept-k/w ?v :in _) (?v > 1))
              (concept :k/f :the concept.k/f :as any)
@@ -562,7 +567,7 @@ fn it_keeps_the_identity_of_a_rule_that_reads_a_concepts_value() -> Result<()> {
              (rule (deduce (?t :concept-k/r {:m ?v})) (?t :k/f ?v :in _))
              (rule (deduce (?t :out/yes true)) (?t :concept-k/r {:m ?v} :in _))
              (rule (?t :concept-k/r {:m ?v}) @name :app/e (assert (?t :out/yes true)))"
-        )?,
+        ))?,
         vec![
             "deduce:1:6CbMAGh4uzXXSxSYQNcas4UwU8msETkKZ3qir88MmE2P",
             "deduce:1:6tReXCmEnNXLhcjJMGGznmLU9jrEPzuw6xeLDHNjQHUH",
@@ -1392,7 +1397,7 @@ async fn it_takes_a_value_computed_from_a_concepts() -> Result<()> {
     let write = |target| {
         format!(
             r#"{concept} (rule (deduce (?t {target} ?v)) (?t :app-k/w ?u)
-                 ({{:source ?u :fallback "none"}} coalesce ?v))"#
+                 ({{:value ?u :default "none"}} coalesce ?v))"#
         )
     };
     assert!(refused(&write(":out/text*"))?.is_none());

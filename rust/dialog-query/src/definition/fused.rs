@@ -24,6 +24,8 @@ struct Folded<'a> {
     /// The variable of the entity it concludes the fold of.
     of: &'a str,
     is: &'a Term,
+    /// What one is taken by, where not by itself.
+    by: Option<&'a Term>,
     into: Collection,
 }
 
@@ -42,17 +44,17 @@ impl<'a> Folded<'a> {
         else {
             return None;
         };
-        let (is, into) = match fold {
-            Fold::Count(is) => (is, Collection::Count),
-            Fold::Distinct(is) => (is, Collection::Distinct),
+        let (is, by, into) = match fold {
+            Fold::Count(is) => (is, None, Collection::Count),
+            Fold::Distinct(is) => (is, None, Collection::Distinct),
             Fold::Pick {
                 greatest,
                 of,
-                by: None,
+                by,
                 fits,
             } if fits.iter().all(|fits| typed(when, of, fits)) => match greatest {
-                true => (of, Collection::Max),
-                false => (of, Collection::Min),
+                true => (of, by.as_ref(), Collection::Max),
+                false => (of, by.as_ref(), Collection::Min),
             },
             _ => return None,
         };
@@ -60,6 +62,7 @@ impl<'a> Folded<'a> {
             when,
             of: name,
             is,
+            by,
             into,
         })
     }
@@ -94,6 +97,8 @@ impl<'a> Folded<'a> {
         }
         let mut is = self.is.clone();
         rename(&mut is);
+        let mut order: Vec<Term> = self.by.cloned().into_iter().collect();
+        order.iter_mut().for_each(&mut rename);
         Collected {
             of: Shape::Term(is),
             per: match of {
@@ -103,7 +108,7 @@ impl<'a> Folded<'a> {
                 }],
                 _ => Vec::new(),
             },
-            order: Vec::new(),
+            order,
             when,
             into: self.into,
             gives,
@@ -114,7 +119,7 @@ impl<'a> Folded<'a> {
 impl Definition {
     /// This rule with each read of a relation one of `folds` concludes said as
     /// what that rule gathers. A read of what may be missing, with the value
-    /// of a group of none beside it, `({:source ?held :fallback 0} coalesce
+    /// of a group of none beside it, `({:value ?held :default 0} coalesce
     /// ?n)`, is the gather alone, which has that value itself. A relation that
     /// is read in an `unless`, or by more than a term, is left as it is read.
     pub fn gathering(mut self, folds: &BTreeMap<Relation, Definition>) -> Definition {
@@ -230,7 +235,9 @@ fn gather(
                 }
                 when.push(Member::Holds(Premise::Typed(typed)));
             }
-            let held = folded.of(&fact.of, gives, taken);
+            // What it gathers may be read of another such relation in turn.
+            let mut held = folded.of(&fact.of, gives, taken);
+            gather(&mut held.when, folds, taken);
             when[place] = Member::Holds(Premise::Collected(Box::new(held)));
         }
         at += 1;
@@ -271,13 +278,13 @@ fn or_none(when: &mut Vec<Member>, fact: &Fact, held: &str) -> Option<Term> {
             .iter()
             .find_map(|(key, held)| named(key).then_some(held))
     };
-    if formula.name != "dialog/coalesce" || !cell("source").is_some_and(|source| is(source, held)) {
+    if formula.name != "dialog/coalesce" || !cell("value").is_some_and(|source| is(source, held)) {
         return None;
     }
     let Shape::Term(gives) = formula.output.clone() else {
         return None;
     };
-    let none = match cell("fallback") {
+    let none = match cell("default") {
         Some(Shape::Term(Term::Variable { name, .. })) => Some(name.clone()),
         _ => None,
     };

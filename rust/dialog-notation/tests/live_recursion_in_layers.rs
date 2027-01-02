@@ -423,14 +423,9 @@ async fn it_takes_back_what_rested_on_a_fact_where_a_rule_binds_its_layer() -> R
             "t:0 :e/up* t:1 :in :session",
             "t:1 :e/up* t:2",
         ],
-        "(select (?x :r/a* ?y :in ?l))",
-        vec![
-            "(t:0 :r/a* t:1)",
-            "(t:0 :r/a* t:1)",
-            "(t:0 :r/a* t:2)",
-            "(t:1 :r/a* t:2)",
-        ],
-        vec!["(t:0 :r/a* t:1)", "(t:0 :r/a* t:1)"],
+        "(select (?x :r/a* ?y :in _))",
+        vec!["(t:0 :r/a* t:1)", "(t:0 :r/a* t:2)", "(t:1 :r/a* t:2)"],
+        vec!["(t:0 :r/a* t:1)"],
     );
     for (rules, facts, select, with, without) in [joined, concluded, within_each] {
         let mut space = space().await?;

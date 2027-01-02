@@ -821,6 +821,10 @@ async fn staged<T: Stage + Read<E>, E: Reader>(
     for statement in at_once(retracted, &transaction, env).await? {
         transaction = transaction.retract(statement);
     }
+    // A claim has one order of its cases, the last written.
+    for claim in &standing.reordered {
+        transaction = withdraw(transaction, claim);
+    }
     for (at, stored) in claims(checked) {
         if let Some(report) = forms.get_mut(at)
             && report.refused.is_none()
@@ -945,10 +949,18 @@ async fn staged<T: Stage + Read<E>, E: Reader>(
         for said in owed.said {
             transaction = transaction.assert(said);
         }
-        for claim in &owed.claims {
-            transaction = transaction.assert(claim.clone());
+        saved = owed.claims.clone();
+        // What this document claims is as it says, in the order it writes.
+        owed.claims.retain(|owed| {
+            let again = |claim: &StoredClaim| claim.this == owed.this && claim.name == owed.name;
+            !claims(checked).any(|(_, claim)| again(claim))
+        });
+        for claim in crate::names::reordered(&owed.claims, &transaction, env).await {
+            transaction = withdraw(transaction, &claim);
         }
-        saved = owed.claims;
+        for claim in owed.claims {
+            transaction = transaction.assert(claim);
+        }
     }
     Ok((
         transaction,

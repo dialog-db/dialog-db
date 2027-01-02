@@ -281,13 +281,13 @@ async fn it_meets_no_evaluation_error_from_data_a_views_premises_cannot_use() ->
         (
             "(concept :item/v :the app.item/v :as any)
              (view/html (?i :item/page ?p)
-               (?i :item/v ?v) ({:of ?v :with 1} math-sum ?w) (?p = [:b ?w]))",
+               (?i :item/v ?v) ([?v 1] math-sum ?w) (?p = [:b ?w]))",
             r#"(assert (item:1 :item/v "seven")) (assert (item:2 :item/v 7))"#,
         ),
         (
             "(concept :item/n :the app.item/v :as integer)
              (view/html (?i :item/page ?p)
-               (?i :item/n ?v) ({:of ?v :with 1} math-sum ?w) (?p = [:b ?w]))",
+               (?i :item/n ?v) ([?v 1] math-sum ?w) (?p = [:b ?w]))",
             r#"(concept :item/raw :the app.item/raw :as text)
                (assert (item:2 :item/n 7))"#,
         ),
@@ -388,7 +388,7 @@ async fn it_keeps_a_select_standing_through_a_retract_of_every_claim() -> Result
 /// kept standing, follows the claims it elects among: each poll after a write
 /// or a retract answers what a select asked once answers, one row an account.
 /// The statuses are entities, which go by their names. Over a listing of cases
-/// the election is refused (`unranked_listing.rs`).
+/// the election goes by its order (`ranked_choices.rs`).
 #[dialog_common::test]
 async fn it_keeps_a_select_of_a_premise_election_standing() -> Result<()> {
     let select = "(select (?a :account/standing {:status ?s}))";

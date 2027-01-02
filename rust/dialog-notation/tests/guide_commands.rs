@@ -30,7 +30,7 @@ const MODEL: &str = r#"
   (?item :grocery/name ?name :grocery/shop ?shop)
   (?shop :shop/name ?where)
   (?item :grocery/done (option ?ticked))
-  ({:source ?ticked :fallback false} coalesce ?done))
+  ({:value ?ticked :default false} coalesce ?done))
 
 ; An item still to buy.
 (rule (deduce (?item :grocery/left true))
@@ -551,7 +551,7 @@ async fn it_deduces_the_aisle_from_two_sources() -> Result<()> {
   (?item :grocery/product ?product)
   (?product :product/aisle ?listed)
   (?item :grocery/moved (option ?moved))
-  ({:source ?moved :fallback ?listed} coalesce ?aisle))
+  ({:value ?moved :default ?listed} coalesce ?aisle))
 "#,
     )
     .await?;

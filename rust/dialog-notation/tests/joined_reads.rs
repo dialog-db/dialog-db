@@ -16,7 +16,8 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 use anyhow::Result;
 use dialog_notation::compiler::check;
 use dialog_notation::{Analyzer, Error};
-use dialog_query::Value;
+use dialog_query::{DeductiveRuleDescriptor, Value};
+use serde_json::json;
 
 #[path = "support/session.rs"]
 mod session;
@@ -469,6 +470,250 @@ fn it_refuses_a_number_written_out_that_a_read_does_not_hold() -> Result<()> {
     ] {
         let refused = refusals(document)?;
         assert!(refused.is_empty(), "{document}: {refused:?}");
+    }
+    Ok(())
+}
+
+/// Every pair of types compared is refused at the check as `Unordered`
+/// exactly where no value of one is before or after a value of the other,
+/// in a select and in a rule, where it has to hold and under `unless`; every
+/// other pair is accepted and answers. `any` may be anything, so only beside a
+/// boolean, which is before and after nothing, is it refused.
+#[dialog_common::test]
+async fn it_answers_or_refuses_at_the_check_every_pair_compared() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(CLAIMS).await?;
+    let numbers = ["natural", "integer", "float"];
+    let words = ["<", "<=", ">", ">="];
+    let mut wrong = Vec::new();
+    let mut nth = 0;
+    for (a, reads_a) in READS {
+        for (b, reads_b) in READS {
+            let ordered = reads_a.iter().any(|one| {
+                reads_b.iter().any(|other| {
+                    *one != "boolean"
+                        && (one == other || (numbers.contains(one) && numbers.contains(other)))
+                })
+            });
+            nth += 1;
+            let compared = format!("(?x {} ?y)", words[nth % words.len()]);
+            let read = format!("(?p {a} ?x) (?q {b} ?y)");
+            for document in [
+                format!("(select [?p ?q] {read} {compared})"),
+                format!("(select [?p ?q] {read} (unless {compared}))"),
+                format!("(rule (deduce (?p :c/w* {{:v ?q}})) {read} {compared})"),
+                format!("(rule (deduce (?p :c/w* {{:v ?q}})) {read} (unless {compared}))"),
+            ] {
+                let refused = refusals(&document)?;
+                let fits = match (ordered, refused.as_slice()) {
+                    (false, [Error::Unordered(form, ..)]) => *form == compared,
+                    (true, []) => {
+                        document.starts_with("(rule") || notebook.submit(&document).await.is_ok()
+                    }
+                    _ => false,
+                };
+                if !fits {
+                    wrong.push(format!("{document}: ordered {ordered}, {refused:?}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+    Ok(())
+}
+
+/// What a comparison is refused by is what each side is, however it came to
+/// be: a value written out, one a formula or a count makes, one an `=` ties,
+/// a fact's subject and a choice, which is a keyword and compares as one.
+#[dialog_common::test]
+fn it_says_what_each_side_of_a_comparison_is() -> Result<()> {
+    const STATE: &str = "(concept :a/state :the xyz.a/state :as #[:open :done])";
+    for (premises, one, other) in [
+        (
+            "(?p :a/i ?x) (?p :a/e ?y) (?x < ?y)",
+            "?x is a number",
+            "?y is an entity",
+        ),
+        (
+            "(?p :a/t ?x) (?p :a/n ?y) (?x < ?y)",
+            "?x is a text",
+            "?y is a number",
+        ),
+        ("(?p :a/t ?x) (?x < 3)", "?x is a text", "3 is a number"),
+        (
+            "(?p :a/t ?x) (unless (?x < 3))",
+            "?x is a text",
+            "3 is a number",
+        ),
+        (
+            "(?p :a/n ?x) (\"a\" > ?x)",
+            "\"a\" is a text",
+            "?x is a number",
+        ),
+        (
+            "(?p :a/t ?x) (?y = 3) (?x < ?y)",
+            "?x is a text",
+            "?y is a number",
+        ),
+        (
+            "(?p :a/t ?x) ({:of ?x} text-length ?y) (?x < ?y)",
+            "?x is a text",
+            "?y is a number",
+        ),
+        (
+            "(?p :a/n ?x) (?p < ?x)",
+            "?p is an entity",
+            "?x is a number",
+        ),
+        (
+            "(?p :a/state ?x) (?p :a/t ?y) (?x < ?y)",
+            "?x is a keyword",
+            "?y is a text",
+        ),
+        (
+            "(?p :a/b ?x) (?q :a/b ?y) (?x < ?y)",
+            "?x is a boolean",
+            "?y is a boolean",
+        ),
+    ] {
+        let document = format!("{STATE} (select [?p] {premises})");
+        let refused = refusals(&document)?;
+        assert!(
+            matches!(refused.as_slice(), [Error::Unordered(_, left, right)]
+                if left == one && right == other),
+            "{document}: {refused:?}"
+        );
+    }
+    for premises in [
+        "(?p :a/state ?x) (?x < :done)",
+        "(?p :a/state ?x) (?p :a/k ?y) (?x < ?y)",
+        "(?p :a/state ?x) (?p :a/e ?y) (?x < ?y)",
+        "(?p :a/n _) (?q :a/n _) (?p < ?q)",
+        "(?p :a/n ?x) (?p :a/f ?y) (?x < ?y)",
+        "(?p :a/n ?x) (?x < 0.5)",
+        "(?p :a/any ?x) (?p :a/t ?y) (?x < ?y)",
+    ] {
+        let document = format!("{STATE} (select [?p] {premises})");
+        let refused = refusals(&document)?;
+        assert!(refused.is_empty(), "{document}: {refused:?}");
+    }
+    Ok(())
+}
+
+/// A rule that 0.5 ran is said again as a text where a space is moved. One with
+/// such a comparison is taken, told of, and does what it did: an `unless`
+/// leaves nothing out. A person's text that says the same is refused.
+#[dialog_common::test]
+async fn it_takes_a_rule_that_is_moved_whose_comparison_never_holds() -> Result<()> {
+    let rule = "(rule (deduce (?p :a/seen ?t)) (?p :a/t ?t) (?p :a/n ?n) (unless (?t < ?n)))";
+    let claims = format!("{CLAIMS} (concept :a/seen :the xyz.a/seen :as text)");
+    let refused = refusals(&format!(
+        "(concept :a/seen :the xyz.a/seen :as text) {rule}"
+    ))?;
+    assert!(
+        matches!(refused.as_slice(), [Error::Unordered(..)]),
+        "{refused:?}"
+    );
+    let analyzer = Analyzer::new()?
+        .with_policies(dialog_html::policies())
+        .for_migration();
+    let mut notebook = Notebook::open_analyzed(analyzer).await?;
+    notebook.submit(&claims).await?;
+    notebook.submit("(assert (p:1 :a/t \"a\" :a/n 1))").await?;
+    let (_, said) = notebook.submit(rule).await?;
+    assert!(
+        matches!(said.as_slice(), [said] if said.refusal.is_none()
+            && said.message.contains("(?t < ?n)")),
+        "{said:?}"
+    );
+    let (rows, _) = notebook.submit("(select (?p :a/seen ?t))").await?;
+    assert_eq!(rows, ["(p:1 :a/seen \"a\")"]);
+    Ok(())
+}
+
+/// Only the check refuses such a comparison. A rule stored with one, as an
+/// older build or a peer stores it, runs as it did: what has to hold answers
+/// nothing, and an `unless` leaves nothing out.
+#[dialog_common::test]
+async fn it_runs_a_stored_rule_whose_comparison_never_holds() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(CLAIMS).await?;
+    notebook
+        .submit(
+            "(concept :o/plain :the xyz.o/plain :as boolean)\n\
+             (concept :o/unless :the xyz.o/unless :as boolean)\n\
+             (assert (p:1 :a/t \"a\")) (assert (p:1 :a/n 3))",
+        )
+        .await?;
+    let var = |name: &str| json!({ "?": { "name": name } });
+    for (name, part) in [("plain", "when"), ("unless", "unless")] {
+        let read = |member: &str, the: &str, kind: &str, value: &str| {
+            json!({
+                "assert": { "with": { member: { "the": the, "as": kind } } },
+                "where": { "this": var("this"), member: var(value) }
+            })
+        };
+        let compared = json!({ "assert": "<", "where": { "of": var("x"), "with": var("y") } });
+        let mut rule = json!({
+            "deduce": { "with": { "it": { "the": format!("xyz.o/{name}"), "as": "boolean:" } } },
+            "when": [
+                read("t", "xyz.a/t", "text:", "x"),
+                read("n", "xyz.a/n", "natural:", "y"),
+                { "assert": "==", "where": { "this": var("it"), "is": true } }
+            ],
+            "unless": []
+        });
+        rule[part]
+            .as_array_mut()
+            .expect("the conditions")
+            .push(compared);
+        let stored: DeductiveRuleDescriptor = serde_json::from_value(rule)?;
+        let rule = stored.compile()?;
+        notebook
+            .branch
+            .transact(|transaction| {
+                let rule = rule.clone();
+                async move { Ok::<_, dialog_repository::CommitError>(transaction.assert(rule)) }
+            })
+            .perform(&notebook.operator)
+            .await?;
+    }
+    notebook.branch.refresh(&notebook.operator).await?;
+    for (name, expected) in [("plain", 0), ("unless", 1)] {
+        let (rows, _) = notebook
+            .submit(&format!("(select (?p :o/{name} ?it))"))
+            .await?;
+        assert_eq!(rows.len(), expected, "{name}: {rows:?}");
+    }
+    Ok(())
+}
+
+/// A value of no type said, and a member of one, may be of any type: a
+/// comparison of it is taken, on either side and under `unless`, and answers
+/// of what it can order. The comparison is no fact that says the value is an
+/// entity.
+#[dialog_common::test]
+async fn it_compares_a_value_of_no_type_said() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    notebook
+        .submit("(concept :a/any :the xyz.a/any :as any) (concept :a/card :the xyz.a/card :as any)")
+        .await?;
+    for (of, value) in [("p:1", "3"), ("p:2", "1"), ("p:3", "\"b\"")] {
+        let facts =
+            format!("(assert ({of} :a/any {value})) (assert ({of} :a/card {{:v {value}}}))");
+        notebook.submit(&facts).await?;
+    }
+    for read in ["(?p :a/any ?x)", "(?p :a/card {:v ?x})"] {
+        for (compared, expected) in [
+            ("(?x > 2)", 1),
+            ("(2 < ?x)", 1),
+            ("(?x > \"a\")", 1),
+            ("(unless (?x > 2))", 2),
+        ] {
+            let asked = format!("(select [?p ?x] {read} {compared})");
+            let (rows, _) = notebook.submit(&asked).await?;
+            assert_eq!(rows.len(), expected, "{read} {compared}: {rows:?}");
+        }
     }
     Ok(())
 }

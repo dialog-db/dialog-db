@@ -112,6 +112,74 @@ impl SetPart {
     pub fn is_run(&self) -> bool {
         self.run
     }
+
+    /// This part as a refusal shows it, which is how an author writes it: a
+    /// variable with one `?`, whether its name holds that already or not.
+    fn said(&self) -> String {
+        let part = said(&self.pattern);
+        match self.run {
+            true => format!("... {part}"),
+            false => part,
+        }
+    }
+}
+
+/// `pattern` as an author writes it ([`SetPart::said`]).
+fn said(pattern: &Pattern) -> String {
+    let rest = |term: &Term<Any>| format!("... {}", said_term(term));
+    match pattern {
+        Pattern::Term(term) => said_term(term),
+        Pattern::Map(map) => {
+            let entries = map.entries().iter().map(|(key, part)| match key {
+                Value::String(name) => format!(":{name} {}", said(part)),
+                key => format!("{} {}", said_value(key), said(part)),
+            });
+            let parts: Vec<String> = entries.chain(map.rest().map(rest)).collect();
+            format!("{{{}}}", parts.join(" "))
+        }
+        Pattern::List(list) => {
+            let run = match list.each() {
+                Some(each) => Some(format!("... {}", said(each))),
+                None => list.run().map(rest),
+            };
+            let items = list.items().iter().map(said);
+            let parts: Vec<String> = (items.chain(run))
+                .chain(list.after().iter().map(said))
+                .collect();
+            match list.is_tuple() {
+                true => format!("[{}]", parts.join(" ")),
+                false => format!("({})", parts.join(" ")),
+            }
+        }
+        Pattern::Set(set) => {
+            let parts: Vec<String> = set.parts().iter().map(SetPart::said).collect();
+            format!("#{{{}}}", parts.join(" "))
+        }
+    }
+}
+
+fn said_term(term: &Term<Any>) -> String {
+    match term {
+        Term::Constant(value) => said_value(value),
+        Term::Variable { name: None, .. } => "_".into(),
+        Term::Variable {
+            name: Some(name), ..
+        } => match name.strip_prefix('?').unwrap_or(name) {
+            // No author writes a bracket in a name: it was made for a `_`.
+            made if made.contains('[') => "_".into(),
+            written => format!("?{written}"),
+        },
+    }
+}
+
+fn said_value(value: &Value) -> String {
+    match value {
+        Value::String(text) => format!("{text:?}"),
+        Value::UnsignedInt(number) => number.to_string(),
+        Value::SignedInt(number) => number.to_string(),
+        Value::Boolean(held) => held.to_string(),
+        value => format!("{value:?}"),
+    }
 }
 
 /// How the part of a set pattern is written: a run after `...`.
@@ -138,8 +206,9 @@ pub enum SetPatternError {
     /// set a variable there would be is nothing a set says, and a set
     /// pattern gives one row.
     #[error(
-        "a set pattern says `{part}` without `...`, and it holds a variable or a blank: a part \
-         written without `...` is one member written out. Write `... {part}` to take every \
+        "a set pattern says `{part}` without `...`, and it holds a variable or a blank. Beside \
+         `...`, under `unless` and in a set that is made, such a part is one member written \
+         out. Write `... {part}` to take every \
          member that fits, or `... ?rest` and a premise `(?rest collection-member ?member)` \
          to have a row for each member"
     )]
@@ -244,10 +313,7 @@ impl Unordered {
     /// The refusal of the two, each as the engine writes the part of
     /// `parts` it is.
     fn among(&self, parts: &[SetPart]) -> SetPatternError {
-        self.said_of(
-            parts[self.first].to_string(),
-            parts[self.second].to_string(),
-        )
+        self.said_of(parts[self.first].said(), parts[self.second].said())
     }
 
     /// The refusal of the two parts, each as it is written: `first`
@@ -843,7 +909,7 @@ impl SetPattern {
             .find(|part| !part.run && !part.pattern.is_constant())
         {
             return Err(SetPatternError::VariablePart {
-                part: part.to_string().into(),
+                part: part.said().into(),
             });
         }
         let (ordered, crossed) =

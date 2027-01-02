@@ -27,6 +27,10 @@ use dialog_repository::helpers::fail_recursion;
 use dialog_repository::{Branch, LayerDeclaration, LayerType, Stack};
 use dialog_storage::provider::storage::VolatileSpace;
 
+#[path = "support/elects.rs"]
+mod elects;
+use elects::elects;
+
 #[path = "support/asking.rs"]
 mod asking;
 use asking::asking;
@@ -249,8 +253,11 @@ const STATUS: &str = r#"
 (assert (b:1 :board/name "Home"))
 (assert (b:1 :board/todo* t:1))"#;
 
-/// Unstarred claim, read `:in _` (read bare before decision A' of
-/// 2026-12-20, which reads the primary now): one value a subject, elected
+/// What [`elects`] makes of a select of a status `:in _`.
+const ELECTED: &str = "(select [?t ?s] (_ claim-one {:the :app.todo/status :of ?t :is (text ?s)}))";
+
+/// Unstarred claim, read as a rule stored by 0.5 reads it (`:in _` before it
+/// read any layer): one value a subject, elected
 /// across every layer the read sees by `last`, then the ordinary tie-break. Each
 /// durable layer's claims stand by that layer's own edition (no common
 /// standing across layers yet, `design/notation-integration.md` L14), so
@@ -264,12 +271,15 @@ const STATUS: &str = r#"
 /// `Leveled::one`).
 #[dialog_common::test]
 async fn an_unstarred_claim_read_bare_elects_one_value_across_layers() -> Result<()> {
-    let mut replica = Replica::open(&format!(
-        "{STATUS}
+    let mut replica = Replica::open(&elects(
+        "",
+        &format!(
+            "{STATUS}
 (rule (deduce (?b :board/view {{:name ?n :todos [... (distinct {{:id ?t :status ?s}})]}}))
   (?b :board/name ?n)
   (?b :board/todo* ?t)
   (?t :todo/status ?s :in _))"
+        ),
     ))
     .await?;
     replica
@@ -278,7 +288,7 @@ async fn an_unstarred_claim_read_bare_elects_one_value_across_layers() -> Result
     replica
         .write(r#"(assert (t:1 :todo/status "done" :in memory:b))"#)
         .await?;
-    let rows = replica.rows("(select (?t :todo/status ?s :in _))").await?;
+    let rows = replica.rows(ELECTED).await?;
     let [row] = rows.as_slice() else {
         bail!("one row a subject: {rows:?}");
     };
@@ -299,10 +309,7 @@ async fn an_unstarred_claim_read_bare_elects_one_value_across_layers() -> Result
             r#"(assert (t:1 :todo/status "later" :in {layer}))"#
         ))
         .await?;
-    assert_eq!(
-        replica.rows("(select (?t :todo/status ?s :in _))").await?,
-        [r#"(t:1 :todo/status "later")"#]
-    );
+    assert_eq!(replica.rows(ELECTED).await?, [r#"[t:1 "later"]"#]);
     let edits = watched.poll(&replica).await?;
     assert!(set_in_place(&edits), "{edits:?}");
     assert_eq!(
@@ -724,6 +731,12 @@ async fn the_remedies_an_undetermined_head_names_are_accepted_and_run() -> Resul
             "[... (distinct ?x)]",
         ] {
             assert!(message.contains(named), "{head}: names {named}: {message}");
+        }
+        // A rule keeps each of them under a star, as the message says.
+        assert!(message.contains("with a star"), "{head}: {message}");
+        if !markup {
+            let every = head.replace(" {:best", "* {:best");
+            assert_eq!(refusal(&format!("{SCORES}\n{every}"))?, None, "{every}");
         }
         // The spread the message names for the place ?x stands in is
         // accepted there.
@@ -1391,8 +1404,8 @@ async fn two_layers_at_equal_editions_break_their_tie_alike_on_two_replicas() ->
         .await?;
     here.pull(&there).await?;
     there.pull(&here).await?;
-    let on_here = here.rows("(select (?t :todo/status ?s :in _))").await?;
-    let on_there = there.rows("(select (?t :todo/status ?s :in _))").await?;
+    let on_here = here.rows(ELECTED).await?;
+    let on_there = there.rows(ELECTED).await?;
     assert_eq!(on_here.len(), 1, "one value a subject: {on_here:?}");
     assert_eq!(on_here, on_there, "one winner on both replicas");
     Ok(())
@@ -1855,7 +1868,7 @@ async fn a_member_of_every_layer_beside_a_recursive_one_answers_from_every_layer
         .iter()
         .flat_map(|named| layers.iter().map(move |edged| (*named, *edged)))
     {
-        let mut replica = Replica::open(REACH).await?;
+        let mut replica = Replica::open(&elects("", REACH)).await?;
         let mut kept = Vec::new();
         for read in ["", ":in :memory", ":in _"] {
             for relation in ["far*", "kept*", "all*", "alone*"] {
@@ -1893,8 +1906,10 @@ async fn a_heads_fold_of_members_of_every_layer_folds_across_them() -> Result<()
         ("count", ["1", "2"]),
         ("distinct", [r##"#{"a"}"##, r##"#{"b" "c"}"##]),
     ] {
-        let mut replica = Replica::open(&format!(
-            r#"(concept :p/name :the app.p/name :as text)
+        let mut replica = Replica::open(&elects(
+            "",
+            &format!(
+                r#"(concept :p/name :the app.p/name :as text)
 (concept :p/tag :the app.p/tag :as text)
 (concept :h/f :the demo.h/f :as {{:n any :x text}})
 (rule (deduce (?t :h/f {{:x ?x :n ({fold} ?n)}})) (?t :p/name ?x :in _) (?t :p/tag* ?n :in _))
@@ -1902,6 +1917,7 @@ async fn a_heads_fold_of_members_of_every_layer_folds_across_them() -> Result<()
 (rule (deduce (?t :h/across {{:x ?x :n ?n}})) (?t :h/f {{:x ?x :n ?n}} :in _))
 (concept :h/twice :the demo.h/twice :as {{:n any :x any}})
 (rule (deduce (?t :h/twice {{:x ?x :n ?n}})) (?t :h/across {{:x ?x :n ?n}}))"#
+            ),
         ))
         .await?;
         let row = |concept: &str, of: &str, name: &str, folded: &str| {
@@ -2030,7 +2046,8 @@ async fn a_tie_between_two_rules_is_broken_alike_in_every_read() -> Result<()> {
                 if swapped {
                     rules.reverse();
                 }
-                let mut replica = Replica::open(&format!("{CLAIMS}\n{}", rules.join("\n"))).await?;
+                let mut replica =
+                    Replica::open(&elects("", &format!("{CLAIMS}\n{}", rules.join("\n")))).await?;
                 let mut kept = Vec::new();
                 for read in ["", ":in :memory", ":in _"] {
                     let select = format!("(select (?a :h/o ?x {read}))");
@@ -2078,13 +2095,16 @@ async fn a_tie_between_two_rules_is_broken_alike_in_every_read() -> Result<()> {
 #[dialog_common::test]
 async fn a_relation_of_one_value_two_rules_derive_is_one_row() -> Result<()> {
     for memory in ["_", ":memory"] {
-        let mut replica = Replica::open(&format!(
-            r#"(concept :n/name :the app.n/name :as text)
+        let mut replica = Replica::open(&elects(
+            "",
+            &format!(
+                r#"(concept :n/name :the app.n/name :as text)
 (concept :n/alt :the app.n/alt :as text)
 (concept :n/flag :the app.n/flag :as text)
 (concept :h/o :the demo.h/o :as text)
 (rule (deduce (?a :h/o ?x)) (?a :n/name ?x :in {memory}))
 (rule (deduce (?a :h/o ?x)) (?a :n/alt ?x :in _) (?a :n/flag _ :in _))"#
+            ),
         ))
         .await?;
         let ask = "(select (?a :h/o ?x))";
@@ -2137,8 +2157,10 @@ async fn a_definition_of_one_member_answers_as_what_it_reads_does() -> Result<()
         .flat_map(|one| layers.iter().map(move |two| (*one, *two)));
     for (one, two) in placed {
         for (value, other) in [("n", "m"), ("m", "n")] {
-            let mut replica = Replica::open(&format!(
-                r#"(concept :n/w :the app.n/w :as integer)
+            let mut replica = Replica::open(&elects(
+                "",
+                &format!(
+                    r#"(concept :n/w :the app.n/w :as integer)
 (concept :n/v :the app.n/v :as integer)
 (concept :n/z :the app.n/z :as integer)
 (concept :h/a :the demo.h/a :as integer)
@@ -2152,15 +2174,16 @@ async fn a_definition_of_one_member_answers_as_what_it_reads_does() -> Result<()
 (rule (deduce (?t :h/d ?{value})) (?t :n/v ?{value} :in _) (?t :h/b ?{other} :in _))
 (rule (deduce (?t :h/e ?{other})) (?t :h/d ?{other} :in _))
 (concept :k/a :the demo.k/a :as {{:n any}})
-(rule (deduce (?t :k/a {{:n (max ?n)}})) (?t :n/w ?n :in _) (?t :n/z* _ :in _))
+(rule (deduce (?t :k/a {{:n (max ?n)}})) (?t :n/w* ?n :in _) (?t :n/z* _ :in _))
 (concept :k/b :the demo.k/b :as {{:n any}})
 (rule (deduce (?t :k/b {{:n ?n}})) (?t :k/a {{:n ?n}} :in _))
 (concept :k/c :the demo.k/c :as {{:n any}})
 (rule (deduce (?t :k/c {{:n ?n}})) (?t :k/b {{:n ?n}} :in _))
 (concept :k/d :the demo.k/d :as {{:n any}})
-(rule (deduce (?t :k/d {{:n (min ?n)}})) (?t :h/b ?n :in _))
+(rule (deduce (?t :k/d {{:n (min ?n)}})) (?t :h/b* ?n :in _))
 (concept :k/e :the demo.k/e :as {{:n any}})
 (rule (deduce (?t :k/e {{:n ?n}})) (?t :k/d {{:n ?n}} :in _))"#
+                ),
             ))
             .await?;
             let read = |name: &str| match name.starts_with('k') {
@@ -2356,7 +2379,7 @@ async fn a_rule_without_end_fails_no_read_of_its_relation_in_a_layer() -> Result
     let mut replica = Replica::open(
         r#"(concept :todo/climb :the app.todo/climb :as integer)
 (concept :todo/placed :the app.todo/placed :as {:at integer})
-(rule (deduce (?t :todo/climb* ?m)) (?t :todo/climb* ?n) ({:of ?n :with 1} math-sum ?m))
+(rule (deduce (?t :todo/climb* ?m)) (?t :todo/climb* ?n) ([?n 1] math-sum ?m))
 (rule (deduce (?t :todo/placed* {:at ?n})) (?t :todo/climb* ?n))"#,
     )
     .await?;
@@ -2415,7 +2438,7 @@ async fn a_view_or_concept_nothing_subscribes_to_is_never_evaluated() -> Result<
 (concept :todo/page :the app.todo/page :as {:html any})
 (concept :todo/plain :the app.todo/plain :as {:html any})
 (concept :todo/placed :the app.todo/placed :as {:at integer})
-(rule (deduce (?t :todo/climb* ?m)) (?t :todo/climb* ?n) ({:of ?n :with 1} math-sum ?m))
+(rule (deduce (?t :todo/climb* ?m)) (?t :todo/climb* ?n) ([?n 1] math-sum ?m))
 (view/html (?t :todo/page [:ul ... (distinct [:li ?n])])
   (?t :todo/title _ :in memory:a)
   (?t :todo/climb* ?n))
@@ -2685,7 +2708,7 @@ async fn it_refuses_an_aggregator_over_two_reads_and_accepts_one_over_a_records_
             true,
         ),
         (
-            format!("{SCORES}\n(select (?b :board/best {{:best (count ?n)}}))"),
+            format!("{SCORES}\n(select (?b :board/best* {{:best (count ?n)}}))"),
             false,
         ),
     ] {

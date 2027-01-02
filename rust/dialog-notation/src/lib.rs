@@ -505,10 +505,13 @@ impl Error {
             Error::CollectionAttribute(a, b, c) => Error::CollectionAttribute(a, b, c),
             Error::AttributeDomain(a, b) => Error::AttributeDomain(a, b),
             Error::UnstarredPosition(a, b) => Error::UnstarredPosition(a, b),
-            Error::SeveralWritten(a, b) => Error::SeveralWritten(a, b),
+            Error::SeveralWritten(a, b, instead) => Error::SeveralWritten(a, b, instead),
+            Error::GathersOne(a, b, c) => Error::GathersOne(a, say(&b), say(&c)),
             Error::TwoWritten(a, b, c) => Error::TwoWritten(a, say(&b), say(&c)),
             Error::ElectsOne(form, relation, word) => Error::ElectsOne(say(&form), relation, word),
-            Error::Unranked(word, variable, listing) => Error::Unranked(word, variable, listing),
+            Error::Unranked(a, b, c) => Error::Unranked(a, b, c),
+            Error::NoCase(a, b, c) => Error::NoCase(say(&a), b, c),
+            Error::RankedApart(a, b, c) => Error::RankedApart(say(&a), b, c),
             Error::ClaimLayer(a, b, c) => Error::ClaimLayer(a, b, c),
             Error::FormLayer(a, b) => Error::FormLayer(say(&a), b),
             Error::InNoLayer(relation, layer) => Error::InNoLayer(relation, layer),
@@ -517,6 +520,7 @@ impl Error {
             Error::Contested(name, claims) => Error::Contested(name, claims),
             Error::Misnamed(a, b) => Error::Misnamed(a, b),
             Error::Disjoint(a, b, c) => Error::Disjoint(a, b, c),
+            Error::Unordered(a, b, c) => Error::Unordered(say(&a), say(&b), say(&c)),
             Error::Supplants(a, b) => Error::Supplants(a, b),
             Error::Overlapping(a, b, c) => Error::Overlapping(a, b, c),
             Error::ClaimlessConcept(a, b, c) => Error::ClaimlessConcept(say(&a), b, c),
@@ -1038,6 +1042,16 @@ fn with_star(name: &str) -> String {
     }
 }
 
+/// What to write in place of a fact that gives one name several values
+/// ([`Error::SeveralWritten`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Instead {
+    /// The fact that keeps every value: `(?team :team/member* ?name)`.
+    pub every: String,
+    /// The head of a rule that picks one: `(?team :app/one (max ?name))`.
+    pub one: String,
+}
+
 /// Why a document was not read, expanded or compiled.
 #[derive(Clone, Debug, thiserror::Error, PartialEq, Eq)]
 pub enum Error {
@@ -1545,16 +1559,37 @@ pub enum Error {
          none of them is the last: say `*` where it is used, {1}"
     )]
     UnstarredPosition(String, String),
-    /// A rule that writes a variable a star gives it several values of under
-    /// a name with no star, which says one: the name and the variable.
+    /// A rule that writes a variable its conditions may give it several values
+    /// of under a name with no star, which says one: the name and the variable.
     #[error(
-        "?{1} can take several values each time this rule runs, and {0} is written as one: write \
-         {star} to keep each of them, or read the one ?{1} that is meant, by a name with no `*` \
-         for its last value, or, where ?{1} is a value that has an order, by \
-         `(?one = (max ?{1}))` or `(?one = (min ?{1}))`, and write `?one`",
-        star = with_star(.0)
+        "?{1} can take several values each time this rule runs, and {0} is written as one. To keep \
+         each of them, write {every}. To keep one, read ?{1} of one entity by a name with no `*`, \
+         or, where it has an order, have a rule of its own pick it, \
+         `(rule (deduce {one}) …)`, and write what that concludes",
+        every = .2.every,
+        one = .2.one
     )]
-    SeveralWritten(String, String),
+    SeveralWritten(String, String, Box<Instead>),
+    /// A head that gathers what it can find one value of alone: the word, what
+    /// it gathers, and the condition that finds it with its star, empty where no
+    /// condition reads it.
+    #[error(
+        "{gather} gathers one value at most: what it gathers is read by a name with no `*`, which \
+         gives one value for each thing the head is of{star}. Where one is meant, write {one} in its place",
+        gather = match .0.as_str() {
+            crate::primitive::LIST => format!("(list {} :by …)", .1),
+            word => format!("({word} {})", .1),
+        },
+        one = match .0.as_str() {
+            crate::primitive::LIST => format!("[{}]", .1),
+            _ => .1.clone(),
+        },
+        star = match .2.is_empty() {
+            true => String::new(),
+            false => format!(". To gather each of them, write {}", .2),
+        }
+    )]
+    GathersOne(String, String, String),
     /// A rule, or a document, that says two values of one entity under a name
     /// with no star, which says one: the name and the two. What a rule writes and what a document writes is written at
     /// once, so neither is the later.
@@ -1583,17 +1618,26 @@ pub enum Error {
         claim = .1.trim_end_matches('!')
     )]
     ElectsOne(String, String, String),
-    /// The least or the greatest of a listing's cases, `(max ?p)` where `?p` is
-    /// one of `#[:low :mid :high]`: a listing means the same in any order, so
-    /// none of its cases is the greatest. The electing word, the variable and
-    /// the listing.
+    /// A choice ranked where no order of its cases is known: the concept is
+    /// stored without one, or two orders of it are stored. What ranks, `(max
+    /// ?p)` or `(?p > :low)`, the variable and the choice.
     #[error(
-        "`({0} {1})` asks for {least} of the cases {2}, and a listing gives its cases no order: \
-         give each case a number, in a record of a starred relation, `{{:rank 0 :state :a}}`, \
-         and elect by the number, `{{:rank ({0} ?rank) :state {1}}}`",
-        least = if .0 == "min" { "the least" } else { "the greatest" }
+        "`{0}` ranks {1} by the order the cases of its choice are written in, and for {2} this \
+         space holds no order, or more than one: write the concept again with its cases from the \
+         least to the greatest, or write them where {1} is read, `{2}` in that order"
     )]
     Unranked(String, String, String),
+    /// A choice compared with what is none of its cases, `(?p > :hgih)`: the
+    /// comparison, the case and the choice.
+    #[error("{0} compares a case of {2} with {1}, which is none of them")]
+    NoCase(String, String, String),
+    /// Two choices compared, or one concept written twice, that don't rank
+    /// their cases alike: what was written and the two choices.
+    #[error(
+        "{0} holds to two orders, {1} and {2}: write the same cases in the same order, or the \
+         cases of one among those of the other"
+    )]
+    RankedApart(String, String, String),
     /// A view whose head's relation is starred: a page is one tree a
     /// subject, so a view's relation holds one. A tree a subject holds
     /// several of is a concept or a rule whose head holds the tree.
@@ -1702,6 +1746,13 @@ pub enum Error {
         read = .2.join(" and as ")
     )]
     Disjoint(String, String, Vec<String>),
+    /// A comparison of two values of which none is ever before or after the
+    /// other: the comparison, and what each side is.
+    #[error(
+        "{0} never holds: {1} and {2}, and only two numbers, two texts, two entities, two \
+         symbols or two bytes are before or after one another"
+    )]
+    Unordered(String, String, String),
     /// A concept of a name no claim declares: the form, the name, and the
     /// type its body gives the relation, for the claim to write. The claim
     /// says where facts of the relation are kept; the concept only adds
@@ -1843,8 +1894,8 @@ pub enum Error {
     /// fallback has a value where the source has one and none where it has
     /// none, so it never stands in for it.
     #[error(
-        "{0} has its own source as its fallback, by the same variable or one an `=` makes equal \
-         to it: `?{1}` can never stand in for `?{1}`; write a value as the `:fallback`, or a \
+        "{0} has its own value as its default, by the same variable or one an `=` makes equal \
+         to it: `?{1}` can never stand in for `?{1}`; write a value as the `:default`, or a \
          variable that another premise binds, or leave the `coalesce` out and use `?{1}`"
     )]
     OwnFallback(String, String),
@@ -1853,7 +1904,7 @@ pub enum Error {
     /// the variable. Where it has none the list is not there to be given.
     #[error(
         "{0} builds its `:{1}` of `?{2}`, which may have no value, and there is no such value \
-         then: give it one first, by a `coalesce` whose `:source` is `?{2}` alone, and build of \
+         then: give it one first, by a `coalesce` whose `:value` is `?{2}` alone, and build of \
          what that gives; or keep only the rows that have one, by a premise of its type, as in \
          `(text ?{2})`; under a key of a map, `(option ?{2})` leaves the entry out"
     )]

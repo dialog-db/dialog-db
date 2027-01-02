@@ -16,7 +16,8 @@ use std::collections::BTreeSet;
 use super::{Folding, HEAD_FOLDS, Lifted, no_number, placed, renamed, told_as};
 use crate::Error;
 use crate::phase::claim::Relations;
-use crate::phase::{fact_parts, formula_parts, wrapped};
+use crate::phase::{applied_layer, fact_parts, formula_parts, keyword, wrapped};
+use crate::primitive::listed;
 use crate::syntax::{Parameters, Syntax};
 use crate::view::shape::ShapeError;
 use crate::view::shape::branches::{Branches, Names, Premises, rooting};
@@ -30,12 +31,40 @@ pub(crate) struct Named {
     pub word: &'static str,
     /// What is gathered.
     pub of: String,
+    /// What one is taken by, `?n` of `(?m = (max ?t :by ?n))`, where that is
+    /// not what is gathered.
+    pub by: Option<String>,
 }
 
 impl Named {
     /// Whether it is one of what is gathered, and none of nothing.
     fn elects(&self) -> bool {
         HEAD_FOLDS.contains(&self.word)
+    }
+
+    /// The gather it names.
+    pub(crate) fn gather(&self) -> Syntax {
+        self.taking(Syntax::Variable(self.of.clone()))
+    }
+
+    /// `of` gathered as it gathers.
+    fn taking(&self, of: Syntax) -> Syntax {
+        match &self.by {
+            Some(by) => crate::phase::apply(
+                self.word,
+                vec![
+                    of,
+                    crate::phase::keyword("by"),
+                    Syntax::Variable(by.clone()),
+                ],
+            ),
+            None => applied(self.word, of),
+        }
+    }
+
+    /// What it goes over: what is gathered and what one is taken by.
+    fn goes_over(&self) -> Names {
+        std::iter::once(&self.of).chain(&self.by).cloned().collect()
     }
 }
 
@@ -50,6 +79,16 @@ pub(crate) fn names_a_gather(premise: &Syntax) -> Option<Named> {
     }) else {
         return None;
     };
+    if let Some((Syntax::Variable(of), Syntax::Variable(by))) = listed(gather) {
+        return Some(Named {
+            name: name.clone(),
+            word: HEAD_FOLDS
+                .into_iter()
+                .find(|word| gather.applies() == Some(*word))?,
+            of: of.clone(),
+            by: (by != of).then(|| by.clone()),
+        });
+    }
     let word = match Gather::written(gather) {
         Some(node) => Gather::of(&node)?.word(),
         None => HEAD_FOLDS
@@ -63,6 +102,7 @@ pub(crate) fn names_a_gather(premise: &Syntax) -> Option<Named> {
         name: name.clone(),
         word,
         of: of.clone(),
+        by: None,
     })
 }
 
@@ -146,9 +186,15 @@ pub(super) fn told(
         let alone = || !one.elects() || elects_alone(heads, &one.name, written);
         !writes && !read(&one.name) && heads.iter().all(shown) && alone()
     });
+    let over = hanging(heads, written, &all, &asked);
+    if !over.is_empty() {
+        return after(
+            heads, written, &over, &all, whole, writes, relations, lifted,
+        );
+    }
     let mut heads = heads.to_vec();
     for (_, one) in &shown {
-        let gather = applied(one.word, Syntax::Variable(one.of.clone()));
+        let gather = one.gather();
         for head in &mut heads {
             *head = match one.elects() {
                 true => elected_in(head, one, whole),
@@ -180,7 +226,7 @@ pub(super) fn told(
                 ShapeError::Beside(written[*at].to_string(), one.of.clone()).into(),
             ));
         }
-        shows.push(Names::from([one.of.clone()]));
+        shows.push(one.goes_over());
     }
     shows.append(&mut gathered);
     let branches = Branches {
@@ -214,6 +260,92 @@ pub(super) fn told(
     Ok(Some(Told { heads, premises }))
 }
 
+/// The places of those of `asked` that gather only what goes with what another
+/// of `all` gives: the names of who is as old as `?top`, `(?who :person/age
+/// ?top) (?who :person/name ?n)`, where `?top` is the greatest age.
+fn hanging(
+    heads: &[Syntax],
+    written: &[&Syntax],
+    all: &[(usize, Named)],
+    asked: &[&(usize, Named)],
+) -> Premises {
+    let mut root = Names::new();
+    for head in heads {
+        plain(head, false, written, &mut root, &mut Vec::new());
+    }
+    let given = |name: &String| all.iter().any(|(_, one)| one.name == *name);
+    let premises: Vec<Vec<String>> = (written.iter())
+        .filter(|premise| names_a_gather(premise).is_none())
+        .map(|premise| super::names(premise))
+        .collect();
+    let hangs = |one: &Named| {
+        let mut reached = one.goes_over();
+        loop {
+            let before = reached.len();
+            for names in &premises {
+                let led = |name: &String| reached.contains(name) && !root.contains(name);
+                if names.iter().any(|name| led(name) && !given(name)) {
+                    reached.extend(names.iter().cloned());
+                }
+            }
+            if reached.len() == before {
+                return reached.iter().any(|name| *name != one.name && given(name));
+            }
+        }
+    };
+    let over = asked.iter().filter(|(_, one)| hangs(one));
+    over.map(|(at, _)| *at).collect()
+}
+
+/// [`told`] where those at `over` gather only what goes with what the others
+/// of `all` give: the others are lifted first, and what they give is then read
+/// as any value is, so it is part of what those gather.
+#[allow(clippy::too_many_arguments)]
+fn after(
+    heads: &[Syntax],
+    written: &[&Syntax],
+    over: &Premises,
+    all: &[(usize, Named)],
+    whole: bool,
+    writes: bool,
+    relations: &Relations,
+    lifted: &mut Lifted,
+) -> Result<Option<Told>, (usize, Error)> {
+    let first: Vec<usize> = (0..written.len()).filter(|at| !over.contains(at)).collect();
+    if let Some(at) = over.first()
+        && all.iter().all(|(at, _)| over.contains(at))
+    {
+        return Err((
+            *at,
+            Error::Unsupported(format!(
+                "{} gathers only what goes with what another gathers, and that only what goes with \
+                 this: conclude one of them by a rule of its own, and read what that concludes",
+                written[*at]
+            )),
+        ));
+    }
+    let premises: Vec<&Syntax> = first.iter().map(|at| written[*at]).collect();
+    let Some(mut told) = self::told(heads, &premises, writes, whole, relations, lifted)
+        .map_err(|(at, error)| (first[at], error))?
+    else {
+        return Ok(None);
+    };
+    for (at, _) in &mut told.premises {
+        *at = first[*at];
+    }
+    let held = over.iter().map(|at| (*at, written[*at].clone()));
+    told.premises.extend(held);
+    told.premises.sort_by_key(|(at, _)| *at);
+    let places: Vec<usize> = told.premises.iter().map(|(at, _)| *at).collect();
+    let premises: Vec<&Syntax> = told.premises.iter().map(|(_, premise)| premise).collect();
+    let mut rest = self::told(&told.heads, &premises, writes, whole, relations, lifted)
+        .map_err(|(at, error)| (places[at], error))?;
+    for (at, _) in rest.iter_mut().flat_map(|told| &mut told.premises) {
+        *at = places[*at];
+    }
+    Ok(rest)
+}
+
 /// The refusal of `gather`, which gathers `of`, a name of all that others find.
 pub(crate) fn one_of_all(gather: &Syntax, of: &str) -> Error {
     Error::Refused(format!(
@@ -243,11 +375,13 @@ impl Asked<'_> {
         relations: &Relations,
         lifted: &mut Lifted,
     ) -> Result<Vec<Syntax>, Error> {
-        let Named { name, word, of } = self.one;
+        let Named { name, word, of, by } = self.one;
         // Those that hang on what is gathered. What names nothing but the
         // group says which groups there are, and that holds beside.
         let mut hung = Premises::new();
-        for at in read.iter().filter(|at| self.names[**at].contains(of)) {
+        let over = self.one.goes_over();
+        let of_it = |at: &&usize| self.names[**at].iter().any(|name| over.contains(name));
+        for at in read.iter().filter(of_it) {
             hung.extend(branches.piece(*at, read, self.root).0);
         }
         if !hung
@@ -298,7 +432,7 @@ impl Asked<'_> {
             && let [only] = Vec::from_iter(&hung).as_slice()
             && let read = self.written[**only]
             && matches!(fact_parts(read), Some((Some(Syntax::Constant(_)), ..)))
-            && let Some(read) = self.read(read)
+            && let Some(read) = self.read(read, relations)
         {
             return Ok(vec![read]);
         }
@@ -335,7 +469,7 @@ impl Asked<'_> {
         if let [only] = Vec::from_iter(&hung).as_slice()
             && let read = self.written[**only]
             && matches!(fact_parts(read), Some((Some(Syntax::Variable(held)), ..)) if held == subject)
-            && let Some(read) = self.read(read)
+            && let Some(read) = self.read(read, relations)
         {
             return Ok(vec![read]);
         }
@@ -366,7 +500,7 @@ impl Asked<'_> {
             free.find(|name| !taken.contains(name))
                 .expect("some name is free")
         };
-        let moves = [
+        let mut moves = vec![
             (subject.as_str(), "s[gather]".to_string()),
             (of.as_str(), "v[gather]".to_string()),
             ("s", apart("s")),
@@ -374,6 +508,11 @@ impl Asked<'_> {
             ("s[gather]", "s".to_string()),
             ("v[gather]", "v".to_string()),
         ];
+        if let Some(by) = by {
+            moves.push((by.as_str(), "r[gather]".to_string()));
+            moves.push(("r", apart("r")));
+            moves.push(("r[gather]", "r".to_string()));
+        }
         let folded = |tree: &Syntax| {
             (moves.iter()).fold(tree.clone(), |tree, (from, to)| renamed(tree, from, to))
         };
@@ -383,9 +522,11 @@ impl Asked<'_> {
         let said = when
             .iter()
             .map(|premise| crate::data::text(premise.to_string()));
+        let ranks = by.iter().map(|_| crate::data::text("by"));
         let framed = crate::data::tuple(
             [crate::data::text("gather"), crate::data::text(*word)]
                 .into_iter()
+                .chain(ranks)
                 .chain(said),
         )?;
         let attribute = super::named_by(&framed, word);
@@ -400,7 +541,8 @@ impl Asked<'_> {
             let when = when
                 .into_iter()
                 .map(|premise| (Syntax::Reference(String::new()), premise));
-            let head = super::parsed(&format!("(?s :{short} ({word} ?v))"))?;
+            let ranks = by.as_ref().map_or("", |_| " :by ?r");
+            let head = super::parsed(&format!("(?s :{short} ({word} ?v{ranks}))"))?;
             let head = Syntax::Map(vec![(Syntax::Reference(String::new()), head)]);
             lifted.claims.push(claim);
             lifted.rules.push(Syntax::Application(
@@ -440,17 +582,77 @@ impl Asked<'_> {
     }
 
     /// The one read that says it, `(?l :list/item* (word ?n))`.
-    fn read(&self, read: &Syntax) -> Option<Syntax> {
+    fn read(&self, read: &Syntax, relations: &Relations) -> Option<Syntax> {
         let one = self.one;
+        // What it is taken by is read beside it.
+        if one.by.is_some() {
+            return None;
+        }
         if !one.elects() {
             return of_one_read(read, one, &said(one.word));
         }
         // A read elects among the values of a relation that holds several.
         let (_, relation, value) = fact_parts(read)?;
         let several = relation.as_label().is_some_and(|name| name.ends_with('*'));
-        (several && matches!(value, Syntax::Variable(_)))
-            .then(|| of_one_read(read, one, one.word))
-            .flatten()
+        if !several || !matches!(value, Syntax::Variable(_)) {
+            return None;
+        }
+        match self.in_any_layer(read) {
+            true => self.across(read, relations),
+            false => of_one_read(read, one, one.word),
+        }
+    }
+
+    /// Whether `read` is `:in _`, or in a layer that nothing else names.
+    fn in_any_layer(&self, read: &Syntax) -> bool {
+        match applied_layer(read) {
+            Some(Syntax::Blank) => true,
+            Some(Syntax::Variable(layer)) => {
+                let mut named = Vec::new();
+                for premise in self.written {
+                    premise.variables(&mut named);
+                }
+                !self.root.contains(layer)
+                    && named.iter().filter(|held| *held == layer).count() == 1
+            }
+            _ => false,
+        }
+    }
+
+    /// `read` of any layer, electing among what all of them hold, which the
+    /// primitive form alone says: `(max ?n)` in a read `:in _` elects in each.
+    fn across(&self, read: &Syntax, relations: &Relations) -> Option<Syntax> {
+        let (Some(of), relation, _) = fact_parts(read)? else {
+            return None;
+        };
+        let claims = relations.claims(relation.as_label()?);
+        let [claim] = claims else {
+            return None;
+        };
+        let (word, kind, name) = (self.one.word, claim.value.form(), &self.one.name);
+        let is = match kind.to_string().as_str() {
+            "any" => Syntax::Variable(name.clone()),
+            _ => Syntax::Application(
+                Box::new(kind),
+                Parameters {
+                    items: vec![Syntax::Variable(name.clone())],
+                    terms: Default::default(),
+                },
+            ),
+        };
+        let fact = Syntax::Map(vec![
+            (keyword("the"), keyword(&claim.the)),
+            (keyword("of"), of.clone()),
+            (keyword("is"), is),
+        ]);
+        let claims = Syntax::Reference(format!("claim-{word}"));
+        Some(Syntax::Application(
+            Box::new(Syntax::Blank),
+            Parameters {
+                items: vec![claims, fact],
+                terms: Default::default(),
+            },
+        ))
     }
 
     /// A premise that gives `name` a value that is no entity, with its type.
@@ -587,6 +789,9 @@ fn of_one_read(read: &Syntax, one: &Named, word: &str) -> Option<Syntax> {
     let (Some(_), _, value) = fact_parts(read)? else {
         return None;
     };
+    if one.by.is_some() {
+        return None;
+    }
     let whole = |value: &Syntax| matches!(value, Syntax::Variable(held) if *held == one.of);
     let whole = match &value {
         Syntax::Map(entries) if entries.len() == 1 => {
@@ -823,18 +1028,19 @@ fn elected_in(head: &Syntax, one: &Named, whole: bool) -> Syntax {
     let of = Syntax::Variable(one.of.clone());
     let value = fact_parts(head).map(|(_, _, value)| value);
     match value {
-        Some(record @ Syntax::Map(_)) if whole => {
+        Some(record @ Syntax::Map(_)) if whole || one.by.is_some() => {
             let picked = placed_in(&record, &one.name, &of);
+            let by = one.by.clone().unwrap_or_else(|| one.of.clone());
             let elects = Syntax::Application(
                 Box::new(Syntax::Reference(one.word.into())),
                 Parameters {
-                    items: vec![picked, crate::phase::keyword("by"), of],
+                    items: vec![picked, crate::phase::keyword("by"), Syntax::Variable(by)],
                     terms: Default::default(),
                 },
             );
             super::replaced_in(head, &record, &elects)
         }
-        _ => placed_in(head, &one.name, &applied(one.word, of)),
+        _ => placed_in(head, &one.name, &one.gather()),
     }
 }
 

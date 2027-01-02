@@ -164,30 +164,30 @@ const PREMISES: &[&str] = &[
     "(?n <= 3)",
     "(?s = {:n ?n})",
     "(?s = [?n 1])",
-    "({:of ?n :with 1} math-sum ?m)",
-    "({:of ?n :subtract 1} math-difference ?m)",
-    "({:of ?n :by 2} math-quotient ?m)",
-    "({:of 6 :by ?n} math-quotient ?m)",
-    "({:source ?n :fallback 4} coalesce ?m)",
+    "([?n 1] math-sum ?m)",
+    "([?n 1] math-difference ?m)",
+    "([?n 2] math-quotient ?m)",
+    "([6 ?n] math-quotient ?m)",
+    "({:value ?n :default 4} coalesce ?m)",
     "(unless (?p :c/i 3))",
     "(unless (?p :c/t _))",
     "(unless (?n = 4))",
     "(unless (?p :c/a (text _)))",
     "(unless (?p :c/e* {:d 3}))",
     "(unless (?p :c/e* {_ 3}))",
-    "(unless ({:source ?n :fallback 3} coalesce 4))",
+    "(unless ({:value ?n :default 3} coalesce 4))",
 ];
 
 /// Rules with each kind of head, `%` standing for their premises.
 const RULES: &[&str] = &[
     "(rule (deduce (?p :out/n ?n)) (?p :c/n ?n) %)",
-    "(rule (deduce (?p :out/ns* (count ?n))) (?p :c/n _) (?p :c/n ?n) %)",
-    "(rule (deduce (?p :out/n (max ?n))) (?p :c/n ?n) %)",
-    "(rule (deduce (?p :out/a (min ?n))) (?p :c/n ?n) %)",
-    "(rule (deduce (?p :out/a (max ?w :by ?n))) (?p :c/n ?n) (?p :c/i ?w) %)",
+    "(rule (deduce (?p :out/ns* (count ?n))) (?p :c/n _) (?p :c/n* ?n) %)",
+    "(rule (deduce (?p :out/n (max ?n))) (?p :c/n* ?n) %)",
+    "(rule (deduce (?p :out/a (min ?n))) (?p :c/n* ?n) %)",
+    "(rule (deduce (?p :out/a (max ?w :by ?n))) (?p :c/n* ?n) (?p :c/i* ?w) %)",
     "(rule (deduce (?p :out/n ?n :in :session)) (?p :c/n ?n) %)",
-    "(rule (deduce (?p :out/ns* (count ?n) :in :session)) (?p :c/n _) (?p :c/n ?n) %)",
-    "(rule (deduce (?p :out/n (max ?n) :in ?l)) (?p :c/n ?n :in ?l) %)",
+    "(rule (deduce (?p :out/ns* (count ?n) :in :session)) (?p :c/n _) (?p :c/n* ?n) %)",
+    "(rule (deduce (?p :out/n (max ?n) :in ?l)) (?p :c/n* ?n :in ?l) %)",
     "(rule (deduce (?p :out/r {:n ?n :l [?n 1]})) (?p :c/n ?n) %)",
     "(rule (deduce (?p :out/w ?v)) (?p :c/n ?n) (?p :c/w ?v) %)",
     "(rule (deduce (?p :out/w ?v)) (?p :c/n ?n) (?p :c/a ?v) %)",
@@ -195,6 +195,17 @@ const RULES: &[&str] = &[
     "(rule (deduce (?p :c/e* {:q ?n})) (?p :c/n ?n) %)",
     "(rule (?p :out/go! _) (?p :c/n ?n) % (assert (?p :out/n ?n)))",
 ];
+
+/// `text`, one of `rule` with its premises: where it gathers, what it gathers is
+/// read by names with a star, since there is one of it alone by the others.
+fn of_each(rule: &str, text: &str) -> String {
+    let gathers = ["(count ", "(max ", "(min "];
+    if !gathers.iter().any(|word| rule.contains(word)) {
+        return text.to_string();
+    }
+    let text = text.replace("(?p :c/i ?n)", "(?p :c/i* ?n)");
+    text.replace("(?p :c/n8 ?n)", "(?p :c/n8* ?n)")
+}
 
 /// Each premise in each rule, alone and beside each other one.
 #[dialog_common::test]
@@ -214,7 +225,7 @@ fn it_takes_a_rule_of_every_premise_round() {
                 if pair > 0 && *rule != RULES[0] {
                     break;
                 }
-                let text = rule.replace('%', &body);
+                let text = of_each(rule, &rule.replace('%', &body));
                 let checked = check(&analyzer, &text);
                 if let Some(refused) = checked.refusals().next() {
                     if pair == 0 {
@@ -275,7 +286,7 @@ fn it_gives_a_rule_one_value_under_other_names_and_in_another_order() {
     let mut same = 0;
     for rule in RULES {
         // Where the premises every rule has begin: the others go before them.
-        let first = rule.find("(?p :c/n ?n").expect("a premise");
+        let first = rule.find("(?p :c/n").expect("a premise");
         for (at, one) in PREMISES.iter().enumerate() {
             let alone = std::iter::once((one.to_string(), one.to_string()));
             let beside = PREMISES[..at]
@@ -286,12 +297,13 @@ fn it_gives_a_rule_one_value_under_other_names_and_in_another_order() {
                 if pair > 0 && *rule != RULES[0] {
                     break;
                 }
-                let text = rule.replace('%', &body);
+                let text = of_each(rule, &rule.replace('%', &body));
                 let Some(written) = value(&check(&analyzer, &text)) else {
                     continue;
                 };
                 let (head, rest) = rule.split_at(first);
                 let moved = format!("{head}{exchanged} {}", rest.replace('%', ""));
+                let moved = of_each(rule, &moved);
                 for other in [moved.clone(), renamed(&text), renamed(&moved)] {
                     match value(&check(&analyzer, &other)) {
                         Some(again) if again == written => same += 1,
@@ -376,7 +388,7 @@ fn it_tells_apart_two_rules_by_the_type_a_coalesce_gives() {
             "(concept :c/a :the xyz.c/a :as any) (concept :c/b :the xyz.c/b :as any)
              (concept :out/v :the xyz.out/v :as {kind})
              (rule (deduce (?t :out/v ?v))
-               (?t :c/a (option ?u)) (?t :c/b ?x) ({{:source ?u :fallback ?x}} coalesce ?v))"
+               (?t :c/a (option ?u)) (?t :c/b ?x) ({{:value ?u :default ?x}} coalesce ?v))"
         );
         let checked = check(&Analyzer::new().expect("an analyzer"), &text);
         assert_eq!(checked.refusals().count(), 0, "{:?}", checked.diagnostics());

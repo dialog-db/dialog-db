@@ -32,6 +32,8 @@ mod answers;
 mod answers_kept;
 #[path = "any_as_stored.rs"]
 mod any_as_stored;
+#[path = "any_layer.rs"]
+mod any_layer;
 #[path = "any_number_heads.rs"]
 mod any_number_heads;
 #[path = "apply.rs"]
@@ -208,6 +210,8 @@ mod follows_the_winner;
 mod form_values;
 #[path = "forms.rs"]
 mod forms;
+#[path = "formula_arguments.rs"]
+mod formula_arguments;
 #[path = "formula_names.rs"]
 mod formula_names;
 #[path = "fresh.rs"]
@@ -218,6 +222,10 @@ mod gaps;
 mod gathered_cycles;
 #[path = "gathered_keys.rs"]
 mod gathered_keys;
+#[path = "gathered_of_a_gathered.rs"]
+mod gathered_of_a_gathered;
+#[path = "gathers_one.rs"]
+mod gathers_one;
 #[path = "guarded_cases.rs"]
 mod guarded_cases;
 #[path = "guide_adapting.rs"]
@@ -499,6 +507,8 @@ mod query_word;
 mod quoted_symbols;
 #[path = "quotient.rs"]
 mod quotient;
+#[path = "ranked_choices.rs"]
+mod ranked_choices;
 #[path = "record_reads.rs"]
 mod record_reads;
 #[path = "record_trips.rs"]
@@ -565,6 +575,10 @@ mod select_orders;
 mod select_trips;
 #[path = "send.rs"]
 mod send;
+#[path = "set_after_dots.rs"]
+mod set_after_dots;
+#[path = "set_members.rs"]
+mod set_members;
 #[path = "set_pattern.rs"]
 mod set_pattern;
 #[path = "shaped.rs"]
@@ -671,8 +685,6 @@ mod unless_parts;
 mod unless_trips;
 #[path = "unplaced.rs"]
 mod unplaced;
-#[path = "unranked_listing.rs"]
-mod unranked_listing;
 #[path = "view.rs"]
 mod view;
 #[path = "view_shapes.rs"]

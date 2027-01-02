@@ -165,8 +165,10 @@ async fn it_leaves_out_what_a_rule_concludes_of_another_type() -> Result<()> {
         ("?r", "\"p\"", ":a", false, false),
     ] {
         let mut notebook = notebook().await?;
+        // A least is of each that is held.
+        let star = if head.contains("min") { "*" } else { "" };
         let written = format!(
-            "(rule (deduce (?s :s/any {head})) {from})
+            "(rule (deduce (?s :s/any {head})) (?s :s/in{star} {{:rank ?r :state ?c}}))
              (assert (s:1 :s/in {{:rank {rank} :state {state}}}))"
         );
         let (_, refused) = notebook
@@ -287,7 +289,7 @@ async fn it_reads_a_listed_member_by_its_cases() -> Result<()> {
             .submit(
                 "(rule (deduce (?s :s/out ?v))
                    (?s :s/note {:rank _ :state (option ?c)})
-                   ({:source ?c :fallback :none} coalesce ?v))",
+                   ({:value ?c :default :none} coalesce ?v))",
             )
             .await?;
         for value in stored {

@@ -55,9 +55,9 @@ async fn concluded(notebook: &mut Notebook, body: &str) -> Result<Vec<String>> {
 async fn it_divides_a_number_of_any_width_as_the_number() -> Result<()> {
     for kind in WHOLE {
         for (quotient, is) in [
-            ("{:of ?x :by 2}", "1.5"),
-            ("{:of 2 :by ?x}", "0.6666666666666666"),
-            ("{:of ?x :by ?x}", "1.0"),
+            ("[?x 2]", "1.5"),
+            ("[2 ?x]", "0.6666666666666666"),
+            ("[?x ?x]", "1.0"),
         ] {
             for read in [
                 "(?p :c/n ?x)",
@@ -81,8 +81,8 @@ async fn it_divides_a_number_of_any_width_as_the_number() -> Result<()> {
 /// is answered as the whole number it is, and a whole zero divides nothing.
 #[dialog_common::test]
 async fn it_reads_a_number_it_divides_as_it_is_stored() -> Result<()> {
-    const HALVED: &str = "(select {:p ?p :x ?x} (?p :c/n ?x) ({:of ?x :by 2} math-quotient ?r))";
-    const INTO: &str = "(?p :c/n ?x) ({:of 3 :by ?x} math-quotient ?out)";
+    const HALVED: &str = "(select {:p ?p :x ?x} (?p :c/n ?x) ([?x 2] math-quotient ?r))";
+    const INTO: &str = "(?p :c/n ?x) ([3 ?x] math-quotient ?out)";
     for kind in WHOLE {
         let mut notebook = holding(kind, "3").await?;
         assert_eq!(
@@ -130,23 +130,23 @@ async fn it_leaves_what_it_divides_as_it_is() -> Result<()> {
         (assert (t:1 :c/n 3))"#;
     for (body, out, expected) in [
         (
-            "(?p :c/n ?x) (?k = 0) ({:of ?x :by ?k} math-quotient ?r)",
+            "(?p :c/n ?x) (?k = 0) ([?x ?k] math-quotient ?r)",
             "?r",
             &[][..],
         ),
         (
-            "(?p :c/n ?x) (0 = ?j) (?k = ?j) ({:of ?x :by ?k} math-quotient ?r)",
+            "(?p :c/n ?x) (0 = ?j) (?k = ?j) ([?x ?k] math-quotient ?r)",
             "?r",
             &[],
         ),
-        ("(?p :c/n ?x) ({:of ?x :by 0} math-quotient ?r)", "?r", &[]),
+        ("(?p :c/n ?x) ([?x 0] math-quotient ?r)", "?r", &[]),
         (
-            "(?p :c/n ?x) (?k = 2) ({:of ?x :by ?k} math-quotient ?r)",
+            "(?p :c/n ?x) (?k = 2) ([?x ?k] math-quotient ?r)",
             "[?k ?r]",
             &["(t:1 :c/out [2 1.5])"],
         ),
         (
-            "(?p :c/n ?x) (?k = 2) ({:of ?k :by ?x} math-quotient ?r)",
+            "(?p :c/n ?x) (?k = 2) ([?k ?x] math-quotient ?r)",
             "[?k ?r]",
             &["(t:1 :c/out [2 0.6666666666666666])"],
         ),
@@ -169,9 +169,9 @@ async fn it_leaves_what_it_divides_as_it_is() -> Result<()> {
 async fn it_divides_nothing_by_a_zero() -> Result<()> {
     for divisor in ["0", "0.0", "-0.0"] {
         for kind in WHOLE.into_iter().chain(["float"]) {
-            let written = format!("({{:of ?x :by {divisor}}} math-quotient ?r)");
-            let tied = format!("(?k = {divisor}) ({{:of ?x :by ?k}} math-quotient ?r)");
-            let read = "(?p :c/d ?k) ({:of ?x :by ?k} math-quotient ?r)".to_string();
+            let written = format!("([?x {divisor}] math-quotient ?r)");
+            let tied = format!("(?k = {divisor}) ([?x ?k] math-quotient ?r)");
+            let read = "(?p :c/d ?k) ([?x ?k] math-quotient ?r)".to_string();
             for quotient in [written, tied, read] {
                 let mut notebook = Notebook::open().await?;
                 notebook
@@ -208,23 +208,17 @@ fn it_refuses_a_quotient_of_a_variable_of_no_type() {
     };
     for claimed in ["", "(concept :g/a :the demo.g/a :as any) "] {
         for (when, is) in [
+            (format!("{read} ([6 ?n] math-quotient ?r)"), "[?n ?r]"),
+            (format!("{read} ([?n 2] math-quotient ?r)"), "?n"),
+            (format!("([?n 2] math-quotient ?r) {read}"), "?r"),
+            (format!("{read} (?j = ?n) ([6 ?j] math-quotient ?r)"), "?r"),
             (
-                format!("{read} ({{:of 6 :by ?n}} math-quotient ?r)"),
-                "[?n ?r]",
-            ),
-            (format!("{read} ({{:of ?n :by 2}} math-quotient ?r)"), "?n"),
-            (format!("({{:of ?n :by 2}} math-quotient ?r) {read}"), "?r"),
-            (
-                format!("{read} (?j = ?n) ({{:of 6 :by ?j}} math-quotient ?r)"),
-                "?r",
-            ),
-            (
-                format!("{read} {count} (unless ({{:of ?m :by ?n}} math-quotient 2))"),
+                format!("{read} {count} (unless ([?m ?n] math-quotient 2))"),
                 "?m",
             ),
             // What must not hold says nothing of the type.
             (
-                format!("{read} (unless (natural ?n)) ({{:of 6 :by ?n}} math-quotient ?r)"),
+                format!("{read} (unless (natural ?n)) ([6 ?n] math-quotient ?r)"),
                 "?r",
             ),
         ] {
@@ -241,10 +235,7 @@ fn it_refuses_a_quotient_of_a_variable_of_no_type() {
         }
     }
     // One that is no number is refused as what it is.
-    let text = concluding(
-        format!("{read} (text ?n) ({{:of ?n :by 2}} math-quotient ?r)"),
-        "?r",
-    );
+    let text = concluding(format!("{read} (text ?n) ([?n 2] math-quotient ?r)"), "?r");
     let checked = check(&analyzer, &text);
     assert!(
         checked.diagnostics().iter().any(|said| {
@@ -254,12 +245,12 @@ fn it_refuses_a_quotient_of_a_variable_of_no_type() {
         checked.diagnostics()
     );
     for when in [
-        format!("{count} ({{:of ?m :by 2}} math-quotient ?r)"),
-        format!("{read} (natural ?n) ({{:of 6 :by ?n}} math-quotient ?r)"),
-        format!("{count} (?j = ?m) ({{:of ?j :by 2}} math-quotient ?r)"),
-        "(_ claim-one {:the :demo.g/c :of ?s :is {:k (float ?m)}}) ({:of ?m :by 2} math-quotient ?r)"
+        format!("{count} ([?m 2] math-quotient ?r)"),
+        format!("{read} (natural ?n) ([6 ?n] math-quotient ?r)"),
+        format!("{count} (?j = ?m) ([?j 2] math-quotient ?r)"),
+        "(_ claim-one {:the :demo.g/c :of ?s :is {:k (float ?m)}}) ([?m 2] math-quotient ?r)"
             .to_string(),
-        format!("{read} (?n text-length ?l) ({{:of ?l :by 2}} math-quotient ?r)"),
+        format!("{read} (?n text-length ?l) ([?l 2] math-quotient ?r)"),
     ] {
         let text = concluding(when, "?r");
         let checked = check(&analyzer, &text);
@@ -278,16 +269,16 @@ fn it_keeps_the_identity_of_a_quotient() {
     for (kind, identity) in [
         (
             "natural8",
-            "deduce:1:ERNNPLi9JJaTG1zYgFNjt9ta9ZJhXVCoeztLiZXQ9bpS",
+            "deduce:1:J3Q16tBgHRWCYF1xaDN4vsFj68h7RdTtuXCrjeiTvRxx",
         ),
         (
             "natural",
-            "deduce:1:Fb9wKJBuf5S7C1WNagh8NUVSFffqwJnsa9TiZvrHZxfB",
+            "deduce:1:WPvdz81zXKT1z9SLTnbwSpaeW6jqBaF1UVRbuA2z69N",
         ),
     ] {
         let text = format!(
             "(concept :c/n :the xyz.c/n :as {kind}) (concept :c/out :the xyz.c/out :as any)
-             (rule (deduce (?p :c/out ?r)) (?p :c/n ?x) ({{:of ?x :by 2}} math-quotient ?r))"
+             (rule (deduce (?p :c/out ?r)) (?p :c/n ?x) ([?x 2] math-quotient ?r))"
         );
         let checked = check(&analyzer, &text);
         let rule = checked.steps().iter().find_map(|step| match step {
@@ -310,8 +301,8 @@ async fn it_divides_what_a_premise_types() -> Result<()> {
         "(_ claim-one {:the :xyz.c/any :of ?p :is ?n})",
     ] {
         for body in [
-            format!("{read} (natural ?n) ({{:of 6 :by ?n}} math-quotient ?out)"),
-            format!("({{:of 6 :by ?n}} math-quotient ?out) (natural ?n) {read}"),
+            format!("{read} (natural ?n) ([6 ?n] math-quotient ?out)"),
+            format!("([6 ?n] math-quotient ?out) (natural ?n) {read}"),
         ] {
             let mut notebook = holding("any", "1").await?;
             notebook
@@ -333,16 +324,16 @@ async fn it_divides_what_a_premise_types() -> Result<()> {
 #[dialog_common::test]
 async fn it_gives_a_quotient_of_floats_in_every_order() -> Result<()> {
     let (x, y) = ("(?p :c/x ?x)", "(?p :c/y ?y)");
-    let quotient = "({:of ?x :by ?y} math-quotient ?out)";
+    let quotient = "([?x ?y] math-quotient ?out)";
     for premises in [
         vec![x, y, quotient],
         vec![x, y, quotient, "(?p :c/t ?out)"],
-        vec![x, y, "(?x = ?z)", "({:of ?z :by ?y} math-quotient ?out)"],
+        vec![x, y, "(?x = ?z)", "([?z ?y] math-quotient ?out)"],
         vec![
             x,
             y,
-            "({:of ?x :by ?x} math-quotient ?one)",
-            "({:of ?one :by ?y} math-quotient ?out)",
+            "([?x ?x] math-quotient ?one)",
+            "([?one ?y] math-quotient ?out)",
         ],
     ] {
         for turn in 0..premises.len() {

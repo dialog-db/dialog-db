@@ -20,6 +20,7 @@ use super::{
     Part, above, determined, entry, fixes, is_entity, members_beside, names, reach, read_parts,
 };
 use crate::Syntax;
+use crate::phase::ranked::place_of;
 
 /// What a part reads, and what tells its rows apart.
 #[derive(Clone, Debug, Default)]
@@ -837,7 +838,12 @@ impl<'a> Ways<'a> {
                 known.extend(tells[part].iter().cloned());
             }
             let one = determined(&known, self.premises);
-            let entities = own.iter().filter(|name| is_entity(self.premises, name));
+            // A case is an entity to the engine, and a row in the order of its
+            // place is of what has it, as one in the order of a number is.
+            let places = own.iter().filter_map(|name| place_of(self.premises, name));
+            let placed: BTreeSet<String> = places.collect();
+            let things = own.iter().filter(|name| !placed.contains(*name));
+            let entities = things.filter(|name| is_entity(self.premises, name));
             let entities = known.iter().chain(entities).cloned().collect();
             let settled = determined(&entities, self.premises);
             let mut shows = own.clone();

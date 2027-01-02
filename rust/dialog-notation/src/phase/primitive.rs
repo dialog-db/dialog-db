@@ -18,9 +18,11 @@
 //! constraint ::= (term name term)
 //! ```
 //!
-//! A read's layer `_` is every layer, one value elected across them: a
-//! premise an author writes `:in _`. One written with no layer reads the
-//! primary, `:memory`.
+//! A read's layer `_` is every layer, one value elected across them, which
+//! rules stored by 0.5 and by builds before 0.6 hold. No premise an author
+//! writes by a relation's name says it: one written `:in _` reads each
+//! layer's value, as `?name` does where nothing else names the variable, and
+//! one written with no layer reads the primary, `:memory`.
 //!
 //! `{:domain :app.list.item :name ?k}` is an entry of a keyed
 //! collection (the first of the two spellings the chapter proposes;
@@ -36,7 +38,7 @@ use crate::syntax::{Parameters, Syntax};
 use crate::written::Path;
 
 use super::core::{Core, Kind, Member};
-use super::{Refusal, apply, formula_parts, member, set};
+use super::{Refusal, formula_parts, member, set};
 
 /// How a fact's claims are read or written: the relation, by reference.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -291,10 +293,11 @@ pub enum Premise {
         /// The term on the right.
         right: Syntax,
     },
-    /// A type standing alone, `(text ?x)`: the value is of the type.
+    /// A type standing alone, `(text ?x)` or `(#[:open :done] ?x)`: the value
+    /// is of the type.
     Type {
-        /// The type word.
-        kind: String,
+        /// The type as it is written: a word, or a choice by its cases.
+        kind: Syntax,
         /// The term.
         of: Syntax,
     },
@@ -344,7 +347,13 @@ impl Premise {
                 output,
             } => triple(input, name, output),
             Premise::Constraint { left, name, right } => triple(left, name, right),
-            Premise::Type { kind, of } => apply(kind, vec![of.clone()]),
+            Premise::Type { kind, of } => Syntax::Application(
+                Box::new(kind.clone()),
+                Parameters {
+                    items: vec![of.clone()],
+                    terms: Default::default(),
+                },
+            ),
         }
     }
 
@@ -353,9 +362,15 @@ impl Premise {
         if let Some(fact) = Fact::read(written)? {
             return Ok(Premise::Fact(Box::new(fact)));
         }
+        if let (Some((_, of)), Syntax::Application(kind, _)) = (super::listing(written), written) {
+            return Ok(Premise::Type {
+                kind: (**kind).clone(),
+                of: of.clone(),
+            });
+        }
         if let Some((kind, of)) = super::typed(written) {
             return Ok(Premise::Type {
-                kind: kind.to_string(),
+                kind: Syntax::Reference(kind.to_string()),
                 of: of.clone(),
             });
         }

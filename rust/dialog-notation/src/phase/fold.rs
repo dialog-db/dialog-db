@@ -174,34 +174,54 @@ pub(crate) fn named(
 /// as written ([`relation`]). Gives each domain renamed and what it is
 /// renamed to. A rule that does not compile keeps its name: its form is
 /// refused where it is compiled.
+///
+/// A fold may read another, the number of those as old as `?top`, the
+/// greatest age. Its name is made from what it reads, so the one it reads is
+/// renamed before it, and in it.
 pub(crate) fn renamed_by_rule(laid: &mut [Syntax]) -> Vec<(String, String)> {
+    let mut names: Vec<(usize, String)> = (laid.iter().enumerate())
+        .filter_map(|(at, tree)| Some((at, domains(tree)?.0)))
+        .collect();
     let mut renamed = Vec::new();
-    for tree in laid.iter_mut() {
-        let steps = super::compile::compiled_with(
-            tree,
-            &Default::default(),
-            crate::phase::compile::Lowers::Now,
-        );
-        let Some(crate::Step::Deduce(rule)) = steps.ok().and_then(|steps| steps.into_iter().next())
-        else {
+    while !names.is_empty() {
+        // Two that read each other are no fold the branch takes: either first.
+        let reads_none = |(at, own): &(usize, String)| {
+            !names
+                .iter()
+                .any(|(_, other)| other != own && reads_domain(&laid[*at], other))
+        };
+        let next = names.iter().position(reads_none).unwrap_or_default();
+        let (at, _) = names.remove(next);
+        let Some((from, to)) = domains(&laid[at]) else {
             continue;
         };
-        let concluded = rule
-            .concluded()
-            .first()
-            .map(|field| field.the().to_string())
-            .filter(|the| is_folded(the));
-        let Some((from, to)) = concluded.zip(dialog_query::notation::fold::name(&rule)) else {
-            continue;
-        };
-        let domain = |the: &str| the.split_once('/').map(|(domain, _)| domain.to_string());
-        let Some((from, to)) = domain(&from).zip(domain(&to)) else {
-            continue;
-        };
-        *tree = redomained(std::mem::replace(tree, Syntax::Blank), &from, &to);
+        for tree in laid.iter_mut() {
+            *tree = redomained(std::mem::replace(tree, Syntax::Blank), &from, &to);
+        }
         renamed.push((from, to));
     }
     renamed
+}
+
+/// The domain of the relation the fold `tree` is concludes, and the one it is
+/// stored under. `None` for a rule that is no fold, or does not compile.
+fn domains(tree: &Syntax) -> Option<(String, String)> {
+    let lowers = crate::phase::compile::Lowers::Now;
+    let steps = super::compile::compiled_with(tree, &Default::default(), lowers).ok()?;
+    let crate::Step::Deduce(rule) = steps.into_iter().next()? else {
+        return None;
+    };
+    let from = (rule.concluded().first())
+        .map(|field| field.the().to_string())
+        .filter(|the| is_folded(the))?;
+    let to = dialog_query::notation::fold::name(&rule)?;
+    let domain = |the: &str| the.split_once('/').map(|(domain, _)| domain.to_string());
+    domain(&from).zip(domain(&to))
+}
+
+/// Whether `tree` names a relation of `domain`.
+fn reads_domain(tree: &Syntax, domain: &str) -> bool {
+    redomained(tree.clone(), domain, "") != *tree
 }
 
 /// `tree` with each fold in `renamed` read by the name it is stored
@@ -414,7 +434,7 @@ fn folds(premise: &Syntax) -> bool {
 /// members of the `:when` set of a `deduce` or an `induce` written as a
 /// map.
 #[derive(Clone, Copy)]
-enum Premises {
+pub(super) enum Premises {
     Items(usize),
     When,
     /// Those of a rule that writes, `(rule premise… (assert FACT))`: every
@@ -424,9 +444,9 @@ enum Premises {
 
 /// The parts of a rule that writes: its premises, each with its place, and the
 /// others.
-type Parted<'a> = (Vec<(usize, &'a Syntax)>, Vec<&'a Syntax>);
+pub(super) type Parted<'a> = (Vec<(usize, &'a Syntax)>, Vec<&'a Syntax>);
 
-fn before_writes(items: &[Syntax]) -> Parted<'_> {
+pub(super) fn before_writes(items: &[Syntax]) -> Parted<'_> {
     let (mut premises, mut others) = (Vec::new(), Vec::new());
     let mut items = items.iter().enumerate();
     while let Some((at, item)) = items.next() {
@@ -442,7 +462,7 @@ fn before_writes(items: &[Syntax]) -> Parted<'_> {
     (premises, others)
 }
 
-fn premises_of(tree: &Syntax, display: &dyn Fn(&str) -> bool) -> Option<Premises> {
+pub(super) fn premises_of(tree: &Syntax, display: &dyn Fn(&str) -> bool) -> Option<Premises> {
     let operand = tree.operand()?;
     match tree.applies()? {
         "select" => Some(Premises::Items(usize::from(
@@ -487,7 +507,7 @@ fn when(operand: &crate::syntax::Parameters) -> Option<&Syntax> {
 }
 
 /// The `:when` of `operand`, to be replaced ([`when`]).
-fn when_mut(operand: &mut crate::syntax::Parameters) -> Option<&mut Syntax> {
+pub(super) fn when_mut(operand: &mut crate::syntax::Parameters) -> Option<&mut Syntax> {
     if operand.terms.contains_key("when") {
         return operand.terms.get_mut("when");
     }
@@ -731,6 +751,8 @@ pub(crate) fn lift(
         path.extend(places.get(index).map(|at| Segment::Item(*at)));
         path
     };
+    let mut mentioned = Vec::new();
+    tree.variables(&mut mentioned);
     let mut lifted = Lifted {
         tree: Syntax::Blank,
         claims: Vec::new(),
@@ -799,8 +821,15 @@ pub(crate) fn lift(
                     kept.push(member.clone());
                     continue;
                 }
-                let folding = folding(member, &others, relations, &mut lifted, &mut binding)
-                    .map_err(refuse)?;
+                let folding = folding(
+                    member,
+                    &others,
+                    relations,
+                    &mut lifted,
+                    &mut binding,
+                    &mentioned,
+                )
+                .map_err(refuse)?;
                 if !folding.grouped {
                     kept.push(folding.read(&folding.out).map_err(refuse)?);
                     continue;
@@ -828,8 +857,15 @@ pub(crate) fn lift(
             premises.push(elected(premise));
             continue;
         }
-        let folding =
-            folding(premise, &others, relations, &mut lifted, &mut binding).map_err(refuse)?;
+        let folding = folding(
+            premise,
+            &others,
+            relations,
+            &mut lifted,
+            &mut binding,
+            &mentioned,
+        )
+        .map_err(refuse)?;
         // A select's first part reports: a fold there is reported as the
         // value the premises bind, so its read is a premise as any
         // other's is.
@@ -965,7 +1001,9 @@ impl Folding {
     /// The read of the fold's relation binding `into`, a subject with no
     /// value left out.
     fn read(&self, into: &str) -> Result<Syntax, Error> {
-        parsed(&format!("({} :{} ?{into})", self.subject, self.folded))
+        let read = parsed(&format!("(?s :{} ?o)", self.folded))?;
+        let read = placed(read, "s", &self.subject);
+        Ok(placed(read, "o", &Syntax::Variable(into.to_string())))
     }
 
     /// The premises binding `into` to the fold of a group, its identity
@@ -998,7 +1036,7 @@ impl Folding {
             self.folded
         ))?));
         premises.push(author(parsed(&format!(
-            "({{:source ?h :fallback {fallback}}} coalesce ?o)"
+            "({{:value ?h :default {fallback}}} coalesce ?o)"
         ))?));
         Ok(premises)
     }
@@ -1020,13 +1058,15 @@ fn unless_folding(premise: &Syntax) -> Option<&[Syntax]> {
 
 /// The fold `premise` reads, checked against the premises `others` beside
 /// it, its claim and rule added to `lifted` once, and the variable it
-/// binds to `binding`. One naming no layer reads `:in :memory`.
+/// binds to `binding`. One naming no layer reads `:in :memory`. `mentioned` is each
+/// variable of the form `premise` is in, as often as the form names it.
 fn folding(
     premise: &Syntax,
     others: &[&Syntax],
     relations: &Relations,
     lifted: &mut Lifted,
     binding: &mut Vec<(String, Syntax)>,
+    mentioned: &[String],
 ) -> Result<Folding, Error> {
     let Some((Some(subject), relation_name, value)) = fact_parts(premise) else {
         return Err(Error::Refused(format!(
@@ -1103,7 +1143,15 @@ fn folding(
         other => other,
     };
     let memory = super::keyword(crate::primitive::MEMORY);
-    let layer = applied_layer(premise).unwrap_or(&memory);
+    let layer = match applied_layer(premise) {
+        // A layer nothing else names is any, as `_` is.
+        Some(Syntax::Variable(name))
+            if mentioned.iter().filter(|other| *other == name).count() == 1 =>
+        {
+            &Syntax::Blank
+        }
+        layer => layer.unwrap_or(&memory),
+    };
     if let Syntax::Variable(name) = layer {
         return Err(Error::Unsupported(format!(
             "{premise} folds what it reads in the layer ?{name}: a fold reads in a layer \

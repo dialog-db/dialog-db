@@ -42,6 +42,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use dialog_query::type_system::Primitive;
+use dialog_query::types::Type as ValueType;
+
 use crate::Error;
 use crate::syntax::{Parameters, Syntax, WHILE};
 use crate::view::shape::ShapeError;
@@ -686,6 +689,54 @@ pub(crate) enum Bound {
 }
 
 impl Bound {
+    /// The engine's types a value of it may be of. `None` where the check
+    /// cannot tell.
+    fn kinds(&self) -> Option<Primitive> {
+        let all = |each: Vec<Option<Primitive>>| {
+            let mut told = each.into_iter().flatten();
+            let first = told.next()?;
+            told.try_fold(first, Primitive::meet_values)
+        };
+        match self {
+            Bound::Typed(kind) => {
+                let kind = crate::compile::kind_of(kind).ok()?;
+                Some(kind.primitive_part().required())
+            }
+            Bound::Set => None,
+            Bound::Number => Some(Primitive::NUMBERS),
+            Bound::Float => Some(Primitive::singleton(ValueType::Float)),
+            Bound::All(kinds) => {
+                let typed = |kind: &Type| Bound::Typed(kind.clone()).kinds();
+                all(kinds.iter().map(typed).collect())
+            }
+            Bound::Tied(each) => all(each.iter().map(Bound::kinds).collect()),
+            Bound::Written(Syntax::Constant(value)) => Some(value.data_type().into()),
+            Bound::Written(value) if super::is_symbol(value) => {
+                Some(Primitive::singleton(ValueType::Symbol))
+            }
+            Bound::Written(value) => super::typed_number(value).map(|_| Primitive::NUMBERS),
+        }
+    }
+
+    /// What it is, as a sentence says it of a value: `a number`, `an entity`.
+    fn named(&self) -> String {
+        let keyword = match self {
+            Bound::Typed(Type::Keyword | Type::Enum(_)) => true,
+            written => written.said() == "keyword",
+        };
+        let is = |kind| self.kinds() == Some(Primitive::singleton(kind));
+        let numbers = |kinds: Primitive| kinds.intersect(Primitive::NUMBERS) == Some(kinds);
+        match self.kinds() {
+            _ if keyword => "a keyword".into(),
+            Some(kinds) if numbers(kinds) => "a number".into(),
+            _ if is(ValueType::String) => "a text".into(),
+            _ if is(ValueType::Entity) => "an entity".into(),
+            _ if is(ValueType::Boolean) => "a boolean".into(),
+            _ if is(ValueType::Symbol) => "a symbol".into(),
+            _ => self.said(),
+        }
+    }
+
     /// What it is, as a refusal names it: a type as a claim writes it,
     /// or the kind of a value written out.
     pub(crate) fn said(&self) -> String {
@@ -982,10 +1033,68 @@ fn formula_result(
 pub(crate) fn number_type_made(name: &str) -> Option<&'static str> {
     match name {
         "math-floor" | "math-round" | "math-truncate" => Some("integer"),
-        "text-length" | "text-common-suffix-length" => Some("natural"),
+        "text-length" | "text-common-suffix-length" | "collection-length" => Some("natural"),
         "float-parse" => Some("float"),
         _ => None,
     }
+}
+
+/// Each comparison among `premises`, one under `unless` too, of two sides
+/// whose types are known and never ordered, a number and an entity: it holds
+/// of nothing, so a rule would answer nothing and an `unless` leave nothing
+/// out, and neither would say why ([`Error::Unordered`]).
+///
+/// Only the check of a text asks this. A stored rule that compares so runs,
+/// and matches nothing, as it did.
+pub(crate) fn never_ordered(premises: &[Syntax], relations: &Relations) -> Vec<(Syntax, Error)> {
+    let compared: Vec<(&Syntax, &Syntax)> = premises
+        .iter()
+        .flat_map(|premise| {
+            let unless = (premise.applies() == Some("unless")).then(|| premise.operand());
+            let forms = match unless.flatten() {
+                Some(operand) => operand.items.as_slice(),
+                None => std::slice::from_ref(premise),
+            };
+            forms.iter().map(move |form| (premise, form))
+        })
+        .filter(|(_, form)| matches!(formula_parts(form), Some((_, "<" | "<=" | ">" | ">=", _))))
+        .collect();
+    if compared.is_empty() {
+        return Vec::new();
+    }
+    let types = types_written(premises, relations);
+    let side = |term: &Syntax| match term {
+        Syntax::Variable(name) => types.get(name).cloned().or_else(|| {
+            // What a fact is of is an entity. A comparison, `(?x > 2)`, has
+            // the shape of a fact and is none: its name is no keyword.
+            let of = premises.iter().filter_map(|premise| {
+                let (of, relation, _) = fact_parts(premise)?;
+                relation.as_label().and(of)
+            });
+            (of.into_iter().any(|of| of == term)).then(|| Bound::Typed(Type::Word("entity".into())))
+        }),
+        Syntax::Blank => None,
+        written => Some(Bound::Written(written.clone())),
+    };
+    let mut found: Vec<(Syntax, Error)> = Vec::new();
+    for (premise, form) in compared {
+        let Some((left, _, right)) = formula_parts(form) else {
+            continue;
+        };
+        let (Some(one), Some(other)) = (side(left), side(right)) else {
+            continue;
+        };
+        let (Some(of), Some(with)) = (one.kinds(), other.kinds()) else {
+            continue;
+        };
+        if of.is_ordered_with(with) || found.iter().any(|(refused, _)| refused == premise) {
+            continue;
+        }
+        let said = |term: &Syntax, bound: &Bound| format!("{term} is {}", bound.named());
+        let error = Error::Unordered(form.to_string(), said(left, &one), said(right, &other));
+        found.push((premise.clone(), error));
+    }
+    found
 }
 
 /// Each formula among `premises`, one under `unless` too, whose result is a
@@ -1100,14 +1209,15 @@ enum Arithmetic {
 }
 
 /// The operands of an arithmetic formula's `input`, by the name of its
-/// slot, `of`, `with`.
+/// place in the list, or the name it is given by.
 fn operands(input: &Syntax) -> Vec<(Option<&str>, &Syntax)> {
     match input {
         Syntax::Map(entries) => entries
             .iter()
             .map(|(key, value)| (member(key), value))
             .collect(),
-        other => vec![(Some("of"), other)],
+        Syntax::Tuple(items) => [FIRST, SECOND].into_iter().map(Some).zip(items).collect(),
+        other => vec![(Some(FIRST), other)],
     }
 }
 
@@ -1307,12 +1417,12 @@ fn computed(
             .find(|(slot, _)| *slot == Some(wanted))
             .and_then(|(_, value)| Numeric::try_from((*value).clone()).ok())
     };
-    let of = slot("of")?;
+    let of = slot(FIRST)?;
     let result = match name {
-        "math-sum" => of.add(slot("with")?),
-        "math-difference" => of.subtract_signed(slot("subtract")?),
-        "math-product" => of.multiply(slot("times")?),
-        "math-modulo" => of.remainder(slot("by")?),
+        "math-sum" => of.add(slot(SECOND)?),
+        "math-difference" => of.subtract_signed(slot(SECOND)?),
+        "math-product" => of.multiply(slot(SECOND)?),
+        "math-modulo" => of.remainder(slot(SECOND)?),
         _ => None,
     }?;
     Some(result.into())
@@ -1334,7 +1444,7 @@ fn is_arithmetic(name: &str) -> bool {
 }
 
 /// Each arithmetic application `tree` holds, in the named-record relation
-/// form `({:of ?x :with 1} math-sum ?r)`, into `into` (or `negations`
+/// form `([?x 1] math-sum ?r)`, into `into` (or `negations`
 /// when under `unless`).
 fn applications(tree: &Syntax, negated: bool, into: &mut Vec<Syntax>, negations: &mut Vec<Syntax>) {
     fn walk(tree: &Syntax, negated: bool, into: &mut Vec<Syntax>, negations: &mut Vec<Syntax>) {
@@ -1621,7 +1731,7 @@ enum Read {
 /// its result a `float`; and a floor, a rounding or a truncation is the way from a
 /// number to an integer (`dialog_query::formula::math::Floor`), so its
 /// operand is of one type and its result an `integer`. What arithmetic
-/// makes and no claim reads, `?r` of `({:of ?x :with 1} math-sum ?r)` or
+/// makes and no claim reads, `?r` of `([?x 1] math-sum ?r)` or
 /// the term of infix inside infix, is of the type the arithmetic makes,
 /// and is read so by the arithmetic it flows into. `premises` and
 /// `types` are what must hold and the types they give.
@@ -2250,7 +2360,9 @@ fn shape_with<'a>(
     let Some((input, name, is)) = formula_parts(formula) else {
         return Ok(None);
     };
-    if !is_arithmetic(name) {
+    // What is no two values is refused as that, where it is compiled.
+    let unlisted = super::arguments::listed(name) && super::arguments::items(name, input).is_none();
+    if !is_arithmetic(name) || unlisted {
         return Ok(None);
     }
     let read = |term: &Syntax| match term {
@@ -2597,7 +2709,7 @@ fn misfit(
 /// equated to, `(?k = 1.5)` or `(1.5 = ?k)`, those that reach a variable
 /// it is equated to, `(?j = ?k)`, through as many renamings as there are,
 /// and those that reach the operands of an arithmetic formula making it,
-/// `({:of 0.5 :with 0.5} math-sum ?k)`: the engine types such a formula
+/// `([0.5 0.5] math-sum ?k)`: the engine types such a formula
 /// by its operands, not by the number it computes, so `0.5 + 0.5` is a
 /// float, as `1.5` is. `seen` are the variables already followed.
 fn written_into<'a>(
@@ -2948,14 +3060,18 @@ fn source_types(name: &str, output: &[(Syntax, Syntax)]) -> Vec<(String, Bound)>
         .collect()
 }
 
+/// The places of the arguments of a formula that takes them in a list.
+const FIRST: &str = "first";
+const SECOND: &str = "second";
+
 /// What a fold in a premise is read through holds, its value or its
-/// identity over an empty group (`super::fold`): what its `:source` does.
+/// identity over an empty group (`super::fold`): what its `:value` does.
 fn coalesced<'a>(input: &Syntax, types: &'a BTreeMap<String, Bound>) -> Option<&'a Bound> {
     let Syntax::Map(input) = input else {
         return None;
     };
     input.iter().find_map(|(key, value)| match value {
-        Syntax::Variable(source) if member(key) == Some("source") => types.get(source),
+        Syntax::Variable(source) if member(key) == Some("value") => types.get(source),
         _ => None,
     })
 }

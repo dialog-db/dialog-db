@@ -293,12 +293,6 @@ pub enum ShapeError {
          {0} has items and no keys: write it under a key, `{{:items {0}}}`"
     )]
     ListInRecord(String),
-    /// A set of rows beside other members of a set, `#{9 ... (distinct ?t)}`.
-    #[error(
-        "{0} beside other members: a set is either gathered or written out. Conclude {1} in a \
-         rule of its own, and add to what that holds, `#{{… ... ?held}}`"
-    )]
-    SetAmong(String, String),
     /// A fold where nothing works it out: as a row, `[... (distinct
     /// (count ?t))]`, or where a member holds a fold it does not gather
     /// ([`spread::Gather`]).
@@ -324,20 +318,20 @@ pub enum ShapeError {
     /// ?x)`, and outside markup their set, `(distinct ?x)` (the
     /// maintainer, 2026-12-13: "use either something like (max ?s) or
     /// (distinct ?s) … so you conform to singular relation"). A read `:in`
-    /// a free layer is many however it elects (R45): the layer is bound,
-    /// or read `:in _`.
+    /// a free layer, `_` or a variable nothing else binds, is many however it
+    /// elects (R45): the layer is named, or bound.
     #[error(
-        "the relation holds one value a subject, and ?{0} can take several for one subject: \
+        "?{0} can take several values for one subject, and the relation is written as one. To keep \
+         each of them, a rule writes the relation with a star, `:my/relation*`. To keep one, \
          name the greatest or the least of them, `(?one = (max ?{0}))` or `(?one = (min ?{0}))`, \
          and show that, or conclude it in a rule's head, `(max ?{0})` or `(min ?{0})`; \
          read ?{0} of the \
          relation named with no `*`, for its last value; show each as a row of a spread, in markup an \
          element a row, `[:ul ... (distinct [:li ?{0}])]`, and elsewhere `[... (distinct ?{0})]`; or \
          gather them into one value, how many there are, `(count ?{0})`, or outside markup \
-         their set, `(distinct ?{0})`. Where ?{0} is read `:in` a layer nothing else binds, \
-         it is read in every layer, one value a layer, elected or not: bind the layer by \
-         another premise to read that layer's, or read it `:in _` for one value elected \
-         across every layer"
+         their set, `(distinct ?{0})`. Where ?{0} is read `:in _`, or `:in` a \
+         variable nothing else binds, it is read in every layer, one value a layer: name the \
+         layer, `:in :session`, or bind it by another premise, to read that layer's"
     )]
     Undetermined(String),
     /// An entry of a keyed collection holding one value a key whose value,
@@ -346,13 +340,14 @@ pub enum ShapeError {
     /// `(distinct ?x)`, in the head or where it is read, so the message
     /// names them only where a plain relation does.
     #[error(
-        "the collection holds one value a key, and ?{0} can take several for one entry of one \
-         subject: read ?{0} of a relation named with no `*`, for its last value, or of a \
+        "?{0} can take several values for one key of one subject, and the collection is written as \
+         one value a key. To keep each of them, a rule writes the collection with a star, \
+         `:my/collection*`. To keep one, read ?{0} of a relation named with no `*`, for its last value, or of a \
          collection named with no `*`, at the key the head writes; or conclude one of them, \
          `(max ?{0})` or `(min ?{0})`, how many there are, `(count ?{0})`, or their set, \
-         `(distinct ?{0})`, in the head of a rule of their own, and read that. Where ?{0} is read `:in` a layer nothing else binds, it is read in every layer, \
-         one value a layer: bind the layer by another premise to read that layer's, or read it \
-         `:in _` for one value elected across every layer"
+         `(distinct ?{0})`, in the head of a rule of their own, and read that. Where ?{0} is read `:in _`, or `:in` a \
+         variable nothing else binds, it is read in every layer, one value a layer: name the \
+         layer, `:in :session`, or bind it by another premise, to read that layer's"
     )]
     UndeterminedEntry(String),
     /// A spread in a view's markup whose row is no element, the spread
@@ -650,7 +645,6 @@ impl ShapeError {
                 row: say(&row),
             },
             ShapeError::ListInRecord(list) => ShapeError::ListInRecord(say(&list)),
-            ShapeError::SetAmong(said, set) => ShapeError::SetAmong(say(&said), say(&set)),
             ShapeError::Ordered(repeat) => ShapeError::Ordered(say(&repeat)),
             ShapeError::Listed(why) => ShapeError::Listed(say(&why)),
             ShapeError::Folded {
@@ -2138,7 +2132,7 @@ pub(super) fn authored(event: &Syntax) -> Syntax {
 }
 
 /// The variables of `tree`, each once, in the order written.
-pub(super) fn names(tree: &Syntax) -> Vec<String> {
+pub(crate) fn names(tree: &Syntax) -> Vec<String> {
     let mut found = Vec::new();
     tree.variables(&mut found);
     let mut seen = BTreeSet::new();
@@ -2882,10 +2876,14 @@ pub(crate) fn selected(tree: &Syntax) -> Option<Read<'_>> {
     read_of(read)
 }
 
-/// Whether a read `:in` `layer` finds what is concluded: one of every
-/// layer, or of the primary, which a read naming no layer is.
+/// Whether a read `:in` `layer` finds what is concluded: one of any
+/// layer, `_` under whichever name it has, or of the primary, which a read
+/// naming no layer is.
 fn everywhere(layer: &Syntax) -> bool {
-    *layer == Syntax::Blank || layer.as_label() == Some(crate::primitive::MEMORY)
+    let unwritten = |name: &String| crate::syntax::unwritten(name);
+    *layer == Syntax::Blank
+        || matches!(layer, Syntax::Variable(name) if unwritten(name))
+        || layer.as_label() == Some(crate::primitive::MEMORY)
 }
 
 /// `premise` as an author writes it, `(?t :todo/card ?card)`, and not as
@@ -4104,6 +4102,14 @@ fn fixes(premise: &Syntax, fixed: &BTreeSet<String>) -> Vec<String> {
             return inputs;
         }
     }
+    // A choice has each case in one place, and a place has one case.
+    if let Some((place, of, _)) = crate::phase::ranked::placed(premise) {
+        let given = |name: &str| fixed.contains(name);
+        return match given(place) || given(of) {
+            true => vec![place.to_string(), of.to_string()],
+            false => Vec::new(),
+        };
+    }
     if let Syntax::Application(operator, operand) = premise
         && matches!(&**operator, Syntax::Constant(Value::Entity(_)))
         && let Some(output) = operand.terms.get("is")
@@ -4126,7 +4132,7 @@ fn fixes(premise: &Syntax, fixed: &BTreeSet<String>) -> Vec<String> {
 
 /// What `premises` determine from `fixed`: `fixed`, and every variable
 /// a premise fixes from them, again until nothing more is fixed.
-pub(super) fn determined(fixed: &BTreeSet<String>, premises: &[Syntax]) -> BTreeSet<String> {
+pub(crate) fn determined(fixed: &BTreeSet<String>, premises: &[Syntax]) -> BTreeSet<String> {
     let mut fixed = fixed.clone();
     loop {
         let before = fixed.len();
@@ -4141,77 +4147,28 @@ pub(super) fn determined(fixed: &BTreeSet<String>, premises: &[Syntax]) -> BTree
     }
 }
 
-/// The first variable of `value`, which a rule writes under a name with no
-/// star, that a star among `premises` gives several values of once what is
-/// `given` is known: the subject written, and what the command that fires the
-/// rule brings.
-///
-/// It asks less than [`undetermined`] does of a head. A read of one value is
-/// taken for one row, though nothing says so where its subject is `_` or is
-/// found by its value: who is asking, `(_ :grocery/user ?who :in :session)`,
-/// and the neighbour a thing is moved past are read so, and are one. What a
-/// starred read or a source of rows gives is several, and so is what is found
-/// or worked out of it.
-pub(crate) fn starred(given: &[&Syntax], value: &Syntax, premises: &[Syntax]) -> Option<String> {
-    if folded(value).is_some() {
-        return None;
-    }
-    let mut fixed: BTreeSet<String> = given.iter().flat_map(|tree| names(tree)).collect();
-    for premise in premises {
-        if let Some((_, Syntax::Blank, term)) = read_parts(premise)
-            && one(term, &fixed)
-        {
-            fixed.extend(names(term));
-        }
-    }
-    loop {
-        fixed = determined(&fixed, premises);
-        let mut several = BTreeSet::new();
-        loop {
-            let before = several.len();
-            for premise in premises {
-                let found = names(premise);
-                let rows = match read_parts(premise) {
-                    // What a read gathers of all its values is one.
-                    Some((_, _, term)) => {
-                        let gathers = |(fold, _)| names(fold) == names(term);
-                        !one(term, &fixed) && !folded(term).is_some_and(gathers)
-                    }
-                    None => source(premise),
-                };
-                if rows || !ranks(premise) && found.iter().any(|name| several.contains(name)) {
-                    several.extend(found.into_iter().filter(|name| !fixed.contains(name)));
-                }
-            }
-            if several.len() == before {
-                break;
-            }
-        }
-        let known: Vec<String> = (premises.iter())
-            .filter(|premise| read_parts(premise).is_some())
-            .flat_map(names)
-            .filter(|name| !fixed.contains(name) && !several.contains(name))
-            .collect();
-        if known.is_empty() {
-            return names(value).into_iter().find(|name| several.contains(name));
-        }
-        fixed.extend(known);
-    }
-}
-
-/// Whether `premise` ranks one value against another, `(?at < 10)`, which says
-/// nothing of how many there are of either.
-fn ranks(premise: &Syntax) -> bool {
-    matches!(premise.applies(), Some("<" | "<=" | ">" | ">="))
-}
-
-/// Whether `premise` reads a source of rows ([`crate::compile::cells`]).
-fn source(premise: &Syntax) -> bool {
-    let Syntax::Application(operator, _) = premise else {
-        return false;
+/// The values that `premises` read under a plain name of any entity, `_`, which
+/// a rule that writes takes for one: who is asking,
+/// `(_ :grocery/user ?who :in :session)`, is read so. Nothing in the text says
+/// that one entity has it, so a deduction is not given them. A variable that
+/// nothing else names, in `premises` or `beside` them, says what `_` does, and
+/// is stored as it.
+pub(crate) fn of_any<'a>(premises: &'a [Syntax], beside: &[String]) -> Vec<&'a Syntax> {
+    let mut named = beside.to_vec();
+    premises
+        .iter()
+        .for_each(|premise| premise.variables(&mut named));
+    let any = |subject: &Syntax| match subject {
+        Syntax::Blank => true,
+        Syntax::Variable(name) => named.iter().filter(|named| *named == name).count() == 1,
+        _ => false,
     };
-    let name = operator.as_label();
-    name.is_some_and(|name| crate::compile::cells(name).is_some())
+    let known = BTreeSet::new();
+    (premises.iter())
+        .filter_map(read_parts)
+        .filter(|(_, subject, term)| any(subject) && one(term, &known))
+        .map(|(_, _, term)| term)
+        .collect()
 }
 
 /// The first variable of `value`, the head value of a rule of a relation
@@ -4248,11 +4205,134 @@ fn bare(tree: &Syntax, into: &mut Vec<String>) {
         Syntax::Tuple(items) => items.iter().for_each(|item| bare(item, into)),
         form if crate::phase::is_data(form) => form.variables(into),
         list if spread::is_ordered(list) => {}
+        // What says a type, `(text ?title)`, or that there may be none,
+        // `(option ?title)`, says nothing of how many.
         form => {
-            if let Some(held) = crate::pattern::rest_of(form) {
+            let typed = crate::phase::written_type(form).map(|(_, held)| held);
+            let held = typed.or_else(|| crate::phase::option(form));
+            if let Some(held) = held.or_else(|| crate::pattern::rest_of(form)) {
                 bare(held, into);
             }
         }
+    }
+}
+
+/// What a head gathers, `(count ?x)`.
+pub(crate) struct Gathered {
+    /// How: `count`, `distinct`, `list`, `max` or `min`.
+    pub word: String,
+    /// What is gathered, as it is said: of a record chosen by a field of it, the
+    /// field.
+    pub of: Syntax,
+    /// The variables of all that is gathered.
+    pub names: Vec<String>,
+    /// The variables that stand beside it, for each of which it is gathered: in
+    /// what the head says, and in each row of a spread it is in. None of a
+    /// greatest or a least, which chooses the whole it stands in.
+    pub beside: BTreeSet<String>,
+}
+
+/// Each gather `value`, what a head says, holds.
+pub(crate) fn gathers_of(value: &Syntax) -> Vec<Gathered> {
+    let mut found = Vec::new();
+    // One whose spreads are no spreads is refused as that, where it is laid out.
+    if let Ok(value) = spread::collapsed(value) {
+        gathers_in(&value, &BTreeSet::from_iter(beside(&value)), &mut found);
+    }
+    found
+}
+
+fn gathers_in(tree: &Syntax, shown: &BTreeSet<String>, into: &mut Vec<Gathered>) {
+    if let Some((word, of)) = gather_of(tree) {
+        into.push(Gathered {
+            word: word.to_string(),
+            of: match crate::primitive::listed(tree) {
+                Some((Syntax::Map(_), by)) => by.clone(),
+                _ => of.clone(),
+            },
+            names: names(of),
+            beside: match word {
+                "max" | "min" => BTreeSet::new(),
+                _ => shown.clone(),
+            },
+        });
+        return;
+    }
+    if let Some((row, key)) = spread::parts(tree) {
+        // `[... (distinct ?tag)]` and `(list ?tag :by ?at)` are all gathered and
+        // nothing else, as a set is.
+        if let Syntax::Variable(_) = row {
+            let mut names = names(row);
+            names.extend(key.map(str::to_string));
+            return into.push(Gathered {
+                word: key.map_or(DISTINCT, |_| LIST).to_string(),
+                of: row.clone(),
+                names,
+                beside: shown.clone(),
+            });
+        }
+        let mut shown = shown.clone();
+        shown.extend(key.map(str::to_string));
+        shown.extend(beside(row));
+        return gathers_in(row, &shown, into);
+    }
+    match tree {
+        form if crate::phase::is_data(form) => {}
+        Syntax::Application(_, operand) => {
+            let held = operand.items.iter().chain(operand.terms.values());
+            held.for_each(|held| gathers_in(held, shown, into));
+        }
+        Syntax::Map(entries) => entries
+            .iter()
+            .for_each(|(_, value)| gathers_in(value, shown, into)),
+        Syntax::Tuple(items) => {
+            // Among others, `[:main [:h1 ?title] ... (distinct ?list)]`, a repeat of
+            // one is how a part is there or not.
+            let alone = items.len() == 1;
+            let part = |item: &&Syntax| {
+                let bare = |(row, _): (&Syntax, _)| matches!(row, Syntax::Variable(_));
+                alone || gather_of(item).is_some() || !spread::parts(item).is_some_and(bare)
+            };
+            let parts = items.iter().filter(part);
+            parts.for_each(|item| gathers_in(item, shown, into));
+        }
+        _ => {}
+    }
+}
+
+/// The word and what is gathered of `tree`, a gather as it is written or as
+/// the node it is read as.
+fn gather_of(tree: &Syntax) -> Option<(&str, &Syntax)> {
+    let Syntax::Application(_, operand) = tree else {
+        return None;
+    };
+    let word = match spread::Gather::of(tree) {
+        Some(gather) => gather.word(),
+        None => tree.applies()?,
+    };
+    let of = match (word, operand.items.as_slice()) {
+        ("max" | "min", _) => crate::primitive::picked(tree)?,
+        ("count" | DISTINCT, [of]) if operand.terms.is_empty() => of,
+        _ => return None,
+    };
+    Some((word, of))
+}
+
+/// The variables `tree` shows outside what it gathers and its spreads.
+fn beside(tree: &Syntax) -> Vec<String> {
+    if gather_of(tree).is_some() || spread::is_rows(tree) {
+        return Vec::new();
+    }
+    match tree {
+        Syntax::Application(_, operand) if !crate::phase::is_data(tree) => {
+            let held = operand.items.iter().chain(operand.terms.values());
+            held.flat_map(beside).collect()
+        }
+        Syntax::Map(entries) => (entries.iter())
+            .flat_map(|(key, value)| names(key).into_iter().chain(beside(value)))
+            .collect(),
+        Syntax::Tuple(items) => items.iter().flat_map(beside).collect(),
+        other => names(other),
     }
 }
 
@@ -4781,6 +4861,14 @@ fn told(
                     && own(&key.to_string())
                     && !fixed.contains(key)
                     && !is_entity(&line_reads, key) =>
+            {
+                vec![key.to_string()]
+            }
+            // The place of a case in its choice is as much the row's as the case.
+            Some(key)
+                if !introduces
+                    && crate::phase::ranked::place_of(&parts[at].premises, key)
+                        .is_some_and(|case| own(&case) && !fixed.contains(&case)) =>
             {
                 vec![key.to_string()]
             }

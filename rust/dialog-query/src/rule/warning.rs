@@ -2,6 +2,9 @@
 //!
 //! An `unless` asks for a value that is none of the type it reads, and a
 //! `coalesce` that falls back to its own source has nothing to fall back to.
+//! A rule that writes one value under a name and finds several for one entity
+//! leaves those beyond the last stored, and one that counts what it finds one
+//! of says `1` ([`several`]).
 //! Such a rule means something and runs, so a replica holding one says so
 //! (`dialog.rule/warning`) and sets nothing aside.
 //!
@@ -21,6 +24,10 @@ use crate::proposition::Proposition;
 use crate::{Term, Type};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{Display, Error as FmtError, Formatter, Result as FmtResult};
+
+mod several;
+
+pub use several::{GathersOne, SeveralWritten};
 
 /// A read under `unless` of a value the body ties down: a constant written
 /// into it, or a variable an equality ties to one.
@@ -143,6 +150,10 @@ pub enum Warning {
     Mistyped(Mistyped),
     /// A `coalesce` with no value to fall back to.
     EmptyFallback(EmptyFallback),
+    /// A relation written as one value that the rule may find several of.
+    SeveralWritten(SeveralWritten),
+    /// A gather that has one value to gather.
+    GathersOne(GathersOne),
 }
 
 impl Display for Warning {
@@ -150,6 +161,8 @@ impl Display for Warning {
         match self {
             Warning::Mistyped(why) => Display::fmt(why, f),
             Warning::EmptyFallback(why) => Display::fmt(why, f),
+            Warning::SeveralWritten(why) => Display::fmt(why, f),
+            Warning::GathersOne(why) => Display::fmt(why, f),
         }
     }
 }

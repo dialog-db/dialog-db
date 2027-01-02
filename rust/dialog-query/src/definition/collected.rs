@@ -13,7 +13,7 @@
 //! (deduce {:when #{(?0 :list/item ?2) (?at = [?2])}
 //!          :assert #{(?0 :<step> (list ?2 :by ?at))}})
 //! (deduce {:when #{(?0 :list/name ?1)
-//!                  (?0 :<step> (option ?held)) ({:source ?held :fallback []} coalesce ?3)}
+//!                  (?0 :<step> (option ?held)) ({:value ?held :default []} coalesce ?3)}
 //!          :assert #{(?0 :app/page {:name ?1 :items [... ?3]})}})
 //! ```
 //!
@@ -257,8 +257,8 @@ impl Steps {
     fn or(&mut self, source: Term, fallback: Shape, gives: Term) -> Member {
         Member::Holds(Premise::Formula(Formula {
             input: record(vec![
-                (text("source"), Shape::Term(source)),
-                (text("fallback"), fallback),
+                (text("value"), Shape::Term(source)),
+                (text("default"), fallback),
             ]),
             name: "dialog/coalesce".into(),
             output: Shape::Term(gives),
@@ -323,8 +323,8 @@ impl Steps {
         let (word, fold) = match held.into {
             Collection::Count => ("count", Fold::Count(row)),
             Collection::Distinct => ("distinct", Fold::Distinct(row)),
-            Collection::Max => ("max", pick(true, row)),
-            Collection::Min => ("min", pick(false, row)),
+            Collection::Max => ("max", pick(true, row, &held.order)),
+            Collection::Min => ("min", pick(false, row, &held.order)),
             Collection::List | Collection::First => {
                 let by = self.told(&held.order, &held.when, &mut when);
                 let by = self.named(by, &mut when);
@@ -436,11 +436,11 @@ impl Steps {
 }
 
 /// The greatest or the least of `of`, ranked by itself.
-fn pick(greatest: bool, of: Term) -> Fold {
+fn pick(greatest: bool, of: Term, order: &[Term]) -> Fold {
     Fold::Pick {
         greatest,
         of,
-        by: None,
+        by: order.first().cloned(),
         fits: None,
     }
 }

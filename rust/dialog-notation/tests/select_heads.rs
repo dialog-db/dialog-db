@@ -82,7 +82,7 @@ async fn it_fills_a_record_or_a_list_for_each_answer() -> Result<()> {
             &[r#"{:a [1 "Rye" {:b item:2}] :s #{"Rye"} :k true}"#],
         ),
         (
-            "(select {:x ?x} (item:1 :g/pos ?p) ({:of ?p :with 1} math-sum ?x))",
+            "(select {:x ?x} (item:1 :g/pos ?p) ([?p 1] math-sum ?x))",
             &["{:x 3}"],
         ),
         (r#"(select {:i ?i} (?i :g/name "Zed"))"#, &[]),
@@ -167,7 +167,7 @@ async fn it_shows_and_asks_what_a_condition_counts() -> Result<()> {
         // One more gathers in the head, of what the condition does not count.
         (
             "(select [?i ?c (distinct ?p)]
-               (?i :g/name _) (?i :g/tag* ?t) (?c = (count ?t)) (?c < 2) (?i :g/pos ?p))",
+               (?i :g/name _) (?i :g/tag* ?t) (?c = (count ?t)) (?c < 2) (?i :g/pos* ?p))",
             &["[item:1 1 #{2}]", "[item:3 0 #{3}]", "[item:4 0 #{3}]"],
         ),
         (
@@ -352,9 +352,9 @@ async fn it_refuses_a_fact_with_premises_showing_what_to_write() -> Result<()> {
             2,
         ),
         (
-            "(select (?i :out/row {:n (count ?t) :m (max ?p)}) (?i :g/pos (option ?p)) \
+            "(select (?i :out/row {:n (count ?t) :m (max ?p)}) (?i :g/pos* (option ?p)) \
              (?i :g/name _) (?i :g/tag* ?t))",
-            "(select {:i ?i :row {:n (count ?t) :m (max ?p)}} (?i :g/pos ?p) (?i :g/name _) \
+            "(select {:i ?i :row {:n (count ?t) :m (max ?p)}} (?i :g/pos* ?p) (?i :g/name _) \
              (?i :g/tag* ?t))",
             4,
         ),
@@ -461,7 +461,7 @@ async fn it_keeps_what_two_selects_gather_apart() -> Result<()> {
         ("[... (distinct ?x)]", r#"["a" "b"]"#, r#"["Rye"]"#),
     ] {
         let asks = |read: &str| format!("(select [?i {word}] (?i :g/pos 1) (?i {read} ?x))");
-        let both = [(asks(":g/tag*"), tags), (asks(":g/name"), names)];
+        let both = [(asks(":g/tag*"), tags), (asks(":g/name*"), names)];
         let both = both.map(|(select, held)| (select, format!("[item:2 {held}]")));
         let mut notebook = held().await?;
         let live = Live::new(notebook.branch.clone());

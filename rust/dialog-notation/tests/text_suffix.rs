@@ -25,11 +25,11 @@ const PEOPLE: &str = r#"
   (?p :person/name ?name) (?p :person/key ?mine)
   (?other :person/name ?name) (?other :person/key ?theirs)
   (unless (?mine = ?theirs))
-  ({:of ?mine :with ?theirs} text-common-suffix-length ?n))
+  ({:compare ?mine :with ?theirs} text-common-suffix-length ?n))
 (rule (deduce (?p :person/end ?end))
   (?p :person/key ?key) (?p :person/shared* ?n-each) (?n = (max ?n-each))
-  ({:of ?n :with 1} math-sum ?length)
-  ({:of ?key :length ?length} text-suffix ?end))"#;
+  ([?n 1] math-sum ?length)
+  ({:text ?key :length ?length} text-suffix ?end))"#;
 
 /// The rules are stored, and answer the same read again from the branch; a
 /// person who leaves shortens what tells the others apart.
@@ -79,7 +79,7 @@ async fn it_takes_a_length_of_every_type_of_number() -> Result<()> {
 (assert (k:1 :key/text "abcdé" :key/keep {written}))
 (rule (deduce (?k :key/end ?end))
   (?k :key/text ?text) (?k :key/keep ?length)
-  ({{:of ?text :length ?length}} text-suffix ?end))"#
+  ({{:text ?text :length ?length}} text-suffix ?end))"#
             ))
             .await?;
         let (rows, _) = notebook.submitted("(select (?k :key/end ?end))").await?;
@@ -98,7 +98,7 @@ async fn it_takes_a_length_of_every_type_of_number() -> Result<()> {
         let (rows, _) = notebook
             .submitted(
                 "(select {:k ?k :text ?text} (?k :key/text ?text) (?k :key/keep ?length) \
-                 ({:of ?text :length ?length} text-suffix ?end))",
+                 ({:text ?text :length ?length} text-suffix ?end))",
             )
             .await?;
         assert!(rows.is_empty(), "{kind} {written}: {rows:?}");

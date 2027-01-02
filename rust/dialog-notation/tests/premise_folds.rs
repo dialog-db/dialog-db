@@ -1043,8 +1043,8 @@ fn it_refuses_each_fold_it_cannot_make_and_stages_nothing() -> Result<()> {
     type Expected = fn(&Error) -> bool;
     let cases: [(&str, Expected); 4] = [
         (
-            "(select {:b ?b :m ?m} (?b :board/name ?m) (?b :board/score* ?each :in ?l) (?n = (count ?each)))",
-            |error| matches!(error, Error::Unsupported(message) if message.contains("in the layer ?l")),
+            "(select {:b ?b :m ?m :l ?l} (?b :board/name ?m) (?b :board/score* ?each :in ?l) (?n = (count ?each)))",
+            |error| matches!(error, Error::Unsupported(message) if message.contains("for each value of several variables")),
         ),
         (
             "(select {:n ?n :k ?k} (?n :nb/name ?k) (?n :nb/block* {?k (count ?c)}))",
@@ -1487,12 +1487,12 @@ async fn it_answers_every_fold_it_stores() -> Result<()> {
     let reads = [
         (":nb/title* (WORD ?v)", "\"a\""),
         (":nb/title* (WORD ?v) :in _", "\"a\""),
-        (":nb/rank (WORD ?v)", "1"),
+        (":nb/rank* (WORD ?v)", "1"),
         (":nb/any* (WORD ?v)", "\"a\""),
         (":nb/blocks* {_ (WORD ?v)}", "\"a\""),
         (":nb/blocks* {_ (WORD ?v)} :in _", "\"a\""),
         (":nb/tag {_ (WORD ?v)}", "\"a\""),
-        (":nb/tag {\"k\" (WORD ?v)}", "\"a\""),
+        (":nb/tag* {\"k\" (WORD ?v)}", "\"a\""),
         (":nb/tags* {_ (WORD ?v)}", "\"a\""),
         (":nb/tags* {\"k\" (WORD ?v)}", "\"a\""),
     ];
