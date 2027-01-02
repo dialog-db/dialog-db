@@ -164,13 +164,13 @@ fn it_stores_a_read_of_a_form_as_one_rule() -> Result<()> {
     let first = "(rule (deduce (?l :list/shape {:r [... (distinct ?t)] :f `(app/a ?n)}))
         (?l :list/name ?n) (?i :item/list ?l) (?i :item/title ?t))";
     let (bare, knows) = (program(&[])?, program(&[first])?);
+    // What is gathered is of each that is held, so its name has a star.
     for (read, form) in [
-        ("{:all [... (distinct ?x)]}", "{:f `(app/a ?x)}"),
-        // A count is of each that is held, so its name has a star.
+        ("{:all [... (distinct ?x)]}", "* {:f `(app/a ?x)}"),
         ("{:all (count ?x)}", "* {:f `(app/a ?x)}"),
         ("{:html [:p ?x]}", "{:f `(app/a ?x)}"),
         ("{:got ?x}", "{:f `(app/a ?x)}"),
-        ("{:all [... (distinct ?x)]}", "{:f ?x}"),
+        ("{:all [... (distinct ?x)]}", "* {:f ?x}"),
         ("{:got ?x}", "{:f ?x}"),
     ] {
         let text = format!(

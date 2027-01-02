@@ -4283,7 +4283,7 @@ fn gathers_in(tree: &Syntax, shown: &BTreeSet<String>, into: &mut Vec<Gathered>)
             let alone = items.len() == 1;
             let part = |item: &&Syntax| {
                 let bare = |(row, _): (&Syntax, _)| matches!(row, Syntax::Variable(_));
-                alone || !spread::parts(item).is_some_and(bare)
+                alone || gather_of(item).is_some() || !spread::parts(item).is_some_and(bare)
             };
             let parts = items.iter().filter(part);
             parts.for_each(|item| gathers_in(item, shown, into));
