@@ -35,10 +35,12 @@
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use dialog_corpus::Value;
 use dialog_query::DeductiveRule;
+#[cfg(feature = "repository")]
+use dialog_query::definition::NamedDefinition;
 use thiserror::Error;
 
 use super::lower::{Hole, Level, Line};
@@ -175,6 +177,35 @@ pub struct Shaped {
     /// Whether a premise of it, or of a rule put in it, reads another
     /// shape's value as it is stored where its rule could not be put in.
     pub(crate) held: bool,
+    /// What was found out of it, once for it and its copies.
+    once: Once,
+}
+
+/// How much a rule weighs for each byte it is stored in, as it is compiled.
+#[cfg(feature = "repository")]
+const RULE: usize = 50;
+
+/// What is found out of a shape when it is asked. It follows from the rest of
+/// the shape, so two that are the same but for it are equal.
+#[derive(Clone, Default)]
+struct Once(Arc<Found>);
+
+#[derive(Default)]
+struct Found {
+    lowers: OnceLock<Result<(), ShapeError>>,
+    weight: OnceLock<usize>,
+}
+
+impl PartialEq for Once {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl std::fmt::Debug for Once {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Once")
+    }
 }
 
 impl Shaped {
@@ -2380,6 +2411,7 @@ impl Shaped {
             replaced: None,
             reads: BTreeSet::new(),
             held: false,
+            once: Once::default(),
         })
     }
 
@@ -2523,7 +2555,37 @@ impl Shaped {
     /// here, so a shape the check keeps is kept when it runs
     /// (`design/views/differential-subscriptions.md`, §2, "Accepted is
     /// kept").
+    ///
+    /// It is found once for a shape and its copies.
     pub(crate) fn lowerable(&self) -> Result<(), ShapeError> {
+        self.once.0.lowers.get_or_init(|| self.lowers()).clone()
+    }
+
+    /// How much it weighs by `weigh`, found once for it and its copies. A rule
+    /// weighs by the bytes it is stored in, [`RULE`] for each: to have one
+    /// written out takes longer than to compile it.
+    #[cfg(feature = "repository")]
+    pub(crate) fn weight(&self, weigh: &dyn Fn(&dyn std::fmt::Debug) -> usize) -> usize {
+        *self.once.0.weight.get_or_init(|| {
+            let rules = self.stored.iter().map(|stored| &stored.rule);
+            let sizes = rules.chain(&self.laid).map(|rule| {
+                let size = rule.named_definition().map(NamedDefinition::size);
+                size.map_or_else(|| weigh(rule), |size| size * RULE)
+            });
+            let said = self.stored.iter().map(|stored| weigh(&stored.definition));
+            let of_form: [&dyn std::fmt::Debug; 6] = [
+                &self.value,
+                &self.premises,
+                &self.parts,
+                &self.layers,
+                &self.chains,
+                &self.stored_of,
+            ];
+            sizes.sum::<usize>() + said.sum::<usize>() + of_form.map(weigh).iter().sum::<usize>()
+        })
+    }
+
+    fn lowers(&self) -> Result<(), ShapeError> {
         let unlowered = |error: &dyn std::fmt::Display| ShapeError::Unlowered(error.to_string());
         let mut subjects = vec![self.constant().cloned()];
         if self.constant().is_none() {

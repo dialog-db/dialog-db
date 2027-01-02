@@ -27,7 +27,7 @@ use dialog_corpus::{Entity, Value};
 use dialog_query::DeductiveRule;
 use dialog_query::rule::statement::derives_entities;
 
-use crate::phase::compile::Shapes;
+use crate::phase::compile::{Lowers, Shapes};
 use crate::view::shape::{Shaped, shapes_reached};
 use crate::view::synced::form_of;
 use crate::{Error, Step, Syntax};
@@ -126,13 +126,18 @@ pub(crate) struct Stored {
 }
 
 /// What `body` stores under `entity`: `None` where it holds no rule, or
-/// another. A rule that is read for it goes to `read`.
-pub(crate) fn stored(entity: &Entity, body: &Value, read: &ReadRules) -> Option<Stored> {
+/// another. `restore` reads the rule, which goes to `read`.
+pub(crate) fn stored(
+    entity: &Entity,
+    body: &Value,
+    read: &ReadRules,
+    restore: impl FnOnce() -> Option<DeductiveRule>,
+) -> Option<Stored> {
     let same = |(held, stored): &(Value, Stored)| stored.rule == *entity && held == body;
     if let Some((_, stored)) = open(&RULES).find(same) {
         return Some(stored.clone());
     }
-    let rule = DeductiveRule::restore(body).ok()?;
+    let rule = restore()?;
     if !rule.stored_as(entity) {
         return None;
     }
@@ -159,14 +164,26 @@ pub(crate) fn was_read(entity: &Entity, body: &Value) -> bool {
 
 /// The shapes that `form`, written beside `rule`, compiles to under `shapes`
 /// and is stored as `rule` by: none where it is another rule.
+///
+/// Where `lowers` is [`Lowers::Later`], one that no levels are made of is given
+/// too.
 pub(crate) fn compiled(
     rule: &Entity,
     form: &Syntax,
     shapes: &Shapes,
+    lowers: Lowers,
 ) -> Result<Vec<Shaped>, Error> {
     let by = shapes_reached(form, shapes);
-    if let Some(entry) = open(&FORMS).find(|entry| entry.is_of(rule, form, &by)) {
-        return Ok(entry.shaped.clone());
+    let kept = open(&FORMS)
+        .find(|entry| entry.is_of(rule, form, &by))
+        .map(|entry| entry.shaped.clone());
+    // One that cannot be lowered is kept of a check that left that to be found
+    // later. It is refused below, as a form that was never compiled is.
+    let lowered = |shaped: &Vec<Shaped>| {
+        lowers == Lowers::Later || shaped.iter().all(|shaped| shaped.lowerable().is_ok())
+    };
+    if let Some(shaped) = kept.filter(lowered) {
+        return Ok(shaped);
     }
     let shapeless = open(&SHAPELESS)
         .find(|entry| entry.is_of(rule, form, &by))
@@ -174,7 +191,7 @@ pub(crate) fn compiled(
     if shapeless {
         return Ok(Vec::new());
     }
-    let steps = crate::compile::compiled_with(form, shapes)?;
+    let steps = crate::compile::compiled_with(form, shapes, lowers)?;
     let shaped = steps.into_iter().filter_map(|step| match step {
         Step::Shaped(shaped) => Some(*shaped),
         _ => None,
@@ -187,7 +204,7 @@ pub(crate) fn compiled(
         false => &FORMS,
     };
     let entry = Entry::new(rule, form, &by, &shaped);
-    let weight = weight(&entry);
+    let weight = entry.weight();
     open(kept).keep(entry, weight);
     Ok(shaped)
 }
@@ -219,6 +236,10 @@ fn weight(entry: &impl Debug) -> usize {
     }
 }
 
+fn weight_of(part: &dyn Debug) -> usize {
+    weight(&part)
+}
+
 /// What one form compiled to.
 #[derive(Debug)]
 struct Entry {
@@ -240,6 +261,14 @@ impl Entry {
                 .collect(),
             shaped: shaped.to_vec(),
         }
+    }
+
+    /// How much it holds, by [`weight`]. A shape is among those of every form
+    /// that reaches it, and is weighed once.
+    fn weight(&self) -> usize {
+        let shapes = self.by.values().chain(&self.shaped);
+        let shapes: usize = shapes.map(|shaped| shaped.weight(&weight_of)).sum();
+        weight(&self.form) + shapes
     }
 
     /// Whether it is what `form` compiled to beside `rule`, reaching `by`.
@@ -317,9 +346,10 @@ mod tests {
         Entry, FORMS_HELD, Kept, MOST, ReadRules, Stored, derives_entities, form_of, stored,
         take_read, was_read, weight,
     };
-    use crate::phase::compile::Shapes;
+    use crate::phase::compile::{Lowers, Shapes};
     use crate::view::shape::{Shaped, shapes_reached};
     use crate::{Analyzer, Error, Step, Syntax};
+    use dialog_query::DeductiveRule;
 
     /// A page that places a list that places a card, each after the one it
     /// places, with `card` in the card.
@@ -355,7 +385,7 @@ mod tests {
         assert!(said.is_empty(), "{said:?}");
         let (mut views, mut shapes) = (Vec::new(), Shapes::new());
         for tree in analysis.analyzed {
-            for step in crate::compile::compiled_with(&tree, &shapes)? {
+            for step in crate::compile::compiled_with(&tree, &shapes, Lowers::Now)? {
                 if let Step::Shaped(shaped) = step {
                     shapes.insert(shaped.name.clone(), *shaped);
                     views.push(tree.clone());
@@ -363,6 +393,11 @@ mod tests {
             }
         }
         Ok((views, shapes))
+    }
+
+    /// What `body` stores under `entity`, read from it where it is not kept.
+    fn read(entity: &Entity, body: &Value, rules: &ReadRules) -> Option<Stored> {
+        stored(entity, body, rules, || DeductiveRule::restore(body).ok())
     }
 
     /// The entry of `form`, which concludes `relation`, under `shapes`.
@@ -374,7 +409,7 @@ mod tests {
     }
 
     fn put(kept: &mut Kept<Entry>, entry: Entry) {
-        let weight = weight(&entry);
+        let weight = entry.weight();
         kept.keep(entry, weight);
     }
 
@@ -486,7 +521,7 @@ mod tests {
                 "#
             ))?;
             let text = views[0].to_string().len();
-            Ok((weight(&entry(&views[0], "app.card/view", &shapes)), text))
+            Ok((entry(&views[0], "app.card/view", &shapes).weight(), text))
         };
         let ((one, _), (many, text)) = (of(1)?, of(16)?);
         assert!(many > 8 * one, "{many} for sixteen, {one} for one");
@@ -512,11 +547,11 @@ mod tests {
         let body = card.stored();
         let none = Value::String("no rule".into());
         for _ in 0..2 {
-            let found = stored(&card.this(), &body, &ReadRules::new()).map(|stored| stored.rule);
+            let found = read(&card.this(), &body, &ReadRules::new()).map(|stored| stored.rule);
             assert_eq!(found, Some(card.this()));
             // The same definition beside another entity are no rule of its.
-            assert!(stored(&list.this(), &body, &ReadRules::new()).is_none());
-            assert!(stored(&card.this(), &none, &ReadRules::new()).is_none());
+            assert!(read(&list.this(), &body, &ReadRules::new()).is_none());
+            assert!(read(&card.this(), &none, &ReadRules::new()).is_none());
         }
         Ok(())
     }
@@ -529,8 +564,8 @@ mod tests {
         for shaped in shapes.values() {
             let rule = shaped.rule().expect("a rule");
             let (entity, body) = (rule.this(), rule.stored());
-            let first = stored(&entity, &body, &ReadRules::new()).expect("a rule");
-            let again = stored(&entity, &body, &ReadRules::new()).expect("a rule");
+            let first = read(&entity, &body, &ReadRules::new()).expect("a rule");
+            let again = read(&entity, &body, &ReadRules::new()).expect("a rule");
             let of = |stored: &Stored| stored.form.as_deref().cloned();
             assert!(of(&first).is_some());
             assert_eq!(of(&first), form_of(&entity, &body));
@@ -549,8 +584,8 @@ mod tests {
         let rule = |of: &str| shapes[of].rule().expect("a rule").clone();
         let (card, list) = (rule("app.card/view"), rule("app.list/view"));
         let (one, other) = (ReadRules::new(), ReadRules::new());
-        assert!(stored(&card.this(), &card.stored(), &one).is_some());
-        assert!(stored(&list.this(), &list.stored(), &other).is_some());
+        assert!(read(&card.this(), &card.stored(), &one).is_some());
+        assert!(read(&list.this(), &list.stored(), &other).is_some());
         assert!(take_read(&card.this()).is_none());
         one.within(|| {
             assert!(take_read(&list.this()).is_none());
@@ -573,10 +608,10 @@ mod tests {
         let body = card.stored();
         let none = Value::String("no rule".into());
         assert!(!was_read(&card.this(), &body));
-        assert!(stored(&card.this(), &body, &ReadRules::new()).is_some());
+        assert!(read(&card.this(), &body, &ReadRules::new()).is_some());
         assert!(was_read(&card.this(), &body));
         assert!(!was_read(&list.this(), &body));
-        assert!(stored(&card.this(), &none, &ReadRules::new()).is_none());
+        assert!(read(&card.this(), &none, &ReadRules::new()).is_none());
         assert!(!was_read(&card.this(), &none));
         Ok(())
     }

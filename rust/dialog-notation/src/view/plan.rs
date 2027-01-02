@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use dialog_corpus::Value;
 
 use crate::Error;
-use crate::compile::{Query, Step, compile};
+use crate::compile::{Query, premised};
 use crate::syntax::{Parameters, Syntax};
 
 /// Why a condition is in a layer.
@@ -227,16 +227,7 @@ impl Layered<'_> {
                 ..Parameters::default()
             },
         );
-        let query = match compile(&rule)?.as_slice() {
-            [Step::Query(query)] => (**query).clone(),
-            other => {
-                return Err(Error::Refused(format!(
-                    "layer {layer} compiles to {} steps, not one query",
-                    other.len()
-                )));
-            }
-        };
-        Ok(query)
+        premised(&rule)
     }
 
     /// The query of `layer` as [`query_keyed`](Self::query_keyed) makes
