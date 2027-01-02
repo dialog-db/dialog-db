@@ -467,8 +467,8 @@ impl Type {
                     (Type::Word(word), _) if word == "text" => {
                         format!(": as text it is `\"{number}\"`")
                     }
-                    (Type::Word(word), Syntax::Constant(Value::Float(float)))
-                        if self::number(word) && float.fract() != 0.0 =>
+                    (Type::Word(word), Syntax::Constant(number))
+                        if self::number(word) && is_fraction(number) =>
                     {
                         ": write the whole number meant".to_string()
                     }
@@ -694,6 +694,16 @@ pub(crate) fn as_number(word: &str, value: &Value) -> Option<Value> {
             }
         }
         _ => None,
+    }
+}
+
+/// Whether `value` is a number between two whole ones. One of more digits
+/// than a float holds is read as a decimal.
+fn is_fraction(value: &Value) -> bool {
+    match value {
+        Value::Float(float) => float.fract() != 0.0,
+        Value::Decimal(decimal) => decimal.decimal_scale().is_some_and(|places| places > 0),
+        _ => false,
     }
 }
 
