@@ -649,7 +649,7 @@ struct Folded<'a> {
     by: Option<&'a Syntax>,
     /// Whether it is one of them, a `max` or a `min`.
     picks: bool,
-    /// The spread it is, `... (distinct ?x)` or `... {?at ?x}`.
+    /// The spread it is, `... (distinct ?x)` or `... (list ?x :by ?at)`.
     row: Option<&'a Syntax>,
 }
 

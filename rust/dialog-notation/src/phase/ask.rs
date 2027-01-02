@@ -37,6 +37,17 @@ pub(crate) fn stands_alone(form: &Syntax) -> bool {
     is_fact(form) && !super::subjectless(form) && sends() != Some(true) || is_resolver(form)
 }
 
+/// The fact that `form`, as [`crate::rule::take`] leaves it, asks for by itself,
+/// where that says neither a variable nor `_`: all it asks is whether it holds.
+#[cfg(feature = "repository")]
+pub(crate) fn whether(form: &Syntax) -> Option<&Syntax> {
+    let asked = form.operand().filter(|_| form.applies() == Some(ASK))?;
+    match asked.items.as_slice() {
+        [fact] if is_fact(fact) && !super::core::open(fact) => Some(fact),
+        _ => None,
+    }
+}
+
 /// Whether any premise in `items` asks a supplied formula (`syntax-read`,
 /// `syntax-expand`, `syntax-analyze`).
 pub(crate) fn asks_supplied(items: &[Syntax]) -> bool {
@@ -811,25 +822,18 @@ impl Asking<'_> {
         } else if item.applies() == Some("unless")
             && let Some(operand) = item.operand()
         {
-            if !operand.terms.is_empty() || operand.items.is_empty() {
+            if !operand.terms.is_empty() {
                 return Err((
                     at,
                     Error::Refused(format!("{item}: `unless` takes a premise")),
                 )
                     .into());
             }
-            // Each premise is one more that must not hold, a fact of several
-            // relations one: its relations do not hold together.
-            let mut inner = Vec::new();
-            let mut refused = Vec::new();
-            for (index, item) in operand.items.iter().enumerate() {
-                match self.absent(item, super::joined(&at, [Segment::Item(index)])) {
-                    Ok(read) => inner.push(read),
-                    Err(refusals) => refused.extend(refusals),
-                }
-            }
-            Refusals::gathered(refused)?;
-            Ok(vec![apply("unless", inner)])
+            // A fact of several relations is one premise: its relations do
+            // not hold together.
+            let premise = super::negated::one(item).map_err(|error| (at.clone(), error))?;
+            let read = self.absent(premise, super::joined(&at, [Segment::Item(0)]))?;
+            Ok(vec![apply("unless", vec![read])])
         } else {
             Err((at, Error::Unknown(item.to_string())).into())
         }

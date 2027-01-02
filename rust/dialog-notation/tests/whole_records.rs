@@ -86,18 +86,18 @@ fn cases() -> Vec<(String, &'static str)> {
         (any("(max ?at)", ""), "2"),
         (any("(min ?at)", ""), "1"),
         (any("(min ?t :by ?at)", ""), r#""a""#),
-        (any("[... {?at ?t}]", ""), r#"["a" "b" "b"]"#),
-        (any("[... {?key ?i}]", by_name), "[i:2 i:1 i:3]"),
-        (any("[:row ... {?at ?t}]", ""), r#"[:row "a" "b" "b"]"#),
+        (any("(list ?t :by ?at)", ""), r#"["a" "b" "b"]"#),
+        (any("(list ?i :by ?key)", by_name), "[i:2 i:1 i:3]"),
+        (any("[:row ... (list ?t :by ?at)]", ""), r#"[:row "a" "b" "b"]"#),
         (
-            any("[... {?at {:t ?t :i ?i}}]", ""),
+            any("(list {:t ?t :i ?i} :by ?at)", ""),
             r#"[{:i i:2 :t "a"} {:i i:1 :t "b"} {:i i:3 :t "b"}]"#,
         ),
         // Parts of a record.
         (n("(count ?i)", ""), "{:n 3}"),
         (n("(distinct ?t)", ""), r#"{:n #{"a" "b"}}"#),
-        (n("[... {?at ?t}]", ""), r#"{:n ["a" "b" "b"]}"#),
-        (n("[... {?at ?i}]", ""), "{:n [i:2 i:1 i:3]}"),
+        (n("(list ?t :by ?at)", ""), r#"{:n ["a" "b" "b"]}"#),
+        (n("(list ?i :by ?at)", ""), "{:n [i:2 i:1 i:3]}"),
         (n("[... (distinct ?i)]", ""), "{:n [i:1 i:2 i:3]}"),
         (two("(count ?i)", "?name", ""), r#"{:m "One" :n 3}"#),
         (
@@ -105,11 +105,11 @@ fn cases() -> Vec<(String, &'static str)> {
             r#"{:m #{"a" "b"} :n 3}"#,
         ),
         (
-            two("(count ?i)", "[... {?at ?t}]", ""),
+            two("(count ?i)", "(list ?t :by ?at)", ""),
             r#"{:m ["a" "b" "b"] :n 3}"#,
         ),
         (
-            two("[... {?at ?i}]", "[... (distinct ?t)]", ""),
+            two("(list ?i :by ?at)", "[... (distinct ?t)]", ""),
             r#"{:m ["a" "b"] :n [i:2 i:1 i:3]}"#,
         ),
         // The record of the greatest.
@@ -128,18 +128,18 @@ fn cases() -> Vec<(String, &'static str)> {
         ),
         (
             n(
-                "[... {?at {:i ?i :tags [... (distinct ?g)]}}]",
+                "(list {:i ?i :tags [... (distinct ?g)]} :by ?at)",
                 "(?i :item/tag* ?g)",
             ),
             "{:n [{:i i:2 :tags []} {:i i:1 :tags [:x :y]} {:i i:3 :tags [:x]}]}",
         ),
         (
-            n("[... {?key ?t}]", "(?l :list/slot {?key ?i})"),
+            n("(list ?t :by ?key)", "(?l :list/slot {?key ?i})"),
             r#"{:n ["a" "b"]}"#,
         ),
         (
             n(
-                "[... {?at {:i ?i :note (option ?note)}}]",
+                "(list {:i ?i :note (option ?note)} :by ?at)",
                 "(?i :item/note (option ?note))",
             ),
             r#"{:n [{:i i:2} {:i i:1 :note "n"} {:i i:3}]}"#,
@@ -176,7 +176,7 @@ fn cases() -> Vec<(String, &'static str)> {
             "#{i:1 i:2 i:3}",
         ),
         (
-            "(rule (deduce (?l :out/n {:n [... {?at [?i ?n]}]})) (?l :list/name _) \
+            "(rule (deduce (?l :out/n {:n (list [?i ?n] :by ?at)})) (?l :list/name _) \
              (?l :list/item* ?i) (?i :item/at ?at) (?i :item/tag* ?each) (?n = (count ?each)))"
                 .into(),
             "{:n [[i:2 0] [i:1 2] [i:3 1]]}",
@@ -212,12 +212,12 @@ fn cases() -> Vec<(String, &'static str)> {
             r#"{:html [:ul [:li "a"] [:li "b"]]}"#,
         ),
         (
-            page("[:ul ... {?at [:li ?t]}]", ""),
+            page("[:ul ... (list [:li ?t] :by ?at)]", ""),
             r#"{:html [:ul [:li "a"] [:li "b"] [:li "b"]]}"#,
         ),
         (
             page(
-                "[:ul ... {?at [:li ?t (option [:em ?note]) [:button {:onclick (:item/check! {:item ?i})} (count ?g)]]}]",
+                "[:ul ... (list [:li ?t (option [:em ?note]) [:button {:onclick (:item/check! {:item ?i})} (count ?g)]] :by ?at)]",
                 "(?i :item/note (option ?note)) (?i :item/tag* ?g)",
             ),
             r#"{:html [:ul [:li "a" [:button {:onclick (:item/check! {:item i:2})} 0]] [:li "b" [:em "n"] [:button {:onclick (:item/check! {:item i:1})} 2]] [:li "b" [:button {:onclick (:item/check! {:item i:3})} 1]]]}"#,
@@ -228,8 +228,8 @@ fn cases() -> Vec<(String, &'static str)> {
             "2",
         ),
         (beside("(count ?i)", "?t"), "3"),
-        (beside("[:a ... {?at ?t}]", "(count ?i)"), r#"[:a "a" "b" "b"]"#),
-        (beside("[... {?at ?t}]", "(max ?at)"), r#"["a" "b" "b"]"#),
+        (beside("[:a ... (list ?t :by ?at)]", "(count ?i)"), r#"[:a "a" "b" "b"]"#),
+        (beside("(list ?t :by ?at)", "(max ?at)"), r#"["a" "b" "b"]"#),
         (beside("(distinct ?t)", "?t"), r#"#{"a" "b"}"#),
         // A member of a record that may be missing, shown where it is there.
         (

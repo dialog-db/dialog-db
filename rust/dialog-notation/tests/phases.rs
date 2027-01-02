@@ -1497,7 +1497,7 @@ fn it_refuses_a_count_it_cannot_count_and_never_drops_one() -> Result<()> {
         "(query (deduce (my:row :my/row* {:l ?l :t ?t})) (?l :list/item {_ ?t}) (?n count ?t))",
         "(concept :list/none :the app.list/none :as any) (rule (deduce (?l :list/none ?n))
            (?l :list/item {_ ?t})
-           (unless (?t :todo/status :done) (?n count ?t)))",
+           (unless (?t :todo/status :done)) (unless (?n count ?t)))",
     ] {
         let refused = refusals(&format!("{LISTS}\n{text}"))?;
         assert!(

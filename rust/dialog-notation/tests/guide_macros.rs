@@ -521,6 +521,30 @@ async fn it_reads_a_struct_by_its_keys() -> Result<()> {
         "{refused:?}"
     );
 
+    // One key too many is named, with the record that takes it, and each
+    // spelling of that record does.
+    let beyond = "(app/flag {:command :grocery/toggle-weekly! :flag :grocery/weekly :note 1})";
+    let refused = driven::expanded(&[TOGGLE, FLAG], beyond).await?;
+    let Err(Error::Beyond(_, keys, wider)) = &refused else {
+        anyhow::bail!("taken, or refused otherwise: {refused:?}");
+    };
+    assert_eq!(keys, "`:note`");
+    assert!(
+        wider.starts_with('{') && wider.ends_with(" ...}"),
+        "{wider}"
+    );
+    for rest in ["...", "... _", "... ?rest"] {
+        let wide = FLAG.replace(":flag ?flag}", &format!(":flag ?flag {rest}}}"));
+        assert_ne!(wide, FLAG, "the pattern of the chapter");
+        for used in [whole, beyond] {
+            assert_eq!(
+                untagged(made(&[TOGGLE, &wide], used).await?)?,
+                untagged(made(&[TOGGLE], LINE).await?)?,
+                "{rest}: {used}"
+            );
+        }
+    }
+
     // The last part may be left out, and what kind of value a part is a
     // premise says.
     let milk = "(item:milk :grocery/name \"Milk\")";

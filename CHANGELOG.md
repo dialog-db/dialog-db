@@ -244,7 +244,8 @@ What this changes for you:
   its own relation, and hold a macro. One that tests under `unless` for what it
   concludes is refused, `Error::TestsItself`.
 - A fact without variables asks whether it holds. It used to be refused,
-  `Error::Bare`, so an `assert` that was forgotten is an empty answer now. A
+  `Error::Bare`. Where it doesn't hold, a warning says that nothing was stored
+  and shows the `assert`, for whoever forgot it. A
   command written with an entity, `(app:1 :todo/add! {…})`, is still refused.
 - A condition that is no fact, `(?x > 3)`, is refused by itself,
   `Error::Unshown`.
@@ -342,6 +343,37 @@ What this changes for you:
 
 Why: a page composed of views should not cost more than the same page made of
 nested displays, or nobody can compose one.
+
+### Breaking: an `unless` takes one fact
+
+[#2870](https://github.com/dialog-db/dialog-db/pull/2870).
+
+`(unless A B)` read as "not both" and meant "neither". It is refused, and the
+error shows both ways to say it:
+
+```clj
+(unless (?item :item/sold true))
+(unless (?item :item/hidden true))
+```
+
+leaves out an item that is sold and one that is hidden. To leave out only an
+item that is both, say the two in one fact:
+
+```clj
+(unless (?item :item/sold true :item/hidden true))
+```
+
+What this changes for you:
+
+- An `unless` of several facts is refused in a rule, in a `select`, in what a
+  macro writes and in a pattern over stored rules. Write an `unless` for each,
+  which is what it meant.
+- A macro that stands for "any of these" is written with an expansion for each,
+  and used in an `unless`: `(unless (app/any ?x))`.
+- A stored rule is shown with an `unless` for each.
+
+Why: two readers of `(unless A B)` took it for two different rules, and neither
+was told.
 
 ### A page that is opened again reads none of its stored rules anew
 
@@ -765,10 +797,10 @@ What this changes for you:
   Another program draws a view, and changes what it drew, by its rule alone.
 - Two rules that gather the same share the work, as before, and nothing asks for
   more round trips.
-- A list in order is a spread, `[... {?at ?t}]`, in any value a rule concludes:
+- A list in order is `(list ?t :by ?at)`, in any value a rule concludes:
 
   ```clj
-  (rule (deduce (?l :list/titles [... {?at ?t}]))
+  (rule (deduce (?l :list/titles (list ?t :by ?at)))
     (?l :list/name _)
     (?i :item/list ?l)
     (?i :item/title ?t)
@@ -777,8 +809,7 @@ What this changes for you:
 
   To order by more than one thing, let the key be a tuple of them,
   `(?key = [?at ?t])`: it orders by its parts, the first first, in a page too.
-  What orders is not in the result. `(list ?t :by ?at)` is refused, and the
-  message shows this instead.
+  What orders is not in the result.
 - A spread shows an item once for each key it stands at. One that stood under two
   keys was shown once, at its least. `{1 "a"} {1 "b"} {2 "b"}` gives
   `["a" "b" "b"]`.
@@ -806,8 +837,8 @@ What this changes for you:
   nothing, as before.
 - Each fact of a rule gathers by itself, as before: beside `(deduce (?s :s/tag*
   ?t))`, a `(deduce (?s :s/size (count ?i)))` counts once for each `?s`, and not for
-  each `?t`. A list may stand beside another fact too, `(deduce (?s :s/names [...
-  {?at ?t}]))`. One in a page may not: write the page as a rule of its own.
+  each `?t`. A list may stand beside another fact too, `(deduce (?s :s/names
+  (list ?t :by ?at)))`. One in a page may not: write the page as a rule of its own.
 - What a condition reads of a count, a set, the greatest or the least is named by
   `=`, and the word means the same in a head and in a condition: `?x` is what is
   counted.
@@ -1207,6 +1238,69 @@ Why: a condition that is written was not applied, and nothing said so.
   saved again: one where what is gathered after `=` is read by a condition that
   another `=` gathers of. No other rule is stored differently. 0.5 can't hold
   such a rule, so none comes of a move from it.
+
+### Breaking: `...` takes one collection, and a list says its order
+
+[#2872](https://github.com/dialog-db/dialog-db/pull/2872)
+
+`...` puts the items of one collection where it stands. That is a variable that
+holds one, a set, `(distinct ?x)`, or a list, `(list ?x :by ?at)`:
+
+```clj
+(rule (deduce (?l :list/titles (list ?t :by ?at)))
+  (?l :list/name _)
+  (?i :item/list ?l)
+  (?i :item/title ?t)
+  (?i :item/position ?at))
+(view/html (?l :list/view [:ul ... (list [:li ?t] :by ?at)]) …)
+```
+
+What this changes for you:
+
+- `... {?at ?t}`, which said a list before, is refused,
+  `ShapeError::Keyed`, and the message shows `... (list ?t :by ?at)`. A record
+  with one entry is that record everywhere now. In a macro's template it was
+  refused already, so no stored macro holds it.
+- A list stands where a value does, `(list ?t :by ?at)`, and after `...` among
+  other items, `["first" ... (list ?t :by ?at)]`, in rules, views and selects.
+  One with no `:by`, or by what is no variable, is refused,
+  `ShapeError::Unlisted`.
+- `[... ?t]` and `#{... ?t}` where `?t` takes several values for one subject are
+  refused, `ShapeError::Scattered`, with both lines to write. Of a concept with
+  the type `any` they were taken, and the values that were no collection were
+  left out without a word.
+- `#{... (distinct ?t)}` is the set `(distinct ?t)`. It was refused. Beside other
+  members it is refused, `ShapeError::SetAmong`, and a rule of its own gathers
+  the set. A list in a set is refused, `ShapeError::ListInSet`.
+- In markup a list stands after `...`, `[:ul ... (list [:li ?t] :by ?at)]`. One
+  without it is refused, `ShapeError::Undotted`. In a condition `... {?k ?v}` is
+  refused too, `ShapeError::KeyedRead`, which shows `... ?rest`.
+- `{:a 1 ... (distinct ?t)}` and the same with a list are refused,
+  `ShapeError::ListInRecord`: a record takes the entries of a record. A rule
+  with one was taken and concluded nothing.
+
+Why: a variable after `...` was one collection in one place and each of several
+values in another, and a record with one entry was a list after `...` and a
+record elsewhere. The word says which it is.
+
+### A macro used with a key it does not take says which key, and how to take it
+
+[#2888](https://github.com/dialog-db/dialog-db/pull/2888)
+
+A pattern of a call is exact: `` `(app/buy {:item ?i}) `` is met by a call with
+the key `:item` and no other. `{:item ?i ...}` takes any other key too, `... _`
+says the same, and `... ?rest` binds a record of the others. A call with one key
+too many was refused with no word of the key.
+
+What this changes for you:
+
+- `(app/buy {:item item:1 :note 2})`, where no rule of `app/buy` takes `:note`, is
+  refused with `Error::Beyond`, which names the key and the record to write in the
+  rule's pattern, `{:item ?i ...}`. It was `Error::Unknown`.
+- Nothing that was taken is refused, and nothing stored changes.
+
+Why: a key too many is most often a slip of the pen, and else the macro has to say
+that it takes more. Both are seen at once when the message names them.
 
 ### Breaking: a backtick before a record says nothing of its other keys
 
@@ -28039,6 +28133,11 @@ and names the rule.
   form. A migration may write such a value again, and then stores one fact more,
   `dialog.migration/written-again`, which says so to the other devices. An
   earlier build of 0.6 reads both as any other.
+- **An `unless` of several facts** (#2870) changes no stored rule: one was always
+  stored with an `unless` for each, so a rule that is stored, came from a peer
+  or was moved from 0.5 answers as it did. The exception is a macro stored by a
+  build of 0.6 before its release that writes one: its use is refused, with the
+  line to write in the macro, and nothing else is.
 - **A select with conditions** (#2746) has another spelling. No select is stored and no
   rule changes its form or its name, so nothing is rewritten. A stored macro that
   writes the old spelling is refused at each use until it is defined again.

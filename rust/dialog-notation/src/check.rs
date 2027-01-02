@@ -56,6 +56,9 @@ pub struct Checked {
     /// The claims the document makes and takes back that give way to another
     /// it makes of the name: neither stored nor in force.
     pub(crate) given_up: BTreeSet<Entity>,
+    /// Each form that asks whether the one fact it says holds, with that fact.
+    #[cfg(feature = "repository")]
+    pub(crate) whether: BTreeMap<usize, Syntax>,
     /// Whether the document was checked whole, by [`check`]: a refusal
     /// of any form refuses every form. False for [`check_forms`], where
     /// a refusal refuses its own form alone.
@@ -267,6 +270,10 @@ impl Checked {
                 step_forms: Vec::new(),
                 repeats: Vec::new(),
                 given_up: BTreeSet::new(),
+                #[cfg(feature = "repository")]
+                whether: (parsed.trees.iter().enumerate())
+                    .filter_map(|(at, tree)| Some((at, crate::phase::ask::whether(tree)?.clone())))
+                    .collect(),
                 whole: true,
                 declarations: Vec::new(),
                 declaration_forms: Vec::new(),
@@ -2016,7 +2023,9 @@ mod tests {
             Error::TestsItself(_) => "tests-itself",
             Error::Unshown(..) => "unshown",
             Error::Bare(..) => "bare",
+            Error::SeveralUnless(..) => "several-unless",
             Error::Lacking(..) => "lacking",
+            Error::Beyond(..) => "beyond",
             Error::Undeclared(_) => "undeclared",
             Error::Modified(_) => "modified",
             Error::Unclaimed(_) => "unclaimed",

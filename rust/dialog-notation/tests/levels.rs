@@ -448,7 +448,7 @@ const ORDER: &str = r#"
     (view/html (?n :notebook/order ?h)
       (?n :notebook/name _)
       (?n :notebook/blocks* {?k ?b})
-      (?h = [:div ... {?k [:span {:data-block ?b :data-key ?k}]}]))"#;
+      (?h = [:div ... (list [:span {:data-block ?b :data-key ?k}] :by ?k)]))"#;
 
 /// What `notebook` shows of the notebook's order after it polls, drawn
 /// as HTML, in the order its rows stand.

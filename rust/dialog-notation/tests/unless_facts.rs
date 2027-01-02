@@ -4,7 +4,9 @@
 use std::collections::BTreeSet;
 
 use anyhow::Result;
-use dialog_notation::{Error, Step};
+use dialog_corpus::{Changes, Statement as _, Value};
+use dialog_notation::syntax_rules::stored;
+use dialog_notation::{Error, Step, Syntax, read};
 
 #[path = "support/asking.rs"]
 mod asking;
@@ -57,7 +59,7 @@ const GO: &str = r#"
 /// The forms that hold premises: what each is written as over `unless`, and
 /// what asks for the subjects it finds. What writes ends the match it acts on.
 fn forms(unless: &str) -> [(&'static str, String, String); 5] {
-    let body = format!(r#"(?x :m/go "k") (unless {unless})"#);
+    let body = format!(r#"(?x :m/go "k") {unless}"#);
     let asked = |name: &str| format!("(?x :out/{name}* true)");
     [
         ("select", String::new(), asking(&body)),
@@ -74,7 +76,7 @@ fn forms(unless: &str) -> [(&'static str, String, String); 5] {
         (
             "effect",
             format!(
-                r#"(rule @name :app/e (?x :m/go "k") (unless {unless}) (assert (?x :out/effect* true)) (retract (?x :m/go "k")))"#
+                r#"(rule @name :app/e (?x :m/go "k") {unless} (assert (?x :out/effect* true)) (retract (?x :m/go "k")))"#
             ),
             asked("effect"),
         ),
@@ -117,10 +119,15 @@ async fn answered(unless: &str) -> Result<Vec<(&'static str, Result<BTreeSet<Str
     Ok(found)
 }
 
-async fn leaves(unless: &str, expected: &[&str]) -> Result<()> {
+async fn leaves(fact: &str, expected: &[&str]) -> Result<()> {
+    leaves_of(&format!("(unless {fact})"), expected).await
+}
+
+/// What the premises `unless` leave of the subjects, in every form.
+async fn leaves_of(unless: &str, expected: &[&str]) -> Result<()> {
     let expected: BTreeSet<String> = expected.iter().map(ToString::to_string).collect();
     for (form, answer) in answered(unless).await? {
-        assert_eq!(answer?, expected, "{form}: (unless {unless})");
+        assert_eq!(answer?, expected, "{form}: {unless}");
     }
     Ok(())
 }
@@ -162,12 +169,16 @@ async fn it_reads_a_number_through_its_claim_beside_another_relation() -> Result
 }
 
 #[dialog_common::test]
-async fn it_leaves_out_what_holds_either_of_two_premises() -> Result<()> {
-    leaves("(?x :m/a* 5) (?x :m/c* 3)", &[]).await?;
-    leaves("(?x :m/c* 3) (?x :m/a* 5)", &[]).await?;
+async fn it_leaves_out_what_holds_either_of_two_unless() -> Result<()> {
+    leaves_of("(unless (?x :m/a* 5)) (unless (?x :m/c* 3))", &[]).await?;
+    leaves_of("(unless (?x :m/c* 3)) (unless (?x :m/a* 5))", &[]).await?;
     leaves("(?x :m/a* 5)", &["t:2"]).await?;
     // A fact of two beside a premise of its own.
-    leaves("(?x :m/a* 5 :m/c* 3) (?x :m/a* 7)", &["t:1"]).await
+    leaves_of(
+        "(unless (?x :m/a* 5 :m/c* 3)) (unless (?x :m/a* 7))",
+        &["t:1"],
+    )
+    .await
 }
 
 #[dialog_common::test]
@@ -183,8 +194,12 @@ async fn it_reads_a_pattern_and_an_entry_beside_another_relation() -> Result<()>
         leaves(unless, &["t:1", "t:2"]).await?;
     }
     // No two entries at any key are one key.
-    leaves("(?x :m/a* 7) (?x :m/e* {_ 8})", &["t:3"]).await?;
-    leaves("(?x :m/e* {_ 8}) (?x :m/e* {_ 7})", &["t:2", "t:3"]).await
+    leaves_of("(unless (?x :m/a* 7)) (unless (?x :m/e* {_ 8}))", &["t:3"]).await?;
+    leaves_of(
+        "(unless (?x :m/e* {_ 8})) (unless (?x :m/e* {_ 7}))",
+        &["t:2", "t:3"],
+    )
+    .await
 }
 
 /// A page's select kept standing answers what it answers asked anew, as the
@@ -415,7 +430,7 @@ async fn it_gives_one_rule_one_identity_in_every_order() -> Result<()> {
 #[dialog_common::test]
 async fn it_refuses_two_values_of_a_relation_that_holds_one() -> Result<()> {
     for unless in ["(?x :m/n 5 :m/n 6)", "(?x :m/n 6 :m/a* 5 :m/n 5)"] {
-        for (form, answer) in answered(unless).await? {
+        for (form, answer) in answered(&format!("(unless {unless})")).await? {
             let error = answer.err().map(|error| error.downcast::<Error>());
             assert!(
                 matches!(&error, Some(Ok(Error::Refused(why)))
@@ -434,7 +449,7 @@ async fn it_tells_two_large_whole_numbers_apart() -> Result<()> {
         "(?x :m/n 9007199254740992 :m/n 9007199254740993)",
         "(?x :m/n 9007199254740993 :m/n 9007199254740992)",
     ] {
-        for (form, answer) in answered(unless).await? {
+        for (form, answer) in answered(&format!("(unless {unless})")).await? {
             let error = answer.err().map(|error| error.downcast::<Error>());
             assert!(
                 matches!(&error, Some(Ok(Error::Refused(why)))
@@ -452,7 +467,7 @@ async fn it_refuses_what_is_no_one_fact() -> Result<()> {
         "(?x :m/a* 5 :m/c* (distinct #{3}))",
         "(?x :m/c* (distinct #{3}) :m/a* 5)",
     ] {
-        for (form, answer) in answered(unless).await? {
+        for (form, answer) in answered(&format!("(unless {unless})")).await? {
             let error = answer.err().map(|error| error.downcast::<Error>());
             assert!(
                 matches!(&error, Some(Ok(Error::Unsupported(_)))),
@@ -474,7 +489,7 @@ async fn it_refuses_a_field_that_may_be_missing() -> Result<()> {
         "(?x :m/n 3 :m/go (option \"k\"))",
         "(?x :m/go (option _) :m/n (option _))",
     ] {
-        for (form, answer) in answered(unless).await? {
+        for (form, answer) in answered(&format!("(unless {unless})")).await? {
             let error = answer.err().map(|error| error.downcast::<Error>());
             // A constant is refused for its mark, wherever it stands.
             let told = match unless.contains("\"k\"") {
@@ -494,7 +509,7 @@ async fn it_says_that_a_layer_goes_with_one_relation() -> Result<()> {
         ("(?x :m/a* 5 :in :memory :m/c* 3)", ":in"),
         ("(?x :m/a* 5 :m/c* 3 :deduced false)", ":deduced"),
     ] {
-        for (form, answer) in answered(unless).await? {
+        for (form, answer) in answered(&format!("(unless {unless})")).await? {
             let error = answer.err().map(|error| error.downcast::<Error>());
             assert!(
                 matches!(&error, Some(Ok(Error::Modified(said))) if said == word),
@@ -621,6 +636,268 @@ async fn it_keeps_a_view_for_the_facts_of_its_own_unless() -> Result<()> {
                 "{} after {}",
                 cases[after].0, cases[before].0
             );
+        }
+    }
+    Ok(())
+}
+
+/// One `unless` of two facts is refused wherever a rule or a select says what
+/// must not hold, and nothing of it is stored. Each of the two ways the error
+/// shows is taken.
+#[dialog_common::test]
+async fn it_refuses_two_facts_in_one_unless_and_shows_both_ways() -> Result<()> {
+    for (form, rule, ask) in forms("(unless (?x :m/a* 5) (?x :m/c* 3))") {
+        let mut notebook = Notebook::open().await?;
+        notebook.submit(CLAIMS).await?;
+        let text = if rule.is_empty() { &ask } else { &rule };
+        let Err(error) = notebook.submitted(text).await else {
+            anyhow::bail!("{form} is taken: {text}");
+        };
+        let Some(Error::SeveralUnless(_, each, Some(both))) = error.downcast_ref() else {
+            anyhow::bail!("{form}: {error:#}");
+        };
+        assert_eq!(
+            each, "(unless (?x :m/a* 5)) (unless (?x :m/c* 3))",
+            "{form}"
+        );
+        assert_eq!(both, "(unless (?x :m/a* 5 :m/c* 3))", "{form}");
+        if !rule.is_empty() {
+            notebook.submit(FACTS).await?;
+            notebook.submit(GO).await?;
+            let (report, _) = notebook.submitted(&ask).await?;
+            assert!(report.is_empty(), "{form} is stored: {report:?}");
+        }
+    }
+    leaves_of("(unless (?x :m/a* 5)) (unless (?x :m/c* 3))", &[]).await?;
+    leaves_of("(unless (?x :m/a* 5 :m/c* 3))", &["t:1", "t:2"]).await
+}
+
+/// Two facts that no one fact can say are answered with a rule of its own for
+/// what both of them hold of.
+#[dialog_common::test]
+async fn it_points_to_a_rule_where_one_fact_cannot_say_both() -> Result<()> {
+    for unless in [
+        r#"(unless (?x :m/a* 5) (_ :m/go "k"))"#,
+        "(unless (?x :m/a* 5) (?x :m/c* 3 :in :session))",
+        "(unless (?x :m/a* 5) (?x = t:1))",
+        "(unless (?x :m/a* 5) (?x :m/a* 6))",
+    ] {
+        let mut notebook = Notebook::open().await?;
+        notebook.submit(CLAIMS).await?;
+        let text = asking(&format!(r#"(?x :m/go "k") {unless}"#));
+        let Err(error) = notebook.submitted(&text).await else {
+            anyhow::bail!("{text} is taken");
+        };
+        assert!(
+            matches!(error.downcast_ref(), Some(Error::SeveralUnless(_, _, None))),
+            "{unless}: {error:#}"
+        );
+        assert!(
+            format!("{error:#}").contains("a rule of its own"),
+            "{error:#}"
+        );
+    }
+    Ok(())
+}
+
+/// A macro that writes one is refused where it is defined. What it was for,
+/// "neither", is a macro that means either under an `unless`.
+#[dialog_common::test]
+async fn it_refuses_a_macro_that_writes_two_and_takes_one_that_means_either() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(CLAIMS).await?;
+    for (template, whole) in [
+        ("(unless ?a ?b)", true),
+        (
+            "(rule (deduce (?t :out/rule* true)) ?a (unless ?b (?t :m/c* 3)))",
+            false,
+        ),
+    ] {
+        let text = format!(
+            "(rule (deduce (?f :syntax-expansion* `{template}))
+               (?f :syntax-form `(app/neither ?a ?b)))"
+        );
+        let Err(error) = notebook.submitted(&text).await else {
+            anyhow::bail!("{text} is taken");
+        };
+        // A macro writes one form, so the first can't write an `unless` of each.
+        let said = match error.downcast_ref() {
+            Some(Error::Refused(why)) => whole && why.contains("(unless (app/any …))"),
+            Some(Error::SeveralUnless(..)) => !whole,
+            _ => false,
+        };
+        assert!(said, "{template}: {error:#}");
+    }
+    notebook
+        .submit(
+            "(rule (deduce (?f :syntax-expansion* ?a)) (?f :syntax-form `(app/either ?a ?b)))
+             (rule (deduce (?f :syntax-expansion* ?b)) (?f :syntax-form `(app/either ?a ?b)))
+             (rule (deduce (?f :syntax-expansion* `(unless (app/either ?a ?b))))
+               (?f :syntax-form `(app/neither ?a ?b)))",
+        )
+        .await?;
+    let neither = "(app/neither (?x :m/a* 7) (?x :m/c* 3))";
+    for (form, rule, ask) in forms(neither) {
+        if !rule.is_empty() {
+            notebook.submit(&rule).await?;
+        }
+        if form == "select" {
+            notebook.submit(FACTS).await?;
+            notebook.submit(GO).await?;
+            let (report, _) = notebook.submitted(&ask).await?;
+            assert_eq!(subjects(&report), BTreeSet::from(["t:1".to_string()]));
+        }
+        if form == "concept" || form == "deduce" {
+            let (report, _) = notebook.submitted(&ask).await?;
+            assert_eq!(
+                subjects(&report),
+                BTreeSet::from(["t:1".to_string()]),
+                "{form}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// A macro an earlier build stored writes two facts in one `unless` still. A
+/// use of it is refused and names it, and nothing else stops: the branch
+/// opens, reads and takes other forms.
+#[dialog_common::test]
+async fn it_refuses_only_the_use_of_a_stored_macro_that_writes_two() -> Result<()> {
+    const MACRO: &str = "(rule (deduce (?f :syntax-expansion* `(rule (deduce (?t ?out true))
+             (?t :m/go _) (unless (?t :m/a* 5) (?t :m/c* 3)))))
+           (?f :syntax-form `(app/neither ?out)))";
+    let trees = |text: &str| -> Result<Vec<Syntax>> {
+        let forms = read(text)?;
+        Ok(forms
+            .iter()
+            .map(Syntax::try_from)
+            .collect::<Result<_, _>>()?)
+    };
+    let mut claims = trees(CLAIMS)?;
+    claims.retain(|tree| tree.applies() == Some("concept"));
+    let mut arrived = Changes::new();
+    stored(&trees(MACRO)?.remove(0), &claims)?.assert(&mut arrived);
+
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(CLAIMS).await?;
+    dialog_repository::helpers::arrive(&notebook.branch, &notebook.operator, arrived).await?;
+    notebook.branch.refresh(&notebook.operator).await?;
+    notebook.reopen(&[CLAIMS])?;
+    notebook.submit(FACTS).await?;
+    notebook.submit(GO).await?;
+    for used in [
+        "(app/neither :out/rule)",
+        r#"(assert (t:9 :m/go "k")) (app/neither :out/rule)"#,
+    ] {
+        let Err(error) = notebook.submitted(used).await else {
+            anyhow::bail!("{used} is taken");
+        };
+        let Some(Error::Refused(why)) = error.downcast_ref() else {
+            anyhow::bail!("{error:#}");
+        };
+        for part in [
+            "the macro `app/neither`",
+            "Define that macro again",
+            ":m/a* 5)) (unless (?",
+        ] {
+            assert!(why.contains(part), "{why}");
+        }
+    }
+    let all = BTreeSet::from(["t:1", "t:2", "t:3"].map(str::to_string));
+    let (rows, _) = notebook.submitted("(?x :m/go _)").await?;
+    assert_eq!(subjects(&rows), all);
+    notebook
+        .submit("(rule (deduce (?x :out/rule true)) (?x :m/go _) (unless (?x :m/a* 5)))")
+        .await?;
+    let left = BTreeSet::from(["t:2".to_string()]);
+    let (rows, _) = notebook.submitted("(?x :out/rule true)").await?;
+    assert_eq!(subjects(&rows), left);
+    Ok(())
+}
+
+/// The JSON body of a rule with two premises under `unless`, each of which
+/// leaves a subject out by itself, as a 0.5 application gave it.
+fn of_two() -> serde_json::Value {
+    let read = |the: &str, is: serde_json::Value| {
+        serde_json::json!({
+            "assert": { "with": { "is": { "the": the } } },
+            "where": { "this": { "?": { "name": "this" } }, "is": is }
+        })
+    };
+    let named = |name: &str| serde_json::json!({ "?": { "name": name } });
+    serde_json::json!({
+        "deduce": { "with": { "is": { "the": "xyz.out/rule", "as": "text:" } } },
+        "when": [{
+            "assert": { "with": { "is": { "the": "xyz.m/go", "as": "text:" } } },
+            "where": { "this": named("this"), "is": named("is") }
+        }],
+        "unless": [
+            read("xyz.m/a", serde_json::json!({ "integer:": 5 })),
+            read("xyz.m/c", serde_json::json!({ "integer:": 3 })),
+        ]
+    })
+}
+
+/// A rule that is stored with two `unless` goes on answering whoever wrote
+/// it: one a peer's commit brings, and one in the format 0.5 stored, once it
+/// is migrated. Nothing of what the notation refuses is asked of either.
+#[dialog_common::test]
+async fn it_runs_a_rule_of_two_that_a_peer_or_a_migration_brings() -> Result<()> {
+    let claims = CLAIMS.replace(
+        "(concept :out/rule :the xyz.out/rule :as boolean)",
+        "(concept :out/rule :the xyz.out/rule :as text)",
+    );
+    for from in ["a peer", "0.5"] {
+        let mut notebook = Notebook::open().await?;
+        notebook.submit(&claims).await?;
+        notebook.submit(FACTS).await?;
+        notebook.submit(GO).await?;
+        notebook
+            .submit(r#"(assert (t:4 :m/go "k")) (assert (t:4 :m/a* 7))"#)
+            .await?;
+        let mut arrived = Changes::new();
+        if from == "0.5" {
+            let body = serde_json::json!({ "format": 3, "rule": of_two() });
+            dialog_query::AttributeStatement {
+                the: dialog_query::Relation::from(
+                    "dialog.rule/source".parse::<dialog_corpus::Relation>()?,
+                ),
+                of: "rule:4NRVchUddVecy2WLPdHgXY87B2b8K8TPgn3BCLQMsJjv".parse()?,
+                is: Value::Bytes(serde_ipld_dagcbor::to_vec(&body)?),
+                cardinality: None,
+            }
+            .assert(&mut arrived);
+        } else {
+            let rule: dialog_query::DeductiveRuleDescriptor = serde_json::from_value(of_two())?;
+            rule.compile()?.assert(&mut arrived);
+        }
+        dialog_repository::helpers::arrive(&notebook.branch, &notebook.operator, arrived).await?;
+        notebook.branch.refresh(&notebook.operator).await?;
+        if from == "0.5" {
+            let migrated = notebook
+                .branch
+                .migrate()
+                .perform(&notebook.operator)
+                .await?;
+            assert_eq!(migrated.rules.reinstalled.len(), 1, "{migrated:?}");
+            notebook.branch.refresh(&notebook.operator).await?;
+        }
+        notebook.reopen(&[&claims])?;
+        let (rows, _) = notebook.submitted("(?x :out/rule _)").await?;
+        assert_eq!(subjects(&rows), BTreeSet::from(["t:4".into()]), "{from}");
+        notebook
+            .submit(
+                "(concept :rule/quarantined :the dialog.rule/quarantined :as entity)
+                 (concept :rule/set-aside :the dialog.rule/set-aside :as any)",
+            )
+            .await?;
+        for aside in [
+            "(?rule :rule/quarantined* _)",
+            "(?rule :rule/set-aside* _)",
+        ] {
+            let (rows, _) = notebook.submitted(aside).await?;
+            assert!(rows.is_empty(), "{from}: {rows:?}");
         }
     }
     Ok(())

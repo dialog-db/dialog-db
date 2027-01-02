@@ -392,7 +392,7 @@ async fn it_gathers_in_the_trips_of_the_rows() -> Result<()> {
                 select("[?t ?x ?y]"),
                 select("{:t ?t :most (max ?x)}"),
                 select("{:t ?t :many (count ?x) :all (distinct ?y)}"),
-                select("[?t ?y [... {?x ?x}]]"),
+                select("[?t ?y (list ?x :by ?x)]"),
             ],
         ),
         (
@@ -401,7 +401,7 @@ async fn it_gathers_in_the_trips_of_the_rows() -> Result<()> {
                 format!("{concept} (z:1 :z/many ?n)"),
                 select("{:most (max ?x)}"),
                 select("{:many (count ?x) :all (distinct ?y)}"),
-                select("[... {?y [?t ?x]}]"),
+                select("(list [?t ?x] :by ?y)"),
             ],
         ),
     ] {

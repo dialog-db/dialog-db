@@ -1213,6 +1213,12 @@ pub(super) fn template_selects(form: &Syntax) -> Option<Error> {
     })
 }
 
+/// The refusal of an `unless` of several facts that `form`, a rule about
+/// syntax, writes ([`phase::negated::in_template`]).
+pub(super) fn template_unless(form: &Syntax) -> Option<Error> {
+    in_templates(form, &phase::negated::in_template)
+}
+
 /// The first answer of `ask` of a form that `form`, a rule about syntax,
 /// writes in place of the one it is given.
 fn in_templates<'a, T>(form: &'a Syntax, ask: &dyn Fn(&'a Syntax) -> Option<T>) -> Option<T> {

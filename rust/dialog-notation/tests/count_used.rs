@@ -154,7 +154,7 @@ async fn it_takes_a_count_for_a_variable_like_any_other() -> Result<()> {
         ),
         // What another gather orders by, holds in each row, and elects by.
         (
-            "(rule (deduce (?p :out/one [... {?c ?x}])) (?p :board/name _) (?l :list/of ?p) \
+            "(rule (deduce (?p :out/one (list ?x :by ?c))) (?p :board/name _) (?l :list/of ?p) \
              (?l :list/name ?x) (?l :list/item* ?i) (?c = (count ?i)))"
                 .into(),
             one,
@@ -162,7 +162,7 @@ async fn it_takes_a_count_for_a_variable_like_any_other() -> Result<()> {
             &["(b:1 :out/one [\"b\" \"a\"])"],
         ),
         (
-            "(rule (deduce (?p :out/one [... {?x {:x ?x :n ?c}}])) (?p :board/name _) \
+            "(rule (deduce (?p :out/one (list {:x ?x :n ?c} :by ?x))) (?p :board/name _) \
              (?l :list/of ?p) (?l :list/name ?x) (?l :list/item* ?i) (?c = (count ?i)))"
                 .into(),
             one,

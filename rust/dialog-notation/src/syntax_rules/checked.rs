@@ -1005,6 +1005,13 @@ fn left_out(analyzer: &Analyzer, trees: &[Syntax], about: &[usize]) -> Vec<(usiz
     if !selects.is_empty() {
         return selects;
     }
+    let several: Vec<(usize, Error)> = about
+        .iter()
+        .filter_map(|at| Some((*at, lower::template_unless(trees.get(*at)?)?)))
+        .collect();
+    if !several.is_empty() {
+        return several;
+    }
     let mut marked = Vec::new();
     let mut words = None;
     for at in about {
@@ -1295,6 +1302,20 @@ fn compiled(
                     ..one
                 }));
                 for (nth, form) in expanded.forms.into_iter().enumerate() {
+                    let negated = (!as_written)
+                        .then(|| {
+                            let words = rules.words_of(&expanded.through);
+                            phase::negated::written(&form, bare, &words)
+                        })
+                        .flatten();
+                    if let Some(error) = negated {
+                        said.push(Diagnostic::refused(
+                            Some(trees[*at].clone()),
+                            place(),
+                            error,
+                        ));
+                        continue;
+                    }
                     let form = if as_written {
                         trees[*at].clone()
                     } else if let Some(name) = phase::expand::named(&form) {

@@ -369,7 +369,6 @@ async fn tells_one_absent_fact_from_two<E: Writer>(desk: Desk<'_, E>) -> Result<
             "(unless (_ :item/bought true)) (unless (_ :item/price 4))",
             &second,
         ),
-        ("(unless (_ :item/price 4) (_ :item/bought true))", &second),
     ] {
         let found = desk
             .entities(&format!("`(rule (deduce _) {pattern} ... _)"))
@@ -385,6 +384,18 @@ async fn tells_one_absent_fact_from_two<E: Writer>(desk: Desk<'_, E>) -> Result<
             .entities(&format!("`(rule (deduce _) {pattern} ... _)"))
             .await?;
         assert!(found.is_empty(), "{pattern}: {found:?}");
+    }
+    // No rule is written with two facts in one `unless`, so no pattern is.
+    for concluded in ["(deduce _)", "(assert _)"] {
+        let pattern =
+            format!("`(rule {concluded} (unless (_ :item/price 4) (_ :item/bought true)) ... _)");
+        let refused = desk
+            .refused(&format!("(?def :syntax {pattern})"))
+            .await?;
+        assert!(
+            matches!(refused, Error::SeveralUnless(_, _, Some(_))),
+            "{refused:?}"
+        );
     }
     // What is given says the same rule, and is written as an author writes it.
     let all = desk.found("`(rule (deduce _) ... _)").await?;

@@ -341,12 +341,14 @@ A form after a backtick, in a premise, is a pattern. These are its parts:
 | `_` | any one part |
 | `... ?rest` | every part that is left, as a list |
 | `... _` | every part that is left |
-| `{:flag ?flag}` | a record with that key |
+| `{:flag ?flag}` | a record with that key and no other |
+| `{:flag ?flag ...}` | a record with that key, whatever else it holds |
+| `{:flag ?flag ... ?rest}` | a record with that key, and a record of its other keys, if any |
 | `{:note (option ?note)}` | a record with or without that key |
 | `?name (option ?note)` | the last part of a call or a list, there or missing |
 | `#{... (assert ?a)}` | a set, whatever its order |
 
-A pattern is closed. It is met only when it accounts for every part of the form. A record in a pattern is closed too, where a record that a fact is read through takes one that holds more. A key the pattern does not name is one part too many, and a key it names has to be there unless it says `option`. A use that leaves out a key is refused, and the message names the key.
+A pattern is closed. It is met only when it accounts for every part of the form. A record in a pattern is closed too, where a record that a fact is read through takes one that holds more. A key the pattern does not name is one part too many, and a key it names has to be there unless it says `option`. A use that leaves out a key or says one too many is refused, and the message names the key. To take any other key, end the record with `...`. Written `... _` it says the same.
 
 A list is taken in the order written, and `...` may stand before the last part. Only the last part takes `option`, with no `...` before it, since anything behind a missing part would move into its place.
 

@@ -1515,7 +1515,7 @@ impl Syntax {
     pub fn form(&self) -> Form {
         match self {
             // A spread of rows as the check reads it is written as the
-            // spread it was, `[... {?at ROW}]` where it stands alone, and
+            // list it was, `(list ROW :by ?at)` where it stands alone, and
             // a gathering as it was written, `(distinct ?x)`.
             Syntax::Application(_, operand)
                 if crate::view::shape::spread::Gather::of(self).is_some() =>
@@ -1531,8 +1531,11 @@ impl Syntax {
                         .collect(),
                 )
             }
-            Syntax::Application(..) if crate::view::shape::spread::is_rows(self) => {
-                Form::Vector(vec![spread_form(self)])
+            Syntax::Application(..)
+                if crate::view::shape::spread::is_rows(self)
+                    || crate::view::shape::spread::is_ordered(self) =>
+            {
+                spread_alone(self)
             }
             Syntax::Application(operator, operand) => {
                 if let Some(rule) = crate::rule::written(self) {
@@ -1604,12 +1607,20 @@ impl Syntax {
                     .map(|(key, value)| (key.form(), value.form()))
                     .collect(),
             ),
+            Syntax::Tuple(items)
+                if matches!(items.as_slice(), [only]
+                    if crate::view::shape::spread::rows_of(only)
+                        .is_some_and(|(_, key)| key.is_some())) =>
+            {
+                spread_alone(&items[0])
+            }
             Syntax::Tuple(items) => Form::Vector(
                 items
                     .iter()
                     .map(|item| {
-                        match crate::view::shape::spread::is_rows(item)
-                            && crate::view::shape::spread::Gather::of(item).is_none()
+                        match (crate::view::shape::spread::is_rows(item)
+                            && crate::view::shape::spread::Gather::of(item).is_none())
+                            || crate::view::shape::spread::is_ordered(item)
                         {
                             true => spread_form(item),
                             false => item.form(),
@@ -1622,19 +1633,37 @@ impl Syntax {
 }
 
 /// The form a spread of rows the check read is written as: `...
-/// {?at ROW}`, or `... (distinct ROW)`.
+/// (list ROW :by ?at)`, or `... (distinct ROW)`.
 fn spread_form(tree: &Syntax) -> Form {
-    let Some((row, key)) = crate::view::shape::spread::parts(tree) else {
-        return Form::rest(Form::Blank);
+    Form::rest(rows_form(tree).map_or(Form::Blank, |(rows, _)| rows))
+}
+
+/// The form of a value that is a spread of rows alone: the list itself,
+/// `(list ROW :by ?at)`, or a tuple of a set with no order, `[... (distinct
+/// ROW)]`.
+fn spread_alone(tree: &Syntax) -> Form {
+    match rows_form(tree) {
+        Some((list, true)) => list,
+        _ => Form::Vector(vec![spread_form(tree)]),
+    }
+}
+
+/// What a spread of rows stands for, `(list ROW :by ?at)` or `(distinct
+/// ROW)`, and whether it has an order.
+fn rows_form(tree: &Syntax) -> Option<(Form, bool)> {
+    let (row, key) = crate::view::shape::spread::rows_of(tree)?;
+    let said = |word: &str, more: Vec<Part>| {
+        let parts = std::iter::once(Part::Bare(row.form())).chain(more);
+        Form::Application(Box::new(Form::symbol(word)), parts.collect())
     };
-    let rows = match key {
-        Some(key) => Form::Map(vec![(Form::Variable(key.to_string()), row.form())]),
-        None => Form::Application(
-            Box::new(Form::symbol("distinct")),
-            vec![Part::Bare(row.form())],
-        ),
-    };
-    Form::rest(rows)
+    Some(match key {
+        Some(key) => {
+            let key = Form::Variable(key.to_string());
+            let by = crate::phase::keyword("by").form();
+            (said("list", vec![Part::Bare(by), Part::Bare(key)]), true)
+        }
+        None => (said("distinct", Vec::new()), false),
+    })
 }
 
 /// What a value with no written form, bytes or a list, is shown as where a

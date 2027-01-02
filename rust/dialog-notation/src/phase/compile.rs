@@ -111,7 +111,7 @@ pub(crate) fn compile_with(
         return Err(Error::Unsupported(format!(
             "{} repeats once per row its premises match, in a premise: a value that \
              repeats is written in the rule's head, `(rule (?l :app/list {{:html [:ul ... \
-             {{?at [:li ?title]}}]}}) …)`, and kept as the shape of that value. A `view` puts its \
+             (list [:li ?title] :by ?at)]}}) …)`, and kept as the shape of that value. A `view` puts its \
              markup there as it is expanded",
             spread::said(&repeat)
         )));
@@ -686,6 +686,9 @@ fn singular(definition: &Definition) -> Result<(), Error> {
         let hole = shape::undetermined(&given, &fact.is, &premises);
         match hole {
             Some(hole) if entry => return Err(ShapeError::UndeterminedEntry(hole).into()),
+            Some(hole) if spread::taken(&fact.is).contains(&hole.as_str()) => {
+                return Err(ShapeError::Scattered(hole).into());
+            }
             Some(hole) => {
                 let refused = match picked_whole(&fact.is) {
                     Some((gather, pick)) => {
