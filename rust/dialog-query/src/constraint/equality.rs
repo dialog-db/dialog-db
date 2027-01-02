@@ -64,7 +64,7 @@ pub struct Equality {
     /// The variables after `...` in a tuple of it that another premise reads
     /// too ([`Self::meeting`]). Part of a plan, and never of what is stored.
     #[serde(skip)]
-    meets: Vec<String>,
+    pub meets: Vec<String>,
 }
 
 /// The kind a side of an equality has: a leaf's own, and any composite's
