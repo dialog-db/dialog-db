@@ -118,6 +118,8 @@ mod from_branch {
         why: String,
         /// Whether its rule is set aside, so that a read answers nothing by it.
         aside: bool,
+        /// Whether it is a rule that builds nothing in parts, and so no view.
+        plain: bool,
     }
 
     /// Why a view whose rule a read sets aside is not drawn.
@@ -125,6 +127,7 @@ mod from_branch {
         Undrawn {
             why: format!("its rule was set aside, and a read answers nothing by it: {reason}"),
             aside: true,
+            plain: false,
         }
     }
 
@@ -133,6 +136,7 @@ mod from_branch {
             Undrawn {
                 why: error.to_string(),
                 aside: false,
+                plain: false,
             }
         }
     }
@@ -270,11 +274,11 @@ mod from_branch {
                         }
                         // A rule that builds nothing in parts is no view:
                         // what reads it is answered by it as by any rule.
-                        Err(_) if is_plain(view, form, analyzer) => {
-                            self.shared = true;
-                            return Some(None);
+                        // One stored before it may be a view, and is drawn.
+                        Err(why) => {
+                            let plain = is_plain(view, form, analyzer);
+                            self.why = Some(Undrawn { plain, ..why });
                         }
-                        Err(why) => self.why = Some(why),
                     }
                 }
                 let why = self.why.take().unwrap_or_else(|| another(view));
@@ -282,6 +286,8 @@ mod from_branch {
                 self.at += 1;
                 self.look(found);
             }
+            // Where no rule of it is a view, a page fails to draw none.
+            self.shared = self.refused.iter().all(|(_, why)| why.plain);
             Some(None)
         }
     }
@@ -956,6 +962,37 @@ mod from_branch {
                 let why = format!("{bad} is not drawn: ");
                 assert!(said[LIST].contains(&why), "{}", said[LIST]);
                 assert!(said[LIST].contains(UNLOWERED), "{}", said[LIST]);
+            }
+            Ok(())
+        }
+
+        /// A form that compiles to a plain rule, but not to the one it is
+        /// written beside, is still said.
+        #[test]
+        fn it_says_a_form_that_comes_to_another_plain_rule() -> Result<(), Error> {
+            let analyzer = Analyzer::new()?.with_policies(policies());
+            let text = |of: &str| {
+                "(concept :b/a :the app.b/a :as text) (concept :b/b :the app.b/b :as text) (concept :b/c :the app.b/c :as {:n text}) (rule (deduce (?p :b/c {:n ?n})) (?p OF ?n))".replace("OF", of)
+            };
+            let rule = |of: &str| {
+                let checked = crate::compiler::check(&analyzer, &text(of));
+                let step = checked.steps().iter().find_map(|s| match s {
+                    Step::Deduce(r) => Some(r.rule.clone()),
+                    _ => None,
+                });
+                step.expect("a rule")
+            };
+            let (one, two) = (rule(":b/a"), rule(":b/b"));
+            let form = crate::view::synced::form_of(&one.this(), &one.stored()).expect("a form");
+            let form = Arc::new(form);
+            for (beside, said_of) in [(one.this(), 0), (two.this(), 1), (one.this(), 0)] {
+                let view = View {
+                    rule: beside,
+                    form: Ok(form.clone()),
+                };
+                let found = BTreeMap::from([("app.b/c".to_string(), holds(vec![view], false))]);
+                let (_, said) = kept_by(&found, &analyzer, true);
+                assert_eq!(said.len(), said_of, "{said:?}");
             }
             Ok(())
         }

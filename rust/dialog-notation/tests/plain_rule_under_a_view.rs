@@ -62,3 +62,46 @@ async fn it_says_nothing_of_a_plain_rule_a_view_reads() -> Result<()> {
     }
     Ok(())
 }
+
+/// A view of a relation that a plain rule concludes too, the plain rule stored
+/// first: the view is still drawn after the space is opened again, and the
+/// page says that two rules conclude the relation.
+#[dialog_common::test]
+async fn it_draws_a_view_stored_beside_a_plain_rule() -> Result<()> {
+    let concepts = [
+        "(concept :p/name :the app.p/name :as text)",
+        "(concept :p/nick :the app.p/nick :as text)",
+        "(concept :p/part :the app.p/part :as {:html any})",
+        "(concept :p/page :the app.p/page :as {:html any})",
+    ];
+    let forms = [
+        "(assert (p:1 :p/name \"Ann\")) (assert (p:2 :p/name \"Bob\")) (assert (p:1 :p/nick \"An\"))",
+        "(rule
+  (deduce (?p :p/part {:html ?n}))
+  (?p :p/nick ?n))",
+        "(view/html
+  (?p :p/part [:b ?n])
+  (?p :p/name ?n))",
+        "(view/html
+  (?p :p/page [:div ?h])
+  (?p :p/part {:html ?h}))",
+    ];
+    let mut notebook = Notebook::open().await?;
+    for text in concepts.into_iter().chain(forms) {
+        notebook.submitted(text).await?;
+    }
+    notebook.reopen(&concepts)?;
+    let (rows, said) = notebook.submitted("(select (?p :p/page ?v))").await?;
+    for drawn in [
+        "(p:1 :p/page {:html [:div [:b \"Ann\"]]})",
+        "(p:2 :p/page {:html [:div [:b \"Bob\"]]})",
+    ] {
+        assert!(rows.iter().any(|row| row == drawn), "{rows:?}");
+    }
+    assert!(
+        said.iter()
+            .any(|one| one.message.contains("2 rules conclude app.p/part")),
+        "{said:?}"
+    );
+    Ok(())
+}
