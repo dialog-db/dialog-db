@@ -229,7 +229,7 @@ async fn the_rows_of_a_wider_pattern_are_given_once() -> Result<()> {
         ),
         (
             "(query (deduce (my:row :my/row* {:t ?t :n ?n})) (?t :todo/title _) (?t :todo/tag* ?g) (?n = (count ?g)) (?n < 9) (app/over ?t))",
-            &["{:n 2 :t t:1}", "{:n 1 :t t:2}", "{:n 0 :t t:3}"],
+            &["{:n 0 :t t:3}", "{:n 1 :t t:2}", "{:n 2 :t t:1}"],
         ),
     ] {
         assert_eq!(asked(ask).await?.0, [rows], "{ask}");

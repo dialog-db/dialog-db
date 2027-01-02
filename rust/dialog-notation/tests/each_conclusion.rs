@@ -259,7 +259,7 @@ async fn it_gathers_each_fact_by_itself() -> Result<()> {
         ("min", "natural", "(min ?z)"),
         ("set", "any", "(distinct ?t)"),
         ("list", "any", "(list ?t :by ?z)"),
-        ("pick", "{:z natural :t text}", "{:z (max ?z) :t ?t}"),
+        ("pick", "{:z natural :t text}", "(max {:z ?z :t ?t} :by ?z)"),
     ];
     let concepts = |domain: &str| -> String {
         let concept = |(name, kind, _): &(&str, &str, &str)| {

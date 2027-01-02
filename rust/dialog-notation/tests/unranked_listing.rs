@@ -70,13 +70,13 @@ fn it_refuses_the_greatest_of_a_listings_cases() -> Result<()> {
             "(rule (deduce (?t :o/any* 1)) (?t :t/level* ?p) (?m = (max ?p)) (unless (?t :t/any* ?m)))",
             "(deduce {:when #{(?t :t/level* ?p-each) (?p = (max ?p-each))} :assert #{(?t :o/any* ?p)}})",
             "(deduce {:when #{(?t :t/size* ?n) (?t :t/level* ?p)} :assert #{(?t :o/pick {:v (max ?n :by ?p)})}})",
-            "(rule (deduce (?t :o/ranked {:rank (max ?p) :v ?n})) (?t :t/size* ?n) (?t :t/level* ?p))",
+            "(rule (deduce (?t :o/ranked (max {:rank ?p :v ?n} :by ?p))) (?t :t/size* ?n) (?t :t/level* ?p))",
             // Into a claim that lists its cases, whatever it is read as.
             "(rule (deduce (?t :o/case (max ?p))) (?t :t/any* ?p))",
             "(rule (deduce (?t :o/case (max ?p :by ?p))) (?t :t/any* ?p))",
             "(rule (deduce (?t :o/case (max ?p :by ?q))) (?t :t/any* ?p) (?q = ?p))",
             "(rule (deduce (?t :o/cased {:v (max ?p)})) (?t :t/any* ?p))",
-            "(rule (deduce (?t :o/cased {:n ?n :v (max ?p)})) (?t :t/any* ?p) (?t :t/size* ?n))",
+            "(rule (deduce (?t :o/cased (max {:n ?n :v ?p} :by ?p))) (?t :t/any* ?p) (?t :t/size* ?n))",
             "(deduce {:when #{(?t :t/any* ?p)} :assert #{(?t :o/case (max ?p))}})",
             "(rule (?t :t/any* _) @name :mx.app/pick (?t :t/level* ?p-each) (?p = (max ?p-each)) (assert (?t :o/any* ?p)))",
             "(view/html (?t :o/page [:p ?p]) (?t :t/level* ?p-each) (?p = (max ?p-each)))",
@@ -133,10 +133,10 @@ fn it_takes_the_greatest_of_what_has_an_order() -> Result<()> {
         "(query (deduce (my:row :my/row* {:t ?t :p ?p})) (?t :t/level* ?p) (?t :t/size* ?n-each) (?n = (max ?n-each)))",
         "(rule (deduce (?t :o/pick {:v (max ?n)})) (?t :t/size* ?n) (?t :t/level* ?p))",
         "(deduce {:when #{(?t :t/size* ?n) (?t :t/level* ?p)} :assert #{(?t :o/pick (max {:v ?p} :by ?n))}})",
-        "(rule (deduce (?t :o/ranked {:rank (max ?n) :v ?p})) (?t :t/size* ?n) (?t :t/level* ?p))",
+        "(rule (deduce (?t :o/ranked (max {:rank ?n :v ?p} :by ?n))) (?t :t/size* ?n) (?t :t/level* ?p))",
         // By a number, into a claim that lists its cases.
         "(rule (deduce (?t :o/case (max ?p :by ?n))) (?t :t/any* ?p) (?t :t/size* ?n))",
-        "(rule (deduce (?t :o/cased {:n (max ?n) :v ?p})) (?t :t/any* ?p) (?t :t/size* ?n))",
+        "(rule (deduce (?t :o/cased (max {:n ?n :v ?p} :by ?n))) (?t :t/any* ?p) (?t :t/size* ?n))",
         "(rule (deduce (?t :o/any* 1)) (?t :t/size* ?n) (?m = (max ?n)) (unless (?t :t/any* ?m)))",
         // A case is only what the `unless` reads, and what is elected is any
         // entity.
@@ -167,7 +167,7 @@ async fn it_elects_the_first_case_that_holds_by_a_number() -> Result<()> {
              (rule (deduce (?s :s/case* {:rank 0 :state :seeding})) (?s :s/seeding true :in _))
              (rule (deduce (?s :s/case* {:rank 1 :state :held})) (?s :s/held true))
              (rule (deduce (?s :s/case* {:rank 2 :state :remote})) (?s :s/known true))
-             (rule (deduce (?s :s/picked {:rank (min ?r) :state ?c})) (?s :s/case* {:rank ?r :state ?c}))
+             (rule (deduce (?s :s/picked (min {:rank ?r :state ?c} :by ?r))) (?s :s/case* {:rank ?r :state ?c}))
              (rule (deduce (?s :s/state ?c)) (?s :s/picked {:state (#[:seeding :held :remote] ?c)}))",
         )
         .await?;

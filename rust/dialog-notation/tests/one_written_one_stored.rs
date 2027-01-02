@@ -338,11 +338,11 @@ const CASES: &[Case] = &[
         "the record with the greatest",
         &[
             (
-                "(rule (deduce (?u :o/card {:n (max ?n) :m ?t})) %)",
+                "(rule (deduce (?u :o/card (max {:n ?n :m ?t} :by ?n))) %)",
                 &["(?t :c/to ?u)", N],
             ),
             (
-                "(rule (deduce (?u :o/card {:m ?t :n (max ?n)})) %)",
+                "(rule (deduce (?u :o/card (max {:m ?t :n ?n} :by ?n))) %)",
                 &["(?t :c/to ?u)", N],
             ),
             (

@@ -268,7 +268,7 @@ const OPTIONAL: [&str; 5] = [
 /// and what each concludes.
 const CONCLUDING: [(&str, &str); 5] = [
     (
-        "(concept :c/read :the concept.c/read :as {:x any :top any}) (rule (deduce (?t :c/read {:x ?x :top (max ?y)})) BODY)",
+        "(concept :c/read :the concept.c/read :as {:x any :top any}) (rule (deduce (?t :c/read (max {:x ?x :top ?y} :by ?y))) BODY)",
         ":c/read",
     ),
     (
@@ -341,7 +341,7 @@ async fn it_picks_a_record_that_misses_a_field() -> Result<()> {
     notebook.submit(TODOS).await?;
     notebook
         .submit(
-            "(concept :c/read :the concept.c/read :as {:x any :y (option text)}) (rule (deduce (?t :c/read {:x (max ?x) :y (option ?y)}))
+            "(concept :c/read :the concept.c/read :as {:x any :y (option text)}) (rule (deduce (?t :c/read (max {:x ?x :y (option ?y)} :by ?x)))
                (?t :todo/title ?x) (?t :todo/flag (option ?y)))",
         )
         .await?;

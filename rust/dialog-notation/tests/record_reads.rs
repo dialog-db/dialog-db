@@ -155,7 +155,13 @@ async fn it_leaves_out_what_a_rule_concludes_of_another_type() -> Result<()> {
     let mut wrong = Vec::new();
     for (head, rank, state, whole, by_name) in [
         ("{:rank ?r :state ?c}", "\"p\"", ":a", false, false),
-        ("{:rank (min ?r) :state ?c}", "\"p\"", ":a", false, false),
+        (
+            "(min {:rank ?r :state ?c} :by ?r)",
+            "\"p\"",
+            ":a",
+            false,
+            false,
+        ),
         ("{:rank 1 :state ?c}", "\"p\"", ":z", false, false),
         ("{:rank 1 :state ?c}", "\"p\"", ":b", true, true),
         ("{:rank 1}", "\"p\"", ":a", false, false),

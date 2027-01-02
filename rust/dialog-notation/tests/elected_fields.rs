@@ -1,4 +1,4 @@
-//! A rule that picks by one field of a record, `{:rank (min ?r) :state ?c}`,
+//! A rule that picks by one field of a record, `(min {:rank ?r :state ?c} :by ?r)`,
 //! beside a field that lists its cases (#2096). It picks among what its premise
 //! finds, and a premise finds none of another case than its concept lists.
 
@@ -45,16 +45,21 @@ async fn it_takes_a_listed_field_from_one_that_lists_the_same() -> Result<()> {
         "(s:2 :s/pick {:rank 3 :state :b})",
     ];
     for (head, relation, state, rows) in [
-        ("{:rank (min ?r) :state ?c}", ":s/case*", "?c", &least[..]),
         (
-            "{:rank (min ?r) :state ?c}",
+            "(min {:rank ?r :state ?c} :by ?r)",
+            ":s/case*",
+            "?c",
+            &least[..],
+        ),
+        (
+            "(min {:rank ?r :state ?c} :by ?r)",
             ":s/case*",
             "(#[:a :b] ?c)",
             &least,
         ),
-        ("{:rank (max ?r) :state ?c}", ":s/case*", "?c", &last),
+        ("(max {:rank ?r :state ?c} :by ?r)", ":s/case*", "?c", &last),
         (
-            "{:rank (min ?r) :state ?c}",
+            "(min {:rank ?r :state ?c} :by ?r)",
             ":s/less*",
             "?c",
             &["(s:1 :s/pick {:rank 4 :state :a})"],
@@ -108,7 +113,10 @@ async fn it_takes_one_into_a_collection_and_a_set() -> Result<()> {
 /// another case that ranks first or last is not found, so it is not picked.
 #[dialog_common::test]
 async fn it_picks_among_the_cases_a_field_of_any_is_read_by() -> Result<()> {
-    for head in ["{:rank (min ?r) :state ?c}", "{:rank (max ?r) :state ?c}"] {
+    for head in [
+        "(min {:rank ?r :state ?c} :by ?r)",
+        "(max {:rank ?r :state ?c} :by ?r)",
+    ] {
         let rule = format!(
             "(rule (deduce (?s :s/pick {head})) (?s :s/any* {{:rank ?r :state (#[:a :b] ?c)}}))"
         );
@@ -151,8 +159,8 @@ fn unlisted(changes: &mut Changes, of: &str, rank: u128) -> Result<()> {
 #[dialog_common::test]
 async fn it_elects_no_case_a_peer_writes_that_is_not_listed() -> Result<()> {
     for (head, elected) in [
-        ("{:rank (min ?r) :state ?c}", "{:rank 1 :state :a}"),
-        ("{:rank (max ?r) :state ?c}", "{:rank 2 :state :b}"),
+        ("(min {:rank ?r :state ?c} :by ?r)", "{:rank 1 :state :a}"),
+        ("(max {:rank ?r :state ?c} :by ?r)", "{:rank 2 :state :b}"),
     ] {
         let rule =
             format!("(rule (deduce (?s :s/pick {head})) (?s :s/case* {{:rank ?r :state ?c}}))");

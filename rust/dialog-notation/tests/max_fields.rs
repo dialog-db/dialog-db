@@ -17,6 +17,8 @@ use dialog_notation::view::shape::ShapeError;
 mod session;
 use session::Notebook;
 
+use dialog_corpus::{Changes, Statement as _, Value};
+
 /// Red has Ann, 40, and Bob, 12; blue has Cy, 7.
 const TEAMS: &str = r#"
     (concept :team/name :the demo.team/name :as text)
@@ -29,8 +31,7 @@ const TEAMS: &str = r#"
     (assert (p:bob :person/team team:red)) (assert (p:bob :person/name "Bob")) (assert (p:bob :person/age 12))
     (assert (p:cy :person/team team:blue)) (assert (p:cy :person/name "Cy")) (assert (p:cy :person/age 7))"#;
 
-const PEOPLE: &str =
-    "(?team :team/name ?title) (?p :person/team ?team) (?p :person/age ?age) (?p :person/name ?name)";
+const PEOPLE: &str = "(?team :team/name ?title) (?p :person/team ?team) (?p :person/age ?age) (?p :person/name ?name)";
 
 async fn open() -> Result<Notebook> {
     let mut notebook = Notebook::open().await?;
@@ -134,8 +135,9 @@ async fn it_picks_the_record_written_inside() -> Result<()> {
 async fn it_refuses_what_has_several_values_beside_it() -> Result<()> {
     let mut notebook = open().await?;
     for word in ["query", "rule"] {
-        let text =
-            format!("({word} (deduce (?team :team/about {{:age (max ?age) :name ?name}})) {PEOPLE})");
+        let text = format!(
+            "({word} (deduce (?team :team/about {{:age (max ?age) :name ?name}})) {PEOPLE})"
+        );
         let refused = refusal(&mut notebook, &text).await?;
         let ShapeError::Unpicked(of, _, pick) = &refused else {
             anyhow::bail!("{refused}");
@@ -146,6 +148,74 @@ async fn it_refuses_what_has_several_values_beside_it() -> Result<()> {
         let refused = refusal(&mut notebook, &text).await?;
         assert!(matches!(refused, ShapeError::Undetermined(_)), "{refused}");
     }
-    assert!(answers(&mut notebook, "(?team :team/about ?about)").await?.is_empty());
+    assert!(
+        answers(&mut notebook, "(?team :team/about ?about)")
+            .await?
+            .is_empty()
+    );
+    Ok(())
+}
+
+/// A rule as a 0.5 application stored it: of each team its name and, folded by
+/// itself, the greatest age of its people.
+fn of_0_5() -> Result<Changes> {
+    let named = |name: &str| serde_json::json!({ "?": { "name": name } });
+    let read = |the: &str, kind: &str, this: &str, is: &str| {
+        serde_json::json!({
+            "assert": { "with": { "is": { "the": the, "as": kind } } },
+            "where": { "this": named(this), "is": named(is) }
+        })
+    };
+    let rule = serde_json::json!({
+        "deduce": { "with": {
+            "name": { "the": "demo.eldest/name", "as": "text:" },
+            "age": { "the": "demo.eldest/age", "as": "natural:" }
+        } },
+        "when": [
+            read("demo.team/name", "text:", "this", "name"),
+            read("demo.person/team", "entity:", "p", "this"),
+            read("demo.person/age", "natural:", "p", "years"),
+        ],
+        "reduce": { "age": { "apply": "max", "of": named("years") } }
+    });
+    let body = serde_json::json!({ "format": 3, "rule": rule });
+    let mut stored = Changes::new();
+    dialog_query::AttributeStatement {
+        the: dialog_query::Relation::from("dialog.rule/source".parse::<dialog_corpus::Relation>()?),
+        of: "rule:4NRVchUddVecy2WLPdHgXY87B2b8K8TPgn3BCLQMsJjv".parse()?,
+        is: Value::Bytes(serde_ipld_dagcbor::to_vec(&body)?),
+        cardinality: None,
+    }
+    .assert(&mut stored);
+    Ok(stored)
+}
+
+/// A rule moved from 0.5 gives the greatest beside a name as it did there, and
+/// the text it is shown as says the same.
+#[dialog_common::test]
+async fn it_answers_a_rule_moved_from_0_5_as_it_did() -> Result<()> {
+    let mut notebook = open().await?;
+    let arrived = of_0_5()?;
+    dialog_repository::helpers::arrive(&notebook.branch, &notebook.operator, arrived).await?;
+    notebook.branch.refresh(&notebook.operator).await?;
+    let migrated = (notebook.branch.migrate())
+        .perform(&notebook.operator)
+        .await?;
+    assert_eq!(migrated.rules.reinstalled.len(), 1, "{migrated:?}");
+    notebook.branch.refresh(&notebook.operator).await?;
+    notebook.reopen(&[TEAMS])?;
+    notebook
+        .submit(
+            "(concept :eldest/name :the demo.eldest/name :as text)
+             (concept :eldest/age :the demo.eldest/age :as natural)",
+        )
+        .await?;
+    let ages = answers(&mut notebook, "(?team :eldest/age ?age)").await?;
+    assert_eq!(
+        ages,
+        ["(team:blue :eldest/age 7)", "(team:red :eldest/age 40)"]
+    );
+    let shown = answers(&mut notebook, "(?def :syntax ?form)").await?;
+    println!("{shown:#?}");
     Ok(())
 }

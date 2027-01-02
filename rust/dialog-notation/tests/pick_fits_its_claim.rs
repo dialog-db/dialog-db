@@ -70,19 +70,19 @@ const PICKS: [(&str, &str, &str, &str); 13] = [
         "{:r 2 :v :mid}",
     ),
     (
-        "(rule (deduce (?t :o/row {:v ?p :r (max ?r)})) (?t :t/rec* {:p ?p :r ?r}))",
+        "(rule (deduce (?t :o/row (max {:v ?p :r ?r} :by ?r))) (?t :t/rec* {:p ?p :r ?r}))",
         ":o/row",
         "",
         "{:r 2 :v :mid}",
     ),
     (
-        "(rule (deduce (?t :o/note {:v ?p :r (max ?r)})) (?t :t/rec* {:p ?p :r ?r}))",
+        "(rule (deduce (?t :o/note (max {:v ?p :r ?r} :by ?r))) (?t :t/rec* {:p ?p :r ?r}))",
         ":o/note",
         "",
         "{:r 2 :v :mid}",
     ),
     (
-        "(rule (deduce (?t :o/note {:v ?p :r (max ?r) :of \"it\"})) (?t :t/rec* {:p ?p :r ?r}))",
+        "(rule (deduce (?t :o/note (max {:v ?p :r ?r :of \"it\"} :by ?r))) (?t :t/rec* {:p ?p :r ?r}))",
         ":o/note",
         "",
         "{:of \"it\" :r 2 :v :mid}",
@@ -94,7 +94,7 @@ const PICKS: [(&str, &str, &str, &str); 13] = [
         "\"b\"",
     ),
     (
-        "(rule (deduce (?t :o/line {:v ?p :r (max ?r)})) (?t :t/mix* {:p ?p :r ?r}))",
+        "(rule (deduce (?t :o/line (max {:v ?p :r ?r} :by ?r))) (?t :t/mix* {:p ?p :r ?r}))",
         ":o/line",
         "",
         "{:r 2 :v \"b\"}",
@@ -192,7 +192,7 @@ async fn it_picks_so_over_what_a_cycle_concludes() -> Result<()> {
     let rules = [
         "(rule (deduce (?t :t/rec* {:p ?p :r ?r})) (?t :t/edge* ?u) (?u :t/rec* {:p ?p :r ?r}))",
         "(rule (deduce (?t :o/case (max ?p :by ?r))) (?t :t/rec* {:p ?p :r ?r}))",
-        "(rule (deduce (?t :o/row {:v ?p :r (max ?r)})) (?t :t/rec* {:p ?p :r ?r}))",
+        "(rule (deduce (?t :o/row (max {:v ?p :r ?r} :by ?r))) (?t :t/rec* {:p ?p :r ?r}))",
     ];
     for order in [
         [0, 1, 2],
@@ -239,7 +239,7 @@ async fn it_concludes_the_same_where_a_peer_pulls_the_rule() -> Result<()> {
             ":o/case",
         ),
         (
-            "(rule (deduce (?t :o/row {:v ?p :r (max ?r)})) (?t :t/rec* {:p ?p :r ?r}))",
+            "(rule (deduce (?t :o/row (max {:v ?p :r ?r} :by ?r))) (?t :t/rec* {:p ?p :r ?r}))",
             ":o/row",
         ),
     ] {
@@ -346,7 +346,7 @@ async fn it_concludes_the_number_its_type_reads() -> Result<()> {
                  (concept :o/rec-plain :the read.o/rec-plain :as {{:v {held} :r natural}})
                  (rule (deduce (?t :o/bare (max ?p :by ?r))) (?t :t/num ?p) (?t :t/rank ?r))
                  (rule (deduce (?t :o/bare-plain ?p)) (?t :t/num ?p) (?t :t/rank ?r))
-                 (rule (deduce (?t :o/rec {{:v ?p :r (max ?r)}})) (?t :t/num ?p) (?t :t/rank ?r))
+                 (rule (deduce (?t :o/rec (max {{:v ?p :r ?r}} :by ?r))) (?t :t/num ?p) (?t :t/rank ?r))
                  (rule (deduce (?t :o/rec-plain {{:v ?p :r ?r}})) (?t :t/num ?p) (?t :t/rank ?r))
                  (assert (t:1 :t/rank 1))"
             );
@@ -438,7 +438,7 @@ async fn it_refuses_a_pick_nothing_of_which_fits() -> Result<()> {
     book.submit(ENTRIES).await?;
     for (rule, relation, variable, read, declared) in [
         (
-            "(rule (deduce (?x :o/kw {:key ?k :value (max ?v)})) (?x :k/entry* {?k ?v}))",
+            "(rule (deduce (?x :o/kw (max {:key ?k :value ?v} :by ?v))) (?x :k/entry* {?k ?v}))",
             ":o/kw",
             "?k",
             "text",
@@ -452,7 +452,7 @@ async fn it_refuses_a_pick_nothing_of_which_fits() -> Result<()> {
             "keyword",
         ),
         (
-            "(rule (deduce (?x :o/listed {:key ?k :value (max ?v)})) (?x :k/entry* {?k ?v}))",
+            "(rule (deduce (?x :o/listed (max {:key ?k :value ?v} :by ?v))) (?x :k/entry* {?k ?v}))",
             ":o/listed",
             "?k",
             "text",
@@ -473,14 +473,14 @@ async fn it_refuses_a_pick_nothing_of_which_fits() -> Result<()> {
             "keyword",
         ),
         (
-            "(rule (deduce (?x :o/kw {:key ?k :value (max ?v)})) (?x :k/named* {?k ?v}))",
+            "(rule (deduce (?x :o/kw (max {:key ?k :value ?v} :by ?v))) (?x :k/named* {?k ?v}))",
             ":o/kw",
             "?k",
             "text",
             "keyword",
         ),
         (
-            "(rule (deduce (?x :o/said {:key ?n :value (max ?v)})) (?x :k/number ?n) (?x :k/text* ?v))",
+            "(rule (deduce (?x :o/said (max {:key ?n :value ?v} :by ?v))) (?x :k/number ?n) (?x :k/text* ?v))",
             ":o/said",
             "?n",
             "integer",
@@ -521,7 +521,7 @@ async fn it_refuses_a_pick_nothing_of_which_fits() -> Result<()> {
 async fn it_takes_a_pick_of_what_fits() -> Result<()> {
     for (rule, relation, concluded) in [
         (
-            "(rule (deduce (?x :o/said {:key ?k :value (max ?v)})) (?x :k/entry* {?k ?v}))",
+            "(rule (deduce (?x :o/said (max {:key ?k :value ?v} :by ?v))) (?x :k/entry* {?k ?v}))",
             ":o/said",
             "{:key \"p\" :value \"c\"}",
         ),
@@ -531,17 +531,17 @@ async fn it_takes_a_pick_of_what_fits() -> Result<()> {
             "{:key \"p\" :value \"a\"}",
         ),
         (
-            "(rule (deduce (?x :o/open {:key ?k :value (max ?v)})) (?x :k/entry* {?k ?v}))",
+            "(rule (deduce (?x :o/open (max {:key ?k :value ?v} :by ?v))) (?x :k/entry* {?k ?v}))",
             ":o/open",
             "{:key \"p\" :value \"c\"}",
         ),
         (
-            "(rule (deduce (?x :o/said {:key ?k :value (max ?v)})) (?x :k/named* {?k ?v}))",
+            "(rule (deduce (?x :o/said (max {:key ?k :value ?v} :by ?v))) (?x :k/named* {?k ?v}))",
             ":o/said",
             "{:key \"p\" :value \"c\"}",
         ),
         (
-            "(rule (deduce (?x :o/kw {:key ?k :value (max ?v)})) (?x :k/word ?k) (?x :k/text* ?v))",
+            "(rule (deduce (?x :o/kw (max {:key ?k :value ?v} :by ?v))) (?x :k/word ?k) (?x :k/text* ?v))",
             ":o/kw",
             "{:key :p :value \"c\"}",
         ),
@@ -561,7 +561,7 @@ async fn it_takes_a_pick_of_what_fits() -> Result<()> {
             "3",
         ),
         (
-            "(rule (deduce (?x :o/sum {:least (min ?n) :size ?s})) (?x :k/number* ?n) (?x :k/size ?s))",
+            "(rule (deduce (?x :o/sum (min {:least ?n :size ?s} :by ?n))) (?x :k/number* ?n) (?x :k/size ?s))",
             ":o/sum",
             "{:least 3 :size 300}",
         ),
@@ -662,7 +662,7 @@ async fn it_takes_such_a_rule_from_a_peer() -> Result<()> {
     analyzer.applied(&claims);
     let checked = check(
         &analyzer,
-        "(rule (deduce (?x :o/said {:key ?k :value (max ?v)})) (?x :k/entry* {?k ?v}))",
+        "(rule (deduce (?x :o/said (max {:key ?k :value ?v} :by ?v))) (?x :k/entry* {?k ?v}))",
     );
     let body = checked
         .steps()

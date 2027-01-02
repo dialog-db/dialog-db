@@ -170,7 +170,7 @@ async fn it_takes_a_count_for_a_variable_like_any_other() -> Result<()> {
             &["(b:1 :out/one [{:n 3 :x \"a\"} {:n 0 :x \"b\"}])"],
         ),
         (
-            "(rule (deduce (?p :out/one {:n (max ?c) :l ?l})) (?p :board/name _) \
+            "(rule (deduce (?p :out/one (max {:n ?c :l ?l} :by ?c))) (?p :board/name _) \
              (?l :list/of ?p) (?l :list/item* ?i) (?c = (count ?i)))"
                 .into(),
             one,

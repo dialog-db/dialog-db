@@ -269,6 +269,38 @@ and in what `max` picked. There is one meaning now, and no second one to learn.
   a candidate of 0.6 stored and that writes a `select` is refused where it is
   used, until it is defined again. 0.5 stored none.
 
+### Breaking: `max` and `min` say the greatest and the least, and nothing of what stands beside them
+
+[#2895](https://github.com/dialog-db/dialog-db/pull/2895)
+
+In the record a rule concludes, `{:oldest (max ?age) :size (count ?person)}`, each
+field gathers for itself. `(max ?x)` in one used to pick the whole record, and
+so said something of every other field: `{:age (max ?age) :name ?name}` was the
+name of the oldest person in a rule, and a name beside everyone's greatest age in
+a select.
+
+What this changes for you:
+
+- `(max ?x)` and `(min ?x)` stand in a field of a record, in an item of a list
+  and in a record inside another, beside a `count`, a `distinct` and one
+  another.
+- A field beside it has to hold one value for the thing in front, as beside a
+  `count`. `{:age (max ?age) :name ?name}` is refused where there may be several
+  names, and the refusal shows the record to pick,
+  `(max {:age ?age :name ?name} :by ?age)`.
+- `(max RECORD :by ?x)` picks a record whole, as before.
+
+Why: a gather says something of what is inside its parentheses and of nothing
+else, so four words are learned as one, and a rule and a query agree.
+
+#### Compatibility and migration
+
+- **A rule stored with a `max` or a `min` beside other fields answers as it did**
+  ([#2895](https://github.com/dialog-db/dialog-db/pull/2895)). It is stored as the
+  pick of a whole record, and is shown as one,
+  `(max {:age ?age :name ?name} :by ?age)`. Nothing is rewritten. A text that
+  spells it `{:age (max ?age) :name ?name}` is refused when it is read again.
+
 ### Breaking: a comparison that can never hold is refused
 
 [#2884](https://github.com/dialog-db/dialog-db/pull/2884).

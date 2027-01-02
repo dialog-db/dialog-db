@@ -114,7 +114,7 @@ fn cases() -> Vec<(String, &'static str)> {
         ),
         // The record of the greatest.
         (
-            format!("(rule (deduce (?l :out/n {{:n (max ?at) :t ?t}})) {ITEMS})")
+            format!("(rule (deduce (?l :out/n (max {{:n ?at :t ?t}} :by ?at))) {ITEMS})")
                 .replace(":out/n", ":out/pick"),
             r#"{:n 2 :t "b"}"#,
         ),

@@ -574,7 +574,7 @@ async fn a_field_elected_by_its_greatest_value_is_one_record_a_subject() -> Resu
 (concept :todo/title :the app.todo/title :as text)
 (concept :todo/rank :the app.todo/rank :as integer)
 (concept :todo/best :the app.todo/best :as {:rank any :title any})
-(rule (deduce (?t :todo/best {:rank (max ?rank) :title ?title}))
+(rule (deduce (?t :todo/best (max {:rank ?rank :title ?title} :by ?rank)))
   (?t :todo/title ?title :in ?layer)
   (?layer :todo/rank ?rank))
 (assert (memory:a :todo/rank 1))
@@ -612,7 +612,7 @@ async fn a_field_elected_by_its_least_value_is_one_record_a_subject() -> Result<
 (concept :todo/shown :the app.todo/shown :as {:title text})
 (concept :todo/page :the app.todo/page :as {:html any})
 (concept :todo/first :the app.todo/first :as {:rank any :title any})
-(rule (deduce (?t :todo/first {:rank (min ?rank) :title ?title}))
+(rule (deduce (?t :todo/first (min {:rank ?rank :title ?title} :by ?rank)))
   (?t :todo/title ?title :in ?layer)
   (?layer :todo/rank ?rank))
 (rule (deduce (?t :todo/shown {:title ?title})) (?t :todo/first {:title ?title}))
@@ -1477,7 +1477,7 @@ async fn a_live_query_stops_naming_a_rule_left_out_once_it_is_retracted() -> Res
     )
     .await?;
     replica
-        .write("(rule (deduce (?x :app/top {:mark ?m :best (max ?v)})) (?x :c/mark ?m) (?x :c/many* ?v))")
+        .write("(rule (deduce (?x :app/top (max {:mark ?m :best ?v} :by ?v))) (?x :c/mark ?m) (?x :c/many* ?v))")
         .await?;
     replica
         .receive(

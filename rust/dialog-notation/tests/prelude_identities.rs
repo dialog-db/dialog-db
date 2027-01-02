@@ -204,13 +204,13 @@ const SHAPES: &[Shape] = &[
     ),
     (
         "a concept of the greatest",
-        &["(concept :n/best :the xyz.n/best :as {:x text :rank natural}) (rule (deduce (?t :n/best {:x ?x :rank (max ?r)}))
+        &["(concept :n/best :the xyz.n/best :as {:x text :rank natural}) (rule (deduce (?t :n/best (max {:x ?x :rank ?r} :by ?r)))
              (?t :n/a ?x) (?t :n/rank ?r) (unless (?t :n/b ?x)))"],
         &["deduce deduce:1:4tfuXkcc3oqMpPECqD9jKzbAFaJi9t2WN6CERBvvAzr3"],
     ),
     (
         "a concept of the least",
-        &["(concept :n/best :the xyz.n/best :as {:x text :rank natural}) (rule (deduce (?t :n/best {:x ?x :rank (min ?r)}))
+        &["(concept :n/best :the xyz.n/best :as {:x text :rank natural}) (rule (deduce (?t :n/best (min {:x ?x :rank ?r} :by ?r)))
              (?t :n/a ?x) (?t :n/rank ?r) (unless (?t :n/b ?x)))"],
         &["deduce deduce:1:DZzUN9hYZRyjwgvkWHzBZ3p1sZY2bsPjLUbaqo55mb3X"],
     ),

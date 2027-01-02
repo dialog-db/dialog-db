@@ -384,11 +384,11 @@ const WHOLE: &[Case] = &[
         "a record picked by a field",
         &[
             (
-                "(rule (deduce (?t :k/last {:at (max ?o) :item ?b})) %)",
+                "(rule (deduce (?t :k/last (max {:at ?o :item ?b} :by ?o))) %)",
                 &[B, "(?t :c/other* ?o)"],
             ),
             (
-                "(rule (deduce (?t :k/last {:at (max ?o) :item ?b})) %)",
+                "(rule (deduce (?t :k/last (max {:at ?o :item ?b} :by ?o))) %)",
                 &[B, "(?t :c/other* ?o)"],
             ),
             (
@@ -409,7 +409,7 @@ const WHOLE: &[Case] = &[
                 &["(?t :c/b \"b\")", "(?t :c/other* ?o)"],
             ),
             (
-                "(rule (deduce (?t :k/last {:at (max ?o) :item ?b})) %)",
+                "(rule (deduce (?t :k/last (max {:at ?o :item ?b} :by ?o))) %)",
                 &[B, "(?t :c/other* ?o)", "(?b = \"b\")"],
             ),
             (
@@ -738,15 +738,15 @@ const WHOLE: &[Case] = &[
         "a greatest beside the member it is of",
         &[
             (
-                "(rule (deduce (?t :k/last {:at (max ?n) :item ?o})) %)",
+                "(rule (deduce (?t :k/last (max {:at ?n :item ?o} :by ?n))) %)",
                 &["(?t :c/n ?n)", "(?t :c/other* ?o)"],
             ),
             (
-                "(rule (deduce (?t :k/last {:at (max ?n) :item ?i})) %)",
+                "(rule (deduce (?t :k/last (max {:at ?n :item ?i} :by ?n))) %)",
                 &["(?t :c/n ?n)", "(?t :c/other* ?o)", "(?o = ?i)"],
             ),
             (
-                "(rule (deduce (?t :k/last {:at (max ?m) :item ?o})) %)",
+                "(rule (deduce (?t :k/last (max {:at ?m :item ?o} :by ?m))) %)",
                 &["(?t :c/n ?n)", "(?t :c/other* ?o)", "(?m = ?n)"],
             ),
         ],

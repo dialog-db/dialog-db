@@ -425,9 +425,14 @@ impl Heads {
         match value {
             Syntax::Map(entries) => {
                 let held = entries.iter();
-                Syntax::Map(held.map(|(key, held)| (key.clone(), self.part(held))).collect())
+                Syntax::Map(
+                    held.map(|(key, held)| (key.clone(), self.part(held)))
+                        .collect(),
+                )
             }
-            Syntax::Tuple(items) => Syntax::Tuple(items.iter().map(|item| self.part(item)).collect()),
+            Syntax::Tuple(items) => {
+                Syntax::Tuple(items.iter().map(|item| self.part(item)).collect())
+            }
             other => self.apart_whole(other),
         }
     }

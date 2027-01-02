@@ -106,7 +106,7 @@ fn programs() -> Vec<(String, &'static str)> {
         (
             format!(
                 "(concept :o/row :the demo.o/row :as {{:b any :k any}})
-                     (rule (deduce (w:1 :o/row* {{:k (max ?k) :b ?p}})) {WINDOW} (w:1 :w/pre ?p))"
+                     (rule (deduce (w:1 :o/row* (max {{:k ?k :b ?p}} :by ?k))) {WINDOW} (w:1 :w/pre ?p))"
             ),
             SELECT,
         ),
