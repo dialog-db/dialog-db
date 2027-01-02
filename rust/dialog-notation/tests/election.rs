@@ -659,13 +659,14 @@ async fn a_field_elected_by_its_least_value_is_one_record_a_subject() -> Result<
     let refused = refusal(
         r#"(concept :todo/title :the app.todo/title :as text)
 (concept :todo/rank :the app.todo/rank :as integer)
+(concept :todo/odd :the app.todo/odd :as any)
 (rule (deduce (?t :todo/odd {:hi (max ?rank) :lo (min ?low) :title ?title}))
   (?t :todo/title ?title :in ?layer)
   (?layer :todo/rank ?rank)
   (?layer :todo/rank ?low))"#,
     )?;
     assert!(
-        matches!(&refused, Some(Error::Refused(why)) if why.contains("both elect")),
+        matches!(&refused, Some(Error::Shape(ShapeError::Undetermined(of))) if of == "title"),
         "{refused:?}"
     );
     Ok(())
@@ -1941,7 +1942,7 @@ async fn a_heads_least_or_greatest_of_every_layer_is_one_row() -> Result<()> {
             r#"(concept :n/name :the app.n/name :as text)
 (concept :n/v :the app.n/v :as integer)
 (concept :h/f :the demo.h/f :as {{:n any :x any}})
-(rule (deduce (?t :h/f {{:x ?x :n ({fold} ?n)}})) (?t :n/name ?x :in _) (?t :n/v* ?n :in _))"#
+(rule (deduce (?t :h/f ({fold} {{:x ?x :n ?n}} :by ?n))) (?t :n/name ?x :in _) (?t :n/v* ?n :in _))"#
         );
         let named = program.replace("?x :in _", "?x :in :memory");
         for (program, won, lost) in [

@@ -149,7 +149,7 @@ async fn it_refuses_a_gather_of_one() -> Result<()> {
             "(query (deduce (my:row :my/row* [?p (count ?t)])) (?p :post/title _) (?p :post/tag (option ?t)))",
             "count",
             "?t",
-            "(?p :post/tag* ?t)",
+            "(?p :post/tag* (option ?t))",
         ),
         // What is worked out of one is one, and no star makes it more.
         (

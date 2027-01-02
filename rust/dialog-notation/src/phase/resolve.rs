@@ -469,6 +469,9 @@ fn resolve_given(core: &Core, relations: &Relations, judge: Judged) -> Result<Re
                 false => refused.push(refusal),
             }
         }
+        if !relations.moving() {
+            refused.extend(core.assert.iter().filter_map(unquoted_in_a_list));
+        }
     }
     Refusals::gathered(refused)?;
     Ok(Resolved {
@@ -502,6 +505,28 @@ fn several(core: &Core, primitive: &Definition) -> Vec<Refusal> {
         Some((value(at), error))
     });
     undetermined.chain(constants).collect()
+}
+
+/// The refusal of a name with no quote in what a list that `fact` concludes is
+/// of, `(list [?i foo/bar] :by ?t)`. Its rows are laid out by their key before
+/// their values are compiled, which is where any other such name is refused.
+fn unquoted_in_a_list(fact: &Member) -> Option<Refusal> {
+    fn within(value: &Syntax) -> Option<Error> {
+        if let Some((row, _)) = crate::view::shape::spread::parts(value) {
+            return super::claim::unquoted(None, row).or_else(|| within(row));
+        }
+        match value {
+            Syntax::Tuple(items) => items.iter().find_map(within),
+            Syntax::Map(entries) => entries.iter().find_map(|(_, held)| within(held)),
+            _ => None,
+        }
+    }
+    let (.., value) = fact_parts(&fact.form)?;
+    // A page's names are its own: of elements, and of what they listen for.
+    if crate::view::shape::is_view(&value) {
+        return None;
+    }
+    Some((fact.written(&[Segment::Item(1)]), within(&value)?))
 }
 
 /// The gathers of `core`, resolved as `primitive`, that have one value to gather

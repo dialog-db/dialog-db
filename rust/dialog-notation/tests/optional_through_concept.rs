@@ -288,7 +288,7 @@ const CONCLUDING: [(&str, &str); 5] = [
 
 /// `rule` of `body`. One that picks reads every value it picks from.
 fn with_body(rule: &str, body: &str) -> String {
-    let picks = rule.contains("(max ?y)");
+    let picks = rule.contains("(max ?y)") || rule.contains(":by ?y");
     let names = [":c/opt ", ":todo/flag ", ":todo/raw "];
     let names = names.iter().filter(|_| picks);
     let body = names.fold(body.to_string(), |body, name| {
@@ -325,9 +325,7 @@ async fn it_refuses_a_head_that_says_a_field_that_may_be_missing() -> Result<()>
                 .collect();
             let said = match &refusals[..] {
                 [Some(refused @ Error::WritesUnmarked(_))] => refused.to_string(),
-                [Some(refused @ Error::Refused(_))] if rule.contains("(max ?y)") => {
-                    refused.to_string()
-                }
+                [Some(refused @ Error::Refused(_))] if rule.contains("?y)") => refused.to_string(),
                 _ => anyhow::bail!("{rule}: {refusals:?}"),
             };
             assert!(

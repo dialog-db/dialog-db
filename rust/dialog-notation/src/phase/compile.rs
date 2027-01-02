@@ -263,20 +263,28 @@ fn grouped(definition: &Definition) -> Result<Option<Defined<DeductiveRule>>, Er
             [one] => one.clone(),
             _ => Syntax::Tuple(group),
         };
-        let explained = |refused| crate::view::shape::explained(refused, &value, &premises);
-        let (shown, read, needed) = crate::view::shape::elided(
-            &subject,
-            &value,
-            premises.clone(),
-            crate::view::shape::For::Rules,
-        )
-        .map_err(explained)?;
-        let beside = shape::Beside {
-            needed,
-            ..Default::default()
+        // A count of nothing is `0`, so what it is of has to be said apart. There
+        // is no greatest of nothing: where all are such, what leads to them says
+        // it.
+        let elects = |at: &usize| {
+            spread::Gather::of(&heads.counted[*at].1).is_some_and(spread::Gather::elects)
         };
-        let shaped = shape::Shaped::new("app/counted", &subject, &shown, read, &beside)
-            .map_err(explained)?;
+        let elected = held.iter().all(elects);
+        let mut read = premises.clone();
+        let shaped = loop {
+            let refused = match counts_over(&subject, &value, &read) {
+                Ok(shaped) => break shaped,
+                Err(refused) => refused,
+            };
+            let root = match &refused {
+                shape::ShapeError::Unrooted { free, .. } if elected => shape::root(&read, free),
+                _ => None,
+            };
+            match root.filter(|root| !read.contains(root)) {
+                Some(root) => read.push(root),
+                None => return Err(shape::explained(refused, &value, &premises).into()),
+            }
+        };
         crate::view::stored::gathers(&shaped, &mut given)
     };
     // What a fact counts is told by what that fact names beside, and the rule
@@ -348,6 +356,21 @@ fn grouped(definition: &Definition) -> Result<Option<Defined<DeductiveRule>>, Er
     }
     let made = super::defined::gathering(&when, within, &facts, given.taken)?;
     crate::view::stored::deduced(made).map(Some)
+}
+
+/// What `value` of `subject` gathers over `premises`, in its parts.
+fn counts_over(
+    subject: &Syntax,
+    value: &Syntax,
+    premises: &[Syntax],
+) -> Result<shape::Shaped, shape::ShapeError> {
+    let (shown, read, needed) =
+        shape::elided(subject, value, premises.to_vec(), shape::For::Rules)?;
+    let beside = shape::Beside {
+        needed,
+        ..Default::default()
+    };
+    shape::Shaped::new("app/counted", subject, &shown, read, &beside)
 }
 
 /// The value of `fact`, which `definition` deduces beside another, where it

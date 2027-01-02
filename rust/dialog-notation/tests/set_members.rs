@@ -160,7 +160,7 @@ async fn it_refuses_a_member_no_count_tells() -> Result<()> {
     for text in [
         "(rule (deduce (?s :o/a ?x)) (?s :s/set #{?x ... ?rest}))",
         "(rule (deduce (?s :o/a 1)) (?s :s/name ?x) (unless (?s :s/set #{?x})))",
-        "(query (deduce (my:row :my/row* [?pair])) (?s :s/name ?x) (?pair = #{?x 9}))",
+        "(query (deduce (my:row :my/row* [?x])) (?s :s/name ?x) (?pair = #{?x 9}))",
     ] {
         let Err(refused) = notebook.submit(text).await else {
             anyhow::bail!("{text} is taken");

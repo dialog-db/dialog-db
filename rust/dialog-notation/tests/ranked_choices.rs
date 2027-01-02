@@ -487,7 +487,10 @@ async fn it_stores_the_order_with_the_concept() -> Result<()> {
     let (one, other) = (stored(ONE)?, stored(OTHER)?);
     assert_eq!(one.this, other.this);
     assert_ne!(one.value, other.value);
-    for (claim, greatest) in [(ONE, "{:m :done}"), (OTHER, "{:m :open}")] {
+    for (claim, greatest) in [
+        (ONE, "(my:row :my/row* {:m :done})"),
+        (OTHER, "(my:row :my/row* {:m :open})"),
+    ] {
         let mut notebook = Notebook::open().await?;
         notebook
             .submitted(&format!(
@@ -500,7 +503,7 @@ async fn it_stores_the_order_with_the_concept() -> Result<()> {
             "(query (deduce (my:row :my/row* [?f])) (?c :syntax ?f))",
         )
         .await?;
-        assert_eq!(form, [format!("['{claim}]")]);
+        assert_eq!(form, [format!("(my:row :my/row* ['{claim}])")]);
     }
     Ok(())
 }
@@ -527,7 +530,10 @@ async fn it_keeps_the_order_written_last() -> Result<()> {
             && warned.message.contains("#[:done :doing :open] where it had #[:open :doing :done]")),
         "{told:?}"
     );
-    assert_eq!(asked(&notebook, GREATEST).await?, ["{:m :open}"]);
+    assert_eq!(
+        asked(&notebook, GREATEST).await?,
+        ["(my:row :my/row* {:m :open})"]
+    );
     assert_eq!(asked(&notebook, late).await?, ["(t:2 :o/name \"late\")"]);
 
     let revision = notebook.branch.revision();
@@ -584,7 +590,10 @@ async fn it_ranks_by_no_order_where_a_space_holds_two_or_none() -> Result<()> {
             assert!(checked.steps().is_empty());
         }
         asked(&notebook, ONE).await?;
-        assert_eq!(asked(&notebook, GREATEST).await?, ["{:m :done}"]);
+        assert_eq!(
+            asked(&notebook, GREATEST).await?,
+            ["(my:row :my/row* {:m :done})"]
+        );
     }
     // A set beside an order says nothing against it.
     let notebook = Notebook::open().await?;
@@ -592,7 +601,10 @@ async fn it_ranks_by_no_order_where_a_space_holds_two_or_none() -> Result<()> {
     arrives(&notebook, &one, &one.value).await?;
     asked(&notebook, "(assert (t:1 :t/state :open))").await?;
     asked(&notebook, "(assert (t:2 :t/state :done))").await?;
-    assert_eq!(asked(&notebook, GREATEST).await?, ["{:m :done}"]);
+    assert_eq!(
+        asked(&notebook, GREATEST).await?,
+        ["(my:row :my/row* {:m :done})"]
+    );
     Ok(())
 }
 

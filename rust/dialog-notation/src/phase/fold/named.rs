@@ -183,7 +183,9 @@ pub(super) fn told(
     };
     let (shown, asked): (Vec<_>, Vec<_>) = all.iter().partition(|(_, one)| {
         let shown = |head| shows(head, &one.name);
-        let alone = || !one.elects() || elects_alone(heads, &one.name, written);
+        // A part of a value gathers for itself, and is read beside the rest.
+        let part = || !whole && one.by.is_none() && is_part(heads, &one.name);
+        let alone = || !one.elects() || part() || elects_alone(heads, &one.name, written);
         !writes && !read(&one.name) && heads.iter().all(shown) && alone()
     });
     let over = hanging(heads, written, &all, &asked);
@@ -436,7 +438,10 @@ impl Asked<'_> {
         {
             return Ok(vec![read]);
         }
-        let mut group = group.iter();
+        // The greatest of all there are is of no group either: it is said of one
+        // entity the rule names itself.
+        let of_all = (all.is_empty() && self.one.elects()).then(|| "all[gather]".to_string());
+        let mut group = group.iter().chain(&of_all);
         let (Some(subject), None) = (group.next(), group.next()) else {
             return Err(Error::Unsupported(format!(
                 "a premise reads ?{name}, which is one for each value of several variables, or \
@@ -543,6 +548,10 @@ impl Asked<'_> {
                 .map(|premise| (Syntax::Reference(String::new()), premise));
             let ranks = by.as_ref().map_or("", |_| " :by ?r");
             let head = super::parsed(&format!("(?s :{short} ({word} ?v{ranks}))"))?;
+            let head = match &of_all {
+                Some(_) => super::placed(head, "s", &everything()?),
+                None => head,
+            };
             let head = Syntax::Map(vec![(Syntax::Reference(String::new()), head)]);
             lifted.claims.push(claim);
             lifted.rules.push(Syntax::Application(
@@ -557,7 +566,10 @@ impl Asked<'_> {
             ));
         }
         let folding = Folding {
-            subject: Syntax::Variable(subject.clone()),
+            subject: match &of_all {
+                Some(_) => everything()?,
+                None => Syntax::Variable(subject.clone()),
+            },
             out: name.clone(),
             word,
             folded: short,
@@ -753,6 +765,37 @@ pub(crate) fn picks_whole(head: &Syntax, rank: &str, written: &[Syntax]) -> bool
     elects_alone(std::slice::from_ref(head), rank, &written)
 }
 
+/// Whether the one fact of `heads` shows `name` once, in a part of its value: a
+/// field of a record or an item of a list, however deep.
+fn is_part(heads: &[Syntax], name: &str) -> bool {
+    fn places(value: &Syntax, name: &str, whole: bool) -> usize {
+        match value {
+            Syntax::Variable(held) if held == name && !whole => 1,
+            Syntax::Map(entries) => {
+                let held = entries.iter().map(|(_, held)| places(held, name, false));
+                held.sum()
+            }
+            Syntax::Tuple(items) => items.iter().map(|item| places(item, name, false)).sum(),
+            _ => 0,
+        }
+    }
+    let [head] = heads else {
+        return false;
+    };
+    let facts = match head.applies() {
+        Some("deduce") => head.operand().map_or(&[][..], |operand| &operand.items),
+        _ => std::slice::from_ref(head),
+    };
+    let [fact] = facts else {
+        return false;
+    };
+    let named = super::names(fact)
+        .iter()
+        .filter(|held| *held == name)
+        .count();
+    fact_parts(fact).is_some_and(|(.., value)| named == 1 && places(&value, name, true) == 1)
+}
+
 /// Whether `name`, the greatest or the least of some, can be said in its place
 /// in `heads`. A head that elects takes all it shows of the one it elects, so
 /// what stands beside `name` there has to be one value of what the head is of.
@@ -790,6 +833,11 @@ fn elects_alone(heads: &[Syntax], name: &str, written: &[&Syntax]) -> bool {
     let (held, _) = determined(written, name, of, &Premises::new());
     shown.iter().filter(|held| *held == name).count() == 1
         && (shown.iter()).all(|shown| shown == name || held.contains(shown))
+}
+
+/// The entity a gather of all there are is said of.
+fn everything() -> Result<Syntax, Error> {
+    Ok(Syntax::Constant(crate::syntax::entity("gather:all")?))
 }
 
 /// `read`, `(?l :list/item* ?t)`, folded by `word`, `(?l :list/item* (word

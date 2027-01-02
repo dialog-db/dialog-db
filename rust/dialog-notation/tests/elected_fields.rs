@@ -217,7 +217,7 @@ async fn it_answers_live_as_it_does_anew() -> Result<()> {
         notebook.submit(CLAIMS).await?;
         notebook
             .submitted(&format!(
-                "(rule (deduce (?s :s/pick {{:rank ({word} ?r) :state ?c}})) (?s :s/case* {{:rank ?r :state ?c}}))"
+                "(rule (deduce (?s :s/pick ({word} {{:rank ?r :state ?c}} :by ?r))) (?s :s/case* {{:rank ?r :state ?c}}))"
             ))
             .await?;
         let live = Live::new(notebook.branch.clone());

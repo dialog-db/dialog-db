@@ -5070,6 +5070,16 @@ fn rooted(
     Ok(())
 }
 
+/// The condition that says which `free` there are by the first of `premises` that
+/// reads it, `(?l :list/item* _)`, which [`ShapeError::Unrooted`] shows.
+pub(crate) fn root(premises: &[Syntax], free: &str) -> Option<Syntax> {
+    let binds =
+        |premise: &&Syntax| !matches!(premise.applies(), Some("unless" | "<" | "<=" | ">" | ">="));
+    let mut reads = premises.iter().filter(binds);
+    let first = reads.find(|premise| names(premise).iter().any(|name| name == free))?;
+    Some(branches::rooting(first, free))
+}
+
 /// Whether some read among `premises` types `name` as an entity or is of
 /// it.
 fn is_entity(premises: &[Syntax], name: &str) -> bool {

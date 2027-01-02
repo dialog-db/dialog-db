@@ -289,6 +289,9 @@ What this changes for you:
   names, and the refusal shows the record to pick,
   `(max {:age ?age :name ?name} :by ?age)`.
 - `(max RECORD :by ?x)` picks a record whole, as before.
+- `(?top = (max ?age))` over everybody, with nothing in front to be the greatest
+  of, is read by other conditions: `(?oldest :person/age ?top)`. It was refused in
+  a rule.
 
 Why: a gather says something of what is inside its parentheses and of nothing
 else, so four words are learned as one, and a rule and a query agree.
@@ -300,6 +303,7 @@ else, so four words are learned as one, and a rule and a query agree.
   pick of a whole record, and is shown as one,
   `(max {:age ?age :name ?name} :by ?age)`. Nothing is rewritten. A text that
   spells it `{:age (max ?age) :name ?name}` is refused when it is read again.
+  A space of 0.5 holds no such rule: 0.5.1 refuses a rule that folds.
 
 ### Breaking: a comparison that can never hold is refused
 

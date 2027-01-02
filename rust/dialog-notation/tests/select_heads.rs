@@ -340,15 +340,15 @@ async fn it_spreads_rows_by_their_key() -> Result<()> {
 async fn it_refuses_a_select_showing_what_to_write() -> Result<()> {
     let mut notebook = held().await?;
     for (select, written, rows) in [
-        ("(?i :g/name ?n)", "(?i :g/name ?n)", 4),
-        ("(_ :g/name \"Oat\")", "(_ :g/name \"Oat\")", 3),
+        ("(select (?i :g/name ?n))", "(?i :g/name ?n)", 4),
+        ("(select (_ :g/name \"Oat\"))", "(_ :g/name \"Oat\")", 3),
         (
-            "(query (deduce (my:row :my/row* {:i ?i :most (max ?t)})) (?i :g/name _) (?i :g/tag* ?t))",
+            "(select {:i ?i :most (max ?t)} (?i :g/name _) (?i :g/tag* ?t))",
             "(query (deduce (?i :my/row* {:i ?i :most (max ?t)})) (?i :g/name _) (?i :g/tag* ?t))",
             2,
         ),
         (
-            "(query (deduce (my:row :my/row* [?n (count ?i)])) (_ :g/name ?n) (?i :g/name ?n))",
+            "(select [?n (count ?i)] (_ :g/name ?n) (?i :g/name ?n))",
             "(query (deduce (my:row :my/row* [?n (count ?i)])) (_ :g/name ?n) (?i :g/name ?n))",
             2,
         ),
@@ -516,15 +516,11 @@ async fn it_refuses_a_head_that_no_answer_fills() -> Result<()> {
         ),
         (
             r#"(query (deduce (my:row :my/row* {:x ?i "x" 1})) (?i :g/name _))"#,
-            r#"says the key "x" twice"#,
+            "names key String(\"x\") more than once",
         ),
         (
             "(query (deduce (my:row :my/row* {:x ?t})) (?i :g/name _) (unless (?i :g/tag* ?t)))",
-            "says ?t",
-        ),
-        (
-            "(query (deduce (my:row :my/row* {:x (text ?n)})) (?i :g/name ?n))",
-            "holds (text ?n)",
+            "?t is in `unless` and no premise binds it",
         ),
         (
             "(query (deduce (my:row :my/row* {:x (max ?t)})) (?i :g/name _) (?i :g/tag* (option ?t)))",
@@ -619,8 +615,8 @@ async fn it_refuses_a_select_a_macro_writes() -> Result<()> {
     let used = r#"(app/tagged ?n "b")"#;
     let mut notebook = held().await?;
     for old in [
-        "(?n :g/tag* ?tag)",
-        "(query (deduce (my:row :my/row* {:item ?i :name ?n})) (?i :g/name ?n) (?i :g/tag* ?tag))",
+        "(select (?n :g/tag* ?tag))",
+        "(select {:item ?i :name ?n} (?i :g/name ?n) (?i :g/tag* ?tag))",
     ] {
         let why = refused(&mut notebook, &macros(old)).await?;
         assert!(matches!(why, Error::Retired(..)), "{why:?}");

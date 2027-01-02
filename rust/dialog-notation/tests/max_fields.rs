@@ -17,8 +17,6 @@ use dialog_notation::view::shape::ShapeError;
 mod session;
 use session::Notebook;
 
-use dialog_corpus::{Changes, Statement as _, Value};
-
 /// Red has Ann, 40, and Bob, 12; blue has Cy, 7.
 const TEAMS: &str = r#"
     (concept :team/name :the demo.team/name :as text)
@@ -116,6 +114,69 @@ async fn it_gathers_however_deep_it_stands() -> Result<()> {
     Ok(())
 }
 
+/// So does the greatest of a choice, by the order its cases are written in,
+/// beside a count, in a list, and beside what has one value.
+#[dialog_common::test]
+async fn it_gathers_the_greatest_case_of_a_choice() -> Result<()> {
+    let cases = r#"
+        (concept :person/rank :the demo.person/rank :as #[:novice :expert :chief])
+        (assert (p:ann :person/rank :expert)) (assert (p:bob :person/rank :chief))
+        (assert (p:cy :person/rank :novice))"#;
+    let premises = "(?team :team/name ?title) (?p :person/team ?team) (?p :person/rank ?rank)";
+    for (value, [blue, red]) in [
+        (
+            "{:name ?title :size (count ?p) :highest (max ?rank)}",
+            [
+                r#"{:highest :novice :name "Blue" :size 1}"#,
+                r#"{:highest :chief :name "Red" :size 2}"#,
+            ],
+        ),
+        (
+            "{:lowest (min ?rank) :highest (max ?rank)}",
+            [
+                "{:highest :novice :lowest :novice}",
+                "{:highest :chief :lowest :expert}",
+            ],
+        ),
+        (
+            "[?title (max ?rank)]",
+            [r#"["Blue" :novice]"#, r#"["Red" :chief]"#],
+        ),
+        (
+            "{:name ?title :highest (max ?rank)}",
+            [
+                r#"{:highest :novice :name "Blue"}"#,
+                r#"{:highest :chief :name "Red"}"#,
+            ],
+        ),
+    ] {
+        let expected = [
+            format!("(team:blue :team/about {blue})"),
+            format!("(team:red :team/about {red})"),
+        ];
+        let mut notebook = open().await?;
+        notebook.submit(cases).await?;
+        let about = format!("(deduce (?team :team/about {value})) {premises}");
+        let asked = answers(&mut notebook, &format!("(query {about})")).await?;
+        assert_eq!(asked, expected, "{value}");
+        answers(&mut notebook, &format!("(rule {about})")).await?;
+        let ruled = answers(&mut notebook, "(?team :team/about ?about)").await?;
+        assert_eq!(ruled, expected, "{value}");
+    }
+    let mut notebook = open().await?;
+    notebook.submit(cases).await?;
+    let text = format!(
+        "(query (deduce (?team :team/about {{:rank (max ?rank) :name ?name}})) {premises} \
+         (?p :person/name ?name))"
+    );
+    let refused = refusal(&mut notebook, &text).await?;
+    assert!(
+        matches!(&refused, ShapeError::Unpicked(of, ..) if of == "name"),
+        "{refused}"
+    );
+    Ok(())
+}
+
 /// The record inside it is picked whole.
 #[dialog_common::test]
 async fn it_picks_the_record_written_inside() -> Result<()> {
@@ -156,66 +217,39 @@ async fn it_refuses_what_has_several_values_beside_it() -> Result<()> {
     Ok(())
 }
 
-/// A rule as a 0.5 application stored it: of each team its name and, folded by
-/// itself, the greatest age of its people.
-fn of_0_5() -> Result<Changes> {
-    let named = |name: &str| serde_json::json!({ "?": { "name": name } });
-    let read = |the: &str, kind: &str, this: &str, is: &str| {
-        serde_json::json!({
-            "assert": { "with": { "is": { "the": the, "as": kind } } },
-            "where": { "this": named(this), "is": named(is) }
-        })
-    };
-    let rule = serde_json::json!({
-        "deduce": { "with": {
-            "name": { "the": "demo.eldest/name", "as": "text:" },
-            "age": { "the": "demo.eldest/age", "as": "natural:" }
-        } },
-        "when": [
-            read("demo.team/name", "text:", "this", "name"),
-            read("demo.person/team", "entity:", "p", "this"),
-            read("demo.person/age", "natural:", "p", "years"),
-        ],
-        "reduce": { "age": { "apply": "max", "of": named("years") } }
-    });
-    let body = serde_json::json!({ "format": 3, "rule": rule });
-    let mut stored = Changes::new();
-    dialog_query::AttributeStatement {
-        the: dialog_query::Relation::from("dialog.rule/source".parse::<dialog_corpus::Relation>()?),
-        of: "rule:4NRVchUddVecy2WLPdHgXY87B2b8K8TPgn3BCLQMsJjv".parse()?,
-        is: Value::Bytes(serde_ipld_dagcbor::to_vec(&body)?),
-        cardinality: None,
-    }
-    .assert(&mut stored);
-    Ok(stored)
-}
-
-/// A rule moved from 0.5 gives the greatest beside a name as it did there, and
-/// the text it is shown as says the same.
+/// The greatest of all there are, which no name in front says what it is of, is
+/// named by a condition and read by another, in a query and in a rule, which is
+/// shown as it was written.
 #[dialog_common::test]
-async fn it_answers_a_rule_moved_from_0_5_as_it_did() -> Result<()> {
+async fn it_names_the_greatest_of_all_there_are() -> Result<()> {
+    let premises = "(?p :person/age* ?age) (?top = (max ?age))";
+    let claim = "(concept :all/about :the demo.all/about :as any)";
+    for (value, more, expected) in [
+        ("[?top]", "", "[40]"),
+        ("{:top ?top :of 1}", "", "{:of 1 :top 40}"),
+        ("{:top ?top}", " (?top > 20)", "{:top 40}"),
+        (
+            "{:top ?top :name ?name}",
+            " (?q :person/age ?top) (?q :person/name ?name)",
+            r#"{:name "Ann" :top 40}"#,
+        ),
+    ] {
+        let mut notebook = open().await?;
+        notebook.submit(claim).await?;
+        let about = format!("(deduce (all:it :all/about {value})) {premises}{more}");
+        let expected = [format!("(all:it :all/about {expected})")];
+        let asked = answers(&mut notebook, &format!("(query {about})")).await?;
+        assert_eq!(asked, expected, "{about}");
+        answers(&mut notebook, &format!("(rule {about})")).await?;
+        let ruled = answers(&mut notebook, "(all:it :all/about ?about)").await?;
+        assert_eq!(ruled, expected, "{about}");
+        let shown = answers(&mut notebook, "(?rule :syntax `(rule ... _))").await?;
+        assert!(shown[0].contains("(?top = (max ?age))"), "{shown:?}");
+    }
+    // Of nothing there is none.
     let mut notebook = open().await?;
-    let arrived = of_0_5()?;
-    dialog_repository::helpers::arrive(&notebook.branch, &notebook.operator, arrived).await?;
-    notebook.branch.refresh(&notebook.operator).await?;
-    let migrated = (notebook.branch.migrate())
-        .perform(&notebook.operator)
-        .await?;
-    assert_eq!(migrated.rules.reinstalled.len(), 1, "{migrated:?}");
-    notebook.branch.refresh(&notebook.operator).await?;
-    notebook.reopen(&[TEAMS])?;
-    notebook
-        .submit(
-            "(concept :eldest/name :the demo.eldest/name :as text)
-             (concept :eldest/age :the demo.eldest/age :as natural)",
-        )
-        .await?;
-    let ages = answers(&mut notebook, "(?team :eldest/age ?age)").await?;
-    assert_eq!(
-        ages,
-        ["(team:blue :eldest/age 7)", "(team:red :eldest/age 40)"]
-    );
-    let shown = answers(&mut notebook, "(?def :syntax ?form)").await?;
-    println!("{shown:#?}");
+    let none = "(query (deduce (all:it :all/about [?top])) (?p :person/age* ?age) (?age > 99) \
+                (?top = (max ?age)))";
+    assert!(answers(&mut notebook, none).await?.is_empty());
     Ok(())
 }

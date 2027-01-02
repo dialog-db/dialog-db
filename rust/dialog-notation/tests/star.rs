@@ -694,27 +694,30 @@ async fn it_reveals_the_other_candidate_when_the_winners_definition_is_removed()
     Ok(())
 }
 
-/// A head record with two electing fields, two `max`, two `min`, or one
-/// of each, is refused where it is defined, naming both: which of the two
-/// orders the records is not said.
+/// Two fields of a record that say the greatest or the least are each of their
+/// own, and say nothing of a title beside them: it is refused where it can be
+/// several, and the record taken without it.
 #[dialog_common::test]
-fn it_refuses_a_record_elected_by_two_fields() -> Result<()> {
+fn it_refuses_a_field_beside_two_that_elect() -> Result<()> {
     for (rank, at) in [
         ("max", "max"),
         ("min", "min"),
         ("max", "min"),
         ("min", "max"),
     ] {
-        let refused = refusals(&format!(
+        let text = format!(
             r#"(concept :doc/local :the app.doc/local :as {{:rank integer :at integer :title text}})
+               (concept :doc/card :the app.doc/card :as any)
                (rule (deduce (?d :doc/card {{:rank ({rank} ?r) :at ({at} ?a) :title ?t}}))
                  (?d :doc/local* {{:rank ?r :at ?a :title ?t}}))"#,
-        ))?;
+        );
+        let refused = refusals(&text)?;
         assert!(
-            matches!(refused.as_slice(), [Error::Refused(why)]
-                if why.contains(":rank and :at both elect")),
+            matches!(refused.as_slice(), [Error::Shape(dialog_notation::view::shape::ShapeError::Undetermined(of))] if of == "t"),
             "{rank} {at}: {refused:?}"
         );
+        let alone = text.replace(&format!("({at} ?a) :title ?t"), &format!("({at} ?a)"));
+        assert!(refusals(&alone)?.is_empty(), "{alone}");
     }
     Ok(())
 }
