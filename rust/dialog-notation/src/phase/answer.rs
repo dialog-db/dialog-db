@@ -185,8 +185,9 @@ pub(crate) fn of_any(tree: &Syntax) -> Option<Syntax> {
     let Syntax::Application(subject, operand) = fact else {
         return None;
     };
-    // A count is of the entity it reads, which `_` is none of.
-    let folds = |item: &Syntax| ["count", "distinct"].contains(&item.applies().unwrap_or(""));
+    // One that gathers is refused, as it is written.
+    let folds =
+        |item: &Syntax| ["count", "distinct", "max", "min"].contains(&item.applies().unwrap_or(""));
     if operand.items.iter().any(folds) {
         return None;
     }

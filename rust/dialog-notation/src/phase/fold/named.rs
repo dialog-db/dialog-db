@@ -693,7 +693,7 @@ pub(crate) fn misspelled(rule: &Syntax) -> Option<Error> {
                 (Some("unless"), Some(negated)) => negated.items.as_slice(),
                 _ => std::slice::from_ref(premise),
             };
-            negated.iter().find_map(super::unnamed_gather)
+            (negated.iter()).find_map(|held| super::unnamed_gather(held, &[], false))
         })
 }
 

@@ -503,6 +503,9 @@ impl Error {
             Error::UnstarredPosition(a, b) => Error::UnstarredPosition(a, b),
             Error::SeveralWritten(a, b) => Error::SeveralWritten(a, b),
             Error::TwoWritten(a, b, c) => Error::TwoWritten(a, say(&b), say(&c)),
+            Error::GatherInFact(gather, word, line) => {
+                Error::GatherInFact(say(&gather), word, line.map(|line| say(&line)))
+            }
             Error::ElectsOne(form, relation, word) => Error::ElectsOne(say(&form), relation, word),
             Error::Unranked(word, variable, listing) => Error::Unranked(word, variable, listing),
             Error::ClaimLayer(a, b, c) => Error::ClaimLayer(a, b, c),
@@ -1557,6 +1560,18 @@ pub enum Error {
         claim = .1.trim_end_matches('!')
     )]
     ElectsOne(String, String, String),
+    /// A gather, as written, `(max ?n)`, in a fact that is read, which says a
+    /// value and gathers nothing: its word, and the conditions, or the select,
+    /// to write in its place, where there are some.
+    #[error(
+        "`{0}` stands in a fact that is read, where a value or a variable stands. `{1}` gathers in \
+         what a rule concludes or a select answers, and after `=`: {line}",
+        line = match .2 {
+            Some(line) => format!("write `{line}` in its place"),
+            None => format!("`(?all = ({} ?each))`", .1),
+        }
+    )]
+    GatherInFact(String, String, Option<String>),
     /// The least or the greatest of a listing's cases, `(max ?p)` where `?p` is
     /// one of `#[:low :mid :high]`: a listing means the same in any order, so
     /// none of its cases is the greatest. The electing word, the variable and
