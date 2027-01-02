@@ -208,6 +208,35 @@ Only a program that uses the Rust API meets these:
 - A premise read as a whole number or a decimal, `uint` with `decimal`, gives a
   stored 1.5 as 1 ([#1844](https://github.com/dialog-db/dialog-db/issues/1844)).
 
+### A view shows a `max` or a `min` of what several conditions find
+
+[#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM), for [#2876](https://github.com/dialog-db/dialog-db/issues/2876) and [#2874](https://github.com/dialog-db/dialog-db/issues/2874).
+
+```clj
+(view/html (?team :team/page [:p "Oldest: " ?top])
+  (?p :person/team ?team)
+  (?p :person/age ?age)
+  (?top = (max ?age)))
+```
+
+This was accepted, and the page stayed empty. What a condition gathers is
+answered by a rule of its own, and the branch takes that rule only under the
+name made from it. It made such a name for `count`, `distinct` and a list, and
+none for `max` and `min`. A program that draws a view from the stored rule gave
+the gather another name again.
+
+What this changes for you:
+
+- A view that shows a `max` or a `min` over several conditions is drawn.
+- A view that asks something of what it gathers, `(?n = (count ?p)) (?n > 0)`,
+  is drawn by a program that did not write it. It was empty there, with a
+  warning.
+- A select can compare what `max` or `min` gives, `(?top > 1)`, or read by it,
+  `(?who :person/age ?top)`. It was refused with an inner message.
+- No stored form changes: a view stored before is drawn as it is.
+
+Why: what the check accepts has to run.
+
 ### A page that is opened again reads none of its stored rules anew
 
 [#2858](https://github.com/dialog-db/dialog-db/pull/2858), for [#2856](https://github.com/dialog-db/dialog-db/issues/2856).
