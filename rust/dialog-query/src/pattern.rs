@@ -710,6 +710,30 @@ impl Pattern {
         })
     }
 
+    /// This pattern with each set that takes members into `run` taking them
+    /// into a variable of its own, which `named` gives for the one written. A
+    /// set that takes members into another is any value.
+    pub(crate) fn leaving(
+        &self,
+        run: &str,
+        named: &mut impl FnMut(&Term<Any>) -> Term<Any>,
+    ) -> Pattern {
+        self.replaced_sets(&mut |set| {
+            let runs = set.gathered()?;
+            if !runs.contains(&run) {
+                return Some(Pattern::Term(Term::blank()));
+            }
+            let own = set.parts().iter().map(|part| match part.pattern() {
+                Pattern::Term(term) if part.is_run() && term.name() == Some(run) => {
+                    SetPart::run(named(term))
+                }
+                _ => part.clone(),
+            });
+            // Another name for a run leaves the parts as distinct as they were.
+            Pattern::set(own).ok()
+        })
+    }
+
     /// This pattern with each set that takes members into variables any value.
     pub(crate) fn without_gathered_sets(&self) -> Pattern {
         self.replaced_sets(&mut |set| set.gathered().map(|_| Pattern::Term(Term::blank())))

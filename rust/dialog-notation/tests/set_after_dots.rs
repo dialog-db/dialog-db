@@ -341,3 +341,58 @@ async fn it_writes_of_a_tuple_in_a_set_that_is_read_too() -> Result<()> {
     }
     Ok(())
 }
+
+/// Two sets may leave one `?rest` though each holds what the other writes out.
+/// What is read of `?rest` is then every member of it, and a set that is only
+/// made is made of it.
+#[dialog_common::test]
+async fn it_finds_two_sets_that_share_what_is_left() -> Result<()> {
+    let mut notebook = open().await?;
+    let facts = r#"
+        (concept :l/one :the demo.l/one :as any)
+        (concept :l/two :the demo.l/two :as any)
+        (concept :o/rest :the demo.o/rest :as any)
+        (assert (l:1 :l/one #{9 8 "a"})) (assert (l:1 :l/two #{9 8 "a"}))
+        (assert (l:2 :l/one #{9 "a"})) (assert (l:2 :l/two #{8 "a"}))
+        (assert (l:3 :l/one #{9 "a"})) (assert (l:3 :l/two #{8 "b"}))"#;
+    answers(&mut notebook, facts).await?;
+    let premises = "(?l :l/one #{9 ... ?rest}) (?l :l/two #{8 ... ?rest})";
+    for (select, found) in [
+        (
+            format!("(select [?l ?rest] {premises})"),
+            vec![r#"[l:1 #{"a" 8 9}]"#, r#"[l:2 #{"a"}]"#],
+        ),
+        (
+            format!("(select [?l ?it] {premises} (?rest collection-member ?it))"),
+            vec!["[l:1 8]", "[l:1 9]", r#"[l:1 "a"]"#, r#"[l:2 "a"]"#],
+        ),
+        (
+            "(select [?l ?made] (?l :l/one #{9 ... ?rest}) (?made = #{8 ... ?rest}))".into(),
+            vec![
+                r#"[l:1 #{"a" 8}]"#,
+                r#"[l:2 #{"a" 8}]"#,
+                r#"[l:3 #{"a" 8}]"#,
+            ],
+        ),
+        // `unless` asks of the `?rest` the conditions outside it give, which for
+        // `l:1` is without the `9`.
+        (
+            "(select [?l] (?l :l/one #{9 ... ?rest}) (unless (?l :l/two #{8 ... ?rest})))".into(),
+            vec!["[l:1]", "[l:3]"],
+        ),
+    ] {
+        assert_eq!(answers(&mut notebook, &select).await?, found, "{select}");
+    }
+    let rule = format!("(rule (deduce (?l :o/rest ?rest)) {premises})");
+    answers(&mut notebook, &rule).await?;
+    assert_eq!(
+        answers(&mut notebook, "(select (?l :o/rest ?rest))").await?,
+        [r#"(l:1 :o/rest #{"a" 8 9})"#, r#"(l:2 :o/rest #{"a"})"#]
+    );
+    let asked = r#"(select (?l :o/rest #{9 8 "a"}))"#;
+    assert_eq!(
+        answers(&mut notebook, asked).await?,
+        [r#"(l:1 :o/rest #{"a" 8 9})"#]
+    );
+    Ok(())
+}

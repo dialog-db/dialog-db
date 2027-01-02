@@ -26,7 +26,7 @@ use crate::constraint::{Constraint, Equality};
 use crate::error::{Infeasible, TypeError};
 use crate::formula::query::FormulaQuery;
 use crate::negation::Negation;
-use crate::pattern::{self, Pattern};
+use crate::pattern::{self, Pattern, SetPart};
 use crate::proposition::Proposition;
 use crate::rule::deductive::rename::{Rename, rename_premises};
 use crate::rule::types::TypeEnv;
@@ -280,6 +280,7 @@ impl Planner {
         let types = self.narrow()?;
         meet(&mut self.premises);
         gather(&mut self.premises, scope);
+        let left = share(&mut self.premises, scope);
 
         let conclusions = mem::take(&mut self.conclusions);
         let env = scope.clone();
@@ -338,7 +339,8 @@ impl Planner {
             }
             let mut binds = Environment::new();
             for var_name in bound.iter() {
-                if !env.contains(var_name) {
+                // What one of several sets leaves is no variable of the rule.
+                if !env.contains(var_name) && !left.contains(var_name) {
                     binds.add(var_name);
                 }
             }
@@ -587,7 +589,11 @@ fn meet(premises: &mut [Premise]) {
 /// `?all = #{9 ... ?list}` is then the set a head `#{9 ... ?list}` is, of a
 /// tuple as of a set, whether or not another premise reads `?all`. Taken apart
 /// by it, `?all` would give a set, and lose the row whose `?list` is a tuple.
-/// Where nothing else reads `?list`, it is the set of the other members.
+/// Where nothing else reads `?list`, it is the set of the other members
+/// ([`share`]).
+///
+/// It asks the other premises anew for each such set, so the work grows with
+/// the square of how many a rule has.
 fn gather(premises: &mut Vec<Premise>, scope: &Environment) {
     for at in 0..premises.len() {
         match &premises[at] {
@@ -612,7 +618,10 @@ fn gather(premises: &mut Vec<Premise>, scope: &Environment) {
             Premise::Unless(Negation(Proposition::Constraint(Constraint::Equality(equality))))
                 if equality.this.gathers_sets() || equality.is.gathers_sets() =>
             {
-                if let Some(made) = equality.making(&told(premises, scope)) {
+                // Every variable under `unless` is bound when it is asked.
+                let names = [&equality.this, &equality.is].map(Pattern::variables);
+                let names = names.concat().into_iter().map(String::from).collect();
+                if let Some(made) = equality.making(&names) {
                     premises[at] = Premise::Unless(Negation(Proposition::Constraint(
                         Constraint::Equality(made),
                     )));
@@ -621,10 +630,10 @@ fn gather(premises: &mut Vec<Premise>, scope: &Environment) {
             Premise::Unless(Negation(Proposition::Concept(query)))
                 if query.terms.shapes().any(|(_, shape)| shape.gathers_sets()) =>
             {
-                let told = told(premises, scope);
                 let mut query = query.clone();
                 for (name, shape) in query.terms.clone().shapes() {
-                    let made = shape.of_known_parts(&told, &mut Vec::new());
+                    let names = shape.variables().into_iter().map(String::from);
+                    let made = shape.of_known_parts(&names.collect(), &mut Vec::new());
                     query.terms.set(name.clone(), made);
                 }
                 premises[at] = Premise::Unless(Negation(Proposition::Concept(query)));
@@ -640,13 +649,26 @@ fn gather(premises: &mut Vec<Premise>, scope: &Environment) {
 /// other members are a set there, and may be those of a tuple.
 fn told(premises: &[Premise], scope: &Environment) -> HashSet<String> {
     let mut read = read(premises, Pattern::set_runs);
+    let bound = reached(premises, scope, |_| true);
+    read.retain(|name| bound.contains(name));
+    read
+}
+
+/// The variables `premises` come to bind where `scope` is bound, but for those
+/// that only a set gives after its `...` and `withheld` holds of.
+fn reached(
+    premises: &[Premise],
+    scope: &Environment,
+    withheld: impl Fn(&str) -> bool,
+) -> Environment {
     let gathered = |premise: &Premise| {
         let mut runs = Vec::new();
         if let Some(equality) = equality(premise) {
             equality.this.set_runs(&mut runs);
             equality.is.set_runs(&mut runs);
         }
-        runs.into_iter().map(String::from).collect::<Vec<_>>()
+        let runs = runs.into_iter().filter(|run| withheld(run));
+        runs.map(String::from).collect::<Vec<_>>()
     };
     let positive = premises
         .iter()
@@ -669,11 +691,91 @@ fn told(premises: &[Premise], scope: &Environment) -> HashSet<String> {
             Err(_) => true,
         });
         if waiting.len() == before {
-            break;
+            return bound;
         }
     }
-    read.retain(|name| bound.contains(name));
-    read
+}
+
+/// Make one value of a variable that only sets taken apart give, after the
+/// `...` of each, and tell the variables added for it.
+///
+/// `?a = #{9 ... ?rest}` leaves the members of `?a` but the `9`. Whether
+/// `?rest` holds the `9` too, `?a` does not say, and `?b = #{8 ... ?rest}` may:
+/// it leaves a `9` that `?b` holds. So `?rest` is every member one of them
+/// leaves, the least set there is for them all, and each is then the set its
+/// parts are of that, or there is none. A set whose other side nothing else
+/// gives is made of it.
+fn share(premises: &mut Vec<Premise>, scope: &Environment) -> HashSet<String> {
+    let mut added = HashSet::new();
+    let mut runs = Vec::new();
+    for equality in premises.iter().filter_map(equality) {
+        equality.this.set_runs(&mut runs);
+        equality.is.set_runs(&mut runs);
+    }
+    let mut shared: Vec<String> = Vec::new();
+    for (at, run) in runs.iter().enumerate() {
+        if runs[..at].contains(run) && !shared.iter().any(|name| name == run) {
+            shared.push(run.to_string());
+        }
+    }
+    let assert =
+        |equality| Premise::Assert(Proposition::Constraint(Constraint::Equality(equality)));
+    for run in shared {
+        let known = HashSet::from([run.clone()]);
+        let holding: Vec<(usize, Equality, bool)> = premises
+            .iter()
+            .enumerate()
+            .filter_map(|(at, premise)| {
+                let equality = equality(premise)?;
+                equality.making(&known)?;
+                let others = premises.iter().enumerate();
+                let others = others.filter(|(other, _)| *other != at);
+                let others: Vec<Premise> = others.map(|(_, other)| other.clone()).collect();
+                let env = reached(&others, scope, |name| name == run);
+                Some((at, equality.clone(), equality.gives(&run, &env)))
+            })
+            .collect();
+        let mut left: Vec<Term<Any>> = Vec::new();
+        let mut taken = Vec::new();
+        for (at, equality, _) in holding.iter().filter(|(.., gives)| *gives) {
+            let mut named = |term: &Term<Any>| {
+                let own = Term::var(format!("{run}#{}", left.len()));
+                let own = match term.kind() {
+                    Some(kind) => own.with_kind(kind),
+                    None => own,
+                };
+                left.push(own.clone());
+                own
+            };
+            if let Some(parts) = equality.sharing(&run, &mut named) {
+                taken.push((*at, parts));
+            }
+        }
+        if left.is_empty() {
+            continue;
+        }
+        for (at, equality, _) in holding.iter().filter(|(.., gives)| !gives) {
+            if let Some(made) = equality.making(&known) {
+                premises[*at] = assert(made);
+                premises.extend(equality.beside_sets().map(assert));
+            }
+        }
+        // One set alone leaves what the variable is.
+        if left.len() < 2 {
+            continue;
+        }
+        for (at, [leaving, made]) in taken {
+            premises[at] = assert(leaving);
+            premises.push(assert(made));
+        }
+        let names = left.iter().filter_map(Term::name).map(String::from);
+        let names: HashSet<String> = names.collect();
+        let every = Pattern::set_of(left.into_iter().map(SetPart::run));
+        let every = Equality::between(Term::<Any>::var(run), every).awaiting(&names);
+        premises.push(assert(every));
+        added.extend(names);
+    }
+    added
 }
 
 /// The equality `premise` is, where it must hold.

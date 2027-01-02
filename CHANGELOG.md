@@ -227,6 +227,9 @@ What this changes for you:
   `?all`.
 - Under `unless` the same rows are left out, where they were kept.
 - Where nothing else reads `?names`, it is the set of the other members, as before.
+- Two sets that share it are found where each holds what the other writes out:
+  `(?a = #{9 ... ?rest}) (?b = #{8 ... ?rest})` holds of two sets `#{8 9 "a"}`, and
+  `?rest` is every member one of them leaves, `#{8 9 "a"}`. It found nothing there.
 - Such a query reads every `?names` and looks up the set each one makes, where it
   took each `?all` apart and looked up what was left. Of 1,000 of each, half of them
   tuples, on an empty device, that is 13 waves of fetches for 1,000 rows, where it

@@ -451,3 +451,114 @@ async fn it_meets_a_number_by_its_value_in_every_order() -> anyhow::Result<()> {
     }
     Ok(())
 }
+
+/// `#{constants ... ?rest}`.
+fn rest_of(constants: &[Value]) -> Pattern {
+    let ones = constants.iter().cloned().map(Pattern::from);
+    let run = SetPart::run(Pattern::from(Term::<Any>::var("rest")));
+    Pattern::set(ones.map(SetPart::one).chain([run])).expect("a set pattern")
+}
+
+/// Sets that share what they take after `...`, which nothing else reads: every
+/// pair for which there is such a set is found, one that holds the constant of
+/// the other among them, in every order, in two values, in three and in one.
+#[dialog_common::test]
+async fn it_finds_every_set_that_shares_its_rest_with_another() -> anyhow::Result<()> {
+    let eight = || Value::UnsignedInt(8);
+    let universe = [nine(), eight(), text("a")];
+    let every: Vec<Vec<Value>> = (0..8usize)
+        .map(|bits| {
+            let held = universe.iter().enumerate();
+            let held = held.filter(|(at, _)| bits & (1 << at) != 0);
+            held.map(|(_, value)| value.clone()).collect()
+        })
+        .collect();
+    let sets: Vec<Value> = every.iter().cloned().map(set).collect();
+    let with = |constants: &[Value], rest: &[Value]| set([constants, rest].concat());
+    let equal = |is: &str, pattern: Pattern| {
+        let equality = Equality::between(Term::<Any>::var(is), pattern);
+        Premise::Assert(Proposition::Constraint(Constraint::Equality(equality)))
+    };
+
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    let both: Vec<Value> = sets
+        .iter()
+        .flat_map(|one| sets.iter().map(|other| tuple([one.clone(), other.clone()])))
+        .collect();
+    store(&branch, &operator, [&sets, &both]).await?;
+    let source = TestEnv::new(&branch, &operator, RuleRegistry::new());
+
+    for (first, second) in [
+        (vec![nine()], vec![eight()]),
+        (vec![nine()], vec![nine()]),
+        (vec![nine()], vec![]),
+        (vec![nine(), eight()], vec![eight(), text("a")]),
+    ] {
+        let case = format!("{first:?} {second:?}");
+        let (mut pairs, mut whole) = (BTreeSet::new(), BTreeSet::new());
+        for rest in &every {
+            let (one, other) = (with(&first, rest), with(&second, rest));
+            pairs.insert(row(&[&one, &other]));
+            whole.insert(row(&[&tuple([one, other])]));
+        }
+        let premises = [
+            read("all/is", "one"),
+            read("all/is", "other"),
+            equal("one", rest_of(&first)),
+            equal("other", rest_of(&second)),
+        ];
+        for order in orders(&premises) {
+            let rows = found(&source, order, &["one", "other"]).await?;
+            assert_eq!(rows, pairs, "{case}");
+        }
+        // In one value.
+        let premises = [
+            read("part/is", "pair"),
+            equal("pair", Pattern::tuple([rest_of(&first), rest_of(&second)])),
+        ];
+        for order in orders(&premises) {
+            let rows = found(&source, order, &["pair"]).await?;
+            assert_eq!(rows, whole, "{case} in one");
+        }
+        // With one of them read, the other is made of what it leaves.
+        let premises = [
+            read("all/is", "one"),
+            equal("one", rest_of(&first)),
+            equal("other", rest_of(&second)),
+        ];
+        let made: BTreeSet<String> = every
+            .iter()
+            .filter(|rest| !rest.iter().any(|held| first.contains(held)))
+            .map(|rest| row(&[&with(&first, rest), &with(&second, rest)]))
+            .collect();
+        for order in orders(&premises) {
+            let rows = found(&source, order, &["one", "other"]).await?;
+            assert_eq!(rows, made, "{case} of one");
+        }
+    }
+
+    // Three of them.
+    let premises = [
+        read("all/is", "one"),
+        read("part/is", "pair"),
+        equal("one", rest_of(&[text("a")])),
+        equal(
+            "pair",
+            Pattern::tuple([rest_of(&[nine()]), rest_of(&[eight()])]),
+        ),
+    ];
+    let threes: BTreeSet<String> = every
+        .iter()
+        .map(|rest| {
+            let pair = tuple([with(&[nine()], rest), with(&[eight()], rest)]);
+            row(&[&with(&[text("a")], rest), &pair])
+        })
+        .collect();
+    for order in orders(&premises) {
+        let rows = found(&source, order, &["one", "pair"]).await?;
+        assert_eq!(rows, threes, "three");
+    }
+    Ok(())
+}

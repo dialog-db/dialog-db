@@ -307,6 +307,49 @@ impl Equality {
         (!waits.is_empty()).then_some(Self { waits, ..made })
     }
 
+    /// This equality, which waits for every one of `names`, those of a set it
+    /// makes.
+    pub(crate) fn awaiting(mut self, names: &HashSet<String>) -> Self {
+        self.waits = names.iter().cloned().collect();
+        self.waits.sort_unstable();
+        self
+    }
+
+    /// This equality as it takes sets that share `run` after their `...` apart,
+    /// each into a variable of its own ([`Pattern::leaving`]), and as it then
+    /// holds of the one `run`, which it waits for.
+    pub(crate) fn sharing(
+        &self,
+        run: &str,
+        named: &mut impl FnMut(&Term<Any>) -> Term<Any>,
+    ) -> Option<[Self; 2]> {
+        let leaving = Self {
+            this: self.this.leaving(run, named),
+            is: self.is.leaving(run, named),
+            ..self.clone()
+        };
+        let made = self.making(&HashSet::from([run.to_string()]))?;
+        let made = Self {
+            this: made.this.without_gathered_sets(),
+            is: made.is.without_gathered_sets(),
+            ..made
+        };
+        Some([leaving, made])
+    }
+
+    /// Whether a side of this equality that holds a set which takes members
+    /// into `run` is taken apart where `env` is bound: its other side is known,
+    /// and not by `run`.
+    pub(crate) fn gives(&self, run: &str, env: &Environment) -> bool {
+        let takes = |side: &Pattern| {
+            let mut runs = Vec::new();
+            side.set_runs(&mut runs);
+            runs.contains(&run)
+        };
+        let known = |side: &Pattern| !side.variables().contains(&run) && side.is_bound(env);
+        (takes(&self.this) && known(&self.is)) || (takes(&self.is) && known(&self.this))
+    }
+
     /// What this equality says of its sides beside the sets that take members
     /// after `...`, as an equality of its own. `None` where it says nothing
     /// more, or holds no such set.
