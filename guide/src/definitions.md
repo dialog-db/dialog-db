@@ -258,7 +258,7 @@ The first rule, the one that deduces, takes the same steps. It expands to a `ded
 
 The record is one value of one relation. A reader that wants only the name takes that member, `(?item :grocery/item {:name ?name})`. What a rule derives is in `:memory` unless its conclusion names [another layer](./layers.md), and the canonical form writes `_` there for `:memory`.
 
-If a head holds `(max ?x)`, the rule picks: `(rule (deduce (?shop :grocery/newest {:at (max ?at) :item ?item})) …)` gives each shop the one record with the greatest `:at`. It picks among what that rule finds. If a second rule concludes `:grocery/newest` too, each has its own pick, and a plain read shows the latest of them, as for any relation. To pick among what several rules find, let them conclude one starred relation and have one rule pick from it. `(min ?x)` picks the least, and `(count ?x)` and `(distinct ?x)` gather. What is picked by needs an order. The cases of a listed type have none, so `(max ?state)` over `#[:open :done]` is refused: give each case a number, `{:rank 0 :state :open}`, and pick by that. A rule picks first, and its concept's type is asked of the one it picked: where the concept lists `#[:open :done]` and what ranks greatest is `:gone`, the rule concludes nothing, not the best of those listed. To leave such a value out of the pick, read it by a concept of that type.
+If a head holds `(max ?x)`, the rule picks: `(rule (deduce (?shop :grocery/newest {:at (max ?at) :item ?item})) …)` gives each shop the one record with the greatest `:at`. It picks among what that rule finds. If a second rule concludes `:grocery/newest` too, each has its own pick, and a plain read shows the latest of them, as for any relation. To pick among what several rules find, let them conclude one starred relation and have one rule pick from it. `(min ?x)` picks the least, and `(count ?x)` and `(distinct ?x)` gather. The cases of a choice are in the order they are written, so over `#[:open :done]` `(max ?state)` is `:done` (see [The order of a choice](./facts.md#the-order-of-a-choice)). A rule picks first, and its concept's type is asked of the one it picked: where the concept lists `#[:open :done]` and what ranks greatest is `:gone`, the rule concludes nothing, not the best of those listed. To leave such a value out of the pick, read it by a concept of that type.
 
 A rule can gather what it finds into one value. `(count ?item)` in a head is how many there are, `(distinct ?item)` the set of them, and `(list ?name :by ?at)` a tuple of the names, in the order of `?at`:
 
@@ -396,7 +396,7 @@ constant   ::= "text" | number | true | false
             |  'demo.grocery/done          ; a symbol
 type       ::= bytes | entity | boolean | text | symbol
             |  natural | integer | float | …
-            |  #[ keyword … ]              ; one of these, #[:done :todo]
+            |  #[ keyword … ]              ; one of these, the least first
 
 formula    ::= (input name output)         ; (?done dialog/boolean-not ?flipped)
             |  ([?a ?b] dialog/math-sum ?c)

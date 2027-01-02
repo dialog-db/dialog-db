@@ -268,6 +268,99 @@ Nothing stored changes. A rule stored with such a comparison runs as it did.
 Why: it is a mistake every time, and the concepts say so before anything runs.
 `=` between two such values was refused already.
 
+### Breaking: a choice ranks its cases in the order they are written
+
+[#2891](https://github.com/dialog-db/dialog-db/pull/2891).
+
+The cases of a choice go from the least to the greatest, as they are written:
+
+```clj
+(concept :todo/title :the app.todo/title :as text)
+(concept :todo/state :the app.todo/state :as #[:open :doing :done])
+(assert (todo:1 :todo/title "milk" :todo/state :done))
+(assert (todo:2 :todo/title "eggs" :todo/state :open))
+(select {:furthest (max ?state)} (?todo :todo/state ?state))
+(select [?title] (?todo :todo/title ?title :todo/state ?state) (?state > :open))
+```
+
+The first gives `:done` and the second `"milk"`. `max` and `min` of a choice
+were refused, and `<`, `<=`, `>`, `>=` and the list `[... {?state ?title}]` went
+by the alphabet, where `:open` is above `:done`.
+
+What this changes for you:
+
+- `max`, `min`, the four comparisons and the order of a list go by the order
+  written, in a select, a rule, a rule that writes and a view.
+- A comparison with a case that the choice does not list is refused
+  (`Error::NoCase`), and so is one of two choices that rank a case they share
+  differently (`Error::RankedApart`).
+- A rule keeps the order it was written with. After you add a case to a concept
+  or move one, apply each rule that ranks by it again.
+- A text that writes a concept with its cases in another order than the space
+  has takes the place of that order, and warns. One text that writes both orders
+  is refused.
+- Where two replicas wrote one concept in two orders, neither holds: what ranks
+  by it is refused on both (`Error::Unranked`) until the concept is written
+  again. Reads that rank nothing, and stored rules, answer as before.
+- A variable that may have no value can't be taken or listed by its place in a
+  choice: read it without `(option …)`.
+- `(?first = (min ?title :by ?state))`, a condition that names what one value is
+  taken by another, can be written in a rule and a select. It was a part of a
+  head only.
+- A stored rule that reads a choice, `(?todo :todo/state ?state)`, is shown as it
+  was written again. It was shown in its stored form with a `refusal` round it.
+- A list of tuples written out, `({:of [[0 :open] [1 :done]]} collection-member
+  [?at ?state])`, that has a row for every case `?state` may be is looked up
+  once `?state` is read. A plan began with it and then read the facts once for
+  each case. What ranks a choice waits for no more fetches than what goes by the
+  alphabet.
+
+Why: a choice of states or levels has an order, its author writes it down, and
+an answer by the alphabet is nobody's.
+
+#### Compatibility and migration
+
+- A concept stores the cases as a tuple, in the order written, where it stored a
+  set. Its entity is the one it was, so names, facts and rules stay. 0.5
+  had no choices, so a move from it changes nothing here.
+- Concepts that an earlier build of 0.6 stored with a set are read as they were,
+  and have no order. What ranks by one is refused until the text that declares
+  it is applied again, which needs no more than that. Such a build sets aside a
+  concept stored with a tuple.
+- A rule that ranks a choice holds the cases and their places, so it is stored
+  under another name than one that went by the alphabet. A stored rule that did
+  goes on doing so until it is applied again.
+- A rule that ranks no choice is stored as it was, under its name.
+
+### A view shows a `max` or a `min` of what several conditions find
+
+[#2877](https://github.com/dialog-db/dialog-db/pull/2877), for [#2876](https://github.com/dialog-db/dialog-db/issues/2876) and [#2874](https://github.com/dialog-db/dialog-db/issues/2874).
+
+```clj
+(view/html (?team :team/page [:p "Oldest: " ?top])
+  (?p :person/team ?team)
+  (?p :person/age ?age)
+  (?top = (max ?age)))
+```
+
+This was accepted, and the page stayed empty. What a condition gathers is
+answered by a rule of its own, and the branch takes that rule only under the
+name made from it. It made such a name for `count`, `distinct` and a list, and
+none for `max` and `min`. A program that draws a view from the stored rule gave
+the gather another name again.
+
+What this changes for you:
+
+- A view that shows a `max` or a `min` over several conditions is drawn.
+- A view that asks something of what it gathers, `(?n = (count ?p)) (?n > 0)`,
+  is drawn by a program that did not write it. It was empty there, with a
+  warning.
+- A select can compare what `max` or `min` gives, `(?top > 1)`, or read by it,
+  `(?who :person/age ?top)`. It was refused with an inner message.
+- No stored form changes: a view stored before is drawn as it is.
+
+Why: what the check accepts has to run.
+
 ### A large rule is prepared in time that grows with its size
 
 [#2862](https://github.com/dialog-db/dialog-db/pull/2862)

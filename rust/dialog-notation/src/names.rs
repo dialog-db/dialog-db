@@ -303,9 +303,15 @@ async fn held<S: Read<E>, E: Reader>(
     let named = try_join_all(named).await;
     for (name, relation, values) in named.map_err(|error| Error::Read(error.to_string()))? {
         // In the order of the claims' entities, whichever came first.
-        let values: BTreeMap<Entity, Value> = values
+        let mut each: BTreeMap<Entity, Vec<Value>> = BTreeMap::new();
+        for value in values {
+            if let Ok(this) = claimed::entity(&value) {
+                each.entry(this).or_default().push(value);
+            }
+        }
+        let values: BTreeMap<Entity, Value> = each
             .into_iter()
-            .filter_map(|value| Some((claimed::entity(&value).ok()?, value)))
+            .filter_map(|(this, values)| Some((this, claimed::settled(values)?)))
             .collect();
         for (this, value) in &values {
             let read = match relation {
@@ -447,6 +453,9 @@ pub(crate) struct Standing {
     /// A warning for each claim of the document that a value written for one
     /// the database alone holds can be taken for, or the other way round.
     pub(crate) overlapping: Vec<Diagnostic>,
+    /// What is stored of the claims with their cases in another order, or in
+    /// none, which the document's takes the place of.
+    pub(crate) reordered: Vec<dialog_query::Claim>,
     /// The definitions stored as the document writes them, each by its
     /// entity.
     pub(crate) definitions: BTreeSet<Entity>,
@@ -651,18 +660,23 @@ pub(crate) async fn standing<S: Read<E>, E: Reader>(
             let values = store.read(values, &[], env).await.ok()?.rows;
             let holds = values.iter().any(|fact| fact.is == stored.value);
             let others = match named {
-                true => overlapping(claim, values.into_iter().map(|fact| fact.is), gone),
+                true => overlapping(claim, values.iter().map(|fact| fact.is.clone()), gone),
                 false => Vec::new(),
             };
-            Some((holds, others))
+            Some((holds, others, otherwise(stored, values)))
         }));
         let places = places.await;
         // Where one of the two is missing, both are written.
-        let holds = places.iter().all(|place| matches!(place, Some((true, _))));
-        let others: Vec<Claim> = places.into_iter().flatten().flat_map(|(_, o)| o).collect();
+        let holds = places.iter().all(|place| matches!(place, Some((true, ..))));
+        let (mut others, mut reordered) = (Vec::new(), Vec::new());
+        for (_, beside, again) in places.into_iter().flatten() {
+            others.extend(beside);
+            reordered.extend(again);
+        }
         (
             holds.then(|| (stored.this.clone(), stored.name.clone())),
             others,
+            reordered,
         )
     }));
     let definitions: BTreeSet<Entity> = (checked.steps().iter())
@@ -775,7 +789,10 @@ pub(crate) async fn standing<S: Read<E>, E: Reader>(
     let answered = pin!(join4(join(held, defined), said, ahead, competing));
     let ((held, definitions), said, competing) = match select(answered, commit).await {
         Either::Left(((held, said, _, competing), commit)) => {
-            let stands = held.0.iter().all(|(stands, _)| stands.is_some())
+            let stands = held
+                .0
+                .iter()
+                .all(|(stands, _, again)| stands.is_some() && again.is_empty())
                 && (checked.steps().iter().flat_map(self::definitions))
                     .all(|(of, _)| held.1.contains(&of))
                 && said.iter().all(Option::is_some)
@@ -801,13 +818,75 @@ pub(crate) async fn standing<S: Read<E>, E: Reader>(
         definitions,
         ..Standing::default()
     };
-    for (claim, (stands, others)) in claims.iter().zip(held) {
+    for (claim, (stands, others, reordered)) in claims.iter().zip(held) {
         standing.claims.extend(stands);
+        if standing.overlapping.len() < WARNED {
+            standing.overlapping.extend(ranked_anew(claim, &reordered));
+        }
+        standing.reordered.extend(reordered);
         if !others.is_empty() && standing.overlapping.len() < WARNED {
             standing.overlapping.push(overlapped(claim, &others));
         }
     }
     standing
+}
+
+/// Those of `held`, what a place of `stored` holds, that are the same claim with
+/// its cases in another order, or in none.
+fn otherwise(stored: &StoredClaim, held: Vec<dialog_query::Claim>) -> Vec<dialog_query::Claim> {
+    let again = |fact: &dialog_query::Claim| {
+        fact.is != stored.value && claimed::entity(&fact.is).is_ok_and(|this| this == stored.this)
+    };
+    held.into_iter().filter(again).collect()
+}
+
+/// What `store` holds of `claims`, which earlier documents left unsaved, with
+/// their cases in another order, or in none.
+pub(crate) async fn reordered<S: Read<E>, E: Reader>(
+    claims: &[StoredClaim],
+    store: &S,
+    env: &E,
+) -> Vec<dialog_query::Claim> {
+    let Some(primary) = primary() else {
+        return Vec::new();
+    };
+    let primary = &primary;
+    let places = claims.iter().flat_map(|stored| {
+        let places = stored.places();
+        places.map(move |of| async move {
+            let values = values_on(of)?.with_layer(Term::from(primary.clone()));
+            let values = store.read(values, &[], env).await.ok()?.rows;
+            Some(otherwise(stored, values))
+        })
+    });
+    let held = join_all(places).await;
+    held.into_iter().flatten().flatten().collect()
+}
+
+/// The warning that `claim` ranks its cases otherwise than `reordered`, what the
+/// database held of it, did.
+fn ranked_anew(
+    claim: &crate::DeclaredClaim,
+    reordered: &[dialog_query::Claim],
+) -> Option<Diagnostic> {
+    let stored = &claim.stored;
+    let before = (reordered.iter())
+        .filter(|fact| claimed::unranked(&fact.is) != fact.is)
+        .find_map(|fact| claimed::read(&stored.name, &stored.this, &fact.is).ok())?;
+    let said = format!(
+        "this text writes the cases of `:{}` in another order than this space had them, {} where \
+         it had {}, and the order written here holds from now on. A rule keeps the order it was \
+         applied with: apply again each that ranks by it, with `<`, `>`, `max`, `min` or a list \
+         in its order",
+        stored.name,
+        claim.claim.value.form(),
+        before.value.form(),
+    );
+    Some(Diagnostic::warned(
+        None,
+        vec![Segment::Item(claim.source.index)],
+        said,
+    ))
 }
 
 /// Those of `values`, what the database holds under the name of `claim`, that

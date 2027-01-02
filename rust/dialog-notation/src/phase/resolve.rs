@@ -2349,7 +2349,7 @@ fn guards(
             let cases = asks
                 .into_iter()
                 .filter_map(|(kind, _)| match kind {
-                    Type::Enum(cases) => Some(cases.into_iter().collect()),
+                    Type::Enum(cases) => Some(cases.iter().cloned().collect()),
                     _ => None,
                 })
                 .reduce(|one: std::collections::BTreeSet<String>, other| &one & &other)?;
@@ -3983,10 +3983,10 @@ fn unlisted(
                     }
                 }
                 for (name, kinds) in read {
-                    let listings: Option<Vec<&Vec<String>>> = kinds
+                    let listings: Option<Vec<&[String]>> = kinds
                         .iter()
                         .map(|kind| match kind {
-                            Type::Enum(cases) => Some(cases),
+                            Type::Enum(cases) => Some(&**cases),
                             _ => None,
                         })
                         .collect();
