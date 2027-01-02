@@ -335,9 +335,8 @@ jobs:
 
   # Beside the Rust lints, not after them. The lints take a quarter of an
   # hour, and a run that waits for them before it starts a test cannot
-  # finish in less than that plus the slowest configuration. A commit that
-  # fails a lint now spends runner time on tests whose result is not
-  # needed; that is the price of hearing about both sooner.
+  # finish in less than that plus the slowest configuration. When the Rust
+  # lints fail on a pull request, `stop_tests` below ends the tests.
   tests:
     name: 'Tests'
     needs: ['lint_nix']
@@ -428,3 +427,30 @@ jobs:
         if: always()
         shell: bash
         run: scripts/ci/swap.sh report
+
+  # A pull request whose Rust lints fail needs another push, and that push
+  # runs every test again. So its tests end here, and the machines go to
+  # whoever waits for one. The gates run on.
+  #
+  # There is no way to cancel one job of a run. A job that enters a
+  # concurrency group with `cancel-in-progress` cancels the job that holds
+  # the group, so this enters the group of each test job of its own run. It
+  # has to name the groups and the configurations as `tests` does.
+  stop_tests:
+    name: 'Stop tests'
+    needs: ['lint_rust']
+    if: ${{ !cancelled() && needs.lint_rust.result == 'failure' && github.event_name == 'pull_request' }}
+    runs-on: 'ubuntu-latest'
+    concurrency:
+      group: tests-${{ matrix.configuration }}-${{ github.run_id }}
+      cancel-in-progress: true
+    strategy:
+      matrix:
+        configuration:
+          - 'test:native:debug'
+          - 'test:native:release'
+          - 'test:web:debug'
+          - 'test:web:release'
+          - 'test:cross:integration'
+    steps:
+      - run: echo "Lint Rust failed, so ${{ matrix.configuration }} is not run to its end."
