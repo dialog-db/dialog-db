@@ -16,12 +16,8 @@ use std::collections::BTreeSet;
 use super::{Folding, HEAD_FOLDS, Lifted, no_number, placed, renamed, told_as};
 use crate::Error;
 use crate::phase::claim::Relations;
-<<<<<<< HEAD
 use crate::phase::{applied_layer, fact_parts, formula_parts, keyword, wrapped};
-=======
-use crate::phase::{fact_parts, formula_parts, wrapped};
 use crate::primitive::listed;
->>>>>>> refs/tmp/p2891
 use crate::syntax::{Parameters, Syntax};
 use crate::view::shape::ShapeError;
 use crate::view::shape::branches::{Branches, Names, Premises, rooting};
@@ -283,7 +279,7 @@ fn hanging(
         .map(|premise| super::names(premise))
         .collect();
     let hangs = |one: &Named| {
-        let mut reached = Names::from([one.of.clone()]);
+        let mut reached = one.goes_over();
         loop {
             let before = reached.len();
             for names in &premises {
