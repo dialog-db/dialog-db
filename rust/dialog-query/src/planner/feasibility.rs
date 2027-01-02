@@ -107,6 +107,17 @@ impl<'a> Slot<'a> {
         }
     }
 
+    /// Whether this slot holds a variable that `environment` does not bind
+    /// yet: whether [`bind`](Self::bind) adds any. A shape that holds a blank
+    /// is never bound, and may leave none.
+    fn leaves(&self, environment: &Environment) -> bool {
+        let open = |term: &Term<Any>| term.name().is_some() && !term.is_bound(environment);
+        match self {
+            Slot::Term(term) => open(term),
+            Slot::Shape(pattern) => pattern.terms().into_iter().any(open),
+        }
+    }
+
     /// Add the variables this slot holds that `environment` does not
     /// bind yet to `into`.
     fn bind(&self, environment: &Environment, into: &mut Environment) {
@@ -189,6 +200,34 @@ impl Needs {
             .iter()
             .filter(|(name, _)| *name != "in")
             .filter_map(|(_, term)| term.name())
+    }
+
+    /// Whether the premise cannot run where `environment` is bound: what
+    /// [`feasible`](Self::feasible) says, without the variables it needs.
+    pub(crate) fn waits(&self, environment: &Environment) -> bool {
+        let slots = || {
+            self.schema.iter().filter_map(|(name, field)| {
+                Some((&field.requirement, Slot::of(&self.parameters, name)?))
+            })
+        };
+        let needed = |slot: &Slot<'_>| !slot.is_bound(environment) && slot.leaves(environment);
+        slots().any(|(requirement, slot)| match requirement {
+            Requirement::Optional => false,
+            Requirement::Required(None) => needed(&slot),
+            Requirement::Required(Some(group)) => {
+                needed(&slot)
+                    && !slots().any(|(other, slot)| {
+                        matches!(other, Requirement::Required(Some(other)) if other == group)
+                            && slot.is_bound(environment)
+                    })
+            }
+        })
+    }
+
+    /// Whether the premise holds a map or a list of terms, each of which may
+    /// bind as many variables as it has places.
+    pub(crate) fn holds_shapes(&self) -> bool {
+        self.parameters.has_shapes()
     }
 
     /// The premise's [`feasible`](Premise::feasible).

@@ -21,7 +21,7 @@
   (?n :notebook/title _)
   (?n :notebook/at* {?k ?b})
   (?order = [:div {:class "notebook-order"}
-              ... {?k [:span {:class "notebook-order__item" :data-block ?b :data-key ?k}]}]))
+              ... (list [:span {:class "notebook-order__item" :data-block ?b :data-key ?k}] :by ?k)]))
 
 ; YAML 359-369.
 

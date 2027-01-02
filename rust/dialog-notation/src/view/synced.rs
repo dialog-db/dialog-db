@@ -63,6 +63,7 @@ mod from_branch {
     use crate::analyze::{read_attributes, read_values};
     use crate::live::Reader;
     use crate::phase::claim::{Claim, Type};
+    use crate::phase::compile::Lowers;
     use crate::syntax::Syntax;
     use crate::view::answering::Answering;
     use crate::view::kept;
@@ -139,9 +140,12 @@ mod from_branch {
     /// The rule stored under `entity`, one of `bodies`, which `entity` is a
     /// hash of. What it concludes is for the caller to ask: the branch finds a
     /// rule by what is written beside it, which a peer may write.
-    fn body(entity: &Entity, bodies: &[Read], rules: &kept::ReadRules) -> Option<kept::Stored> {
-        let mut bodies = bodies.iter();
-        bodies.find_map(|body| kept::stored(entity, &body.is, rules))
+    fn body<E>(entity: &Entity, bodies: &[Read], within: &Within<'_, E>) -> Option<kept::Stored> {
+        bodies.iter().find_map(|body| {
+            kept::stored(entity, &body.is, within.rules, || {
+                within.branch.rule_of(entity, &body.is).ok()
+            })
+        })
     }
 
     /// The rules that a read of each of `relations` runs without, though the
@@ -238,6 +242,7 @@ mod from_branch {
             found: &'a BTreeMap<String, Held>,
             open: &BTreeMap<&'a str, Open<'a>>,
             analyzer: &mut Analyzer,
+            lowers: Lowers,
         ) -> Option<Option<&'a Entity>> {
             while let Some(view) = self.held.views.get(self.at) {
                 if let Some((form, mut reads)) = self.left.take() {
@@ -248,7 +253,7 @@ mod from_branch {
                         self.left = Some((form, reads));
                         return None;
                     }
-                    match shape(self.relation, view, form, self.held.drawn, analyzer) {
+                    match shape(self.relation, view, form, self.held.drawn, analyzer, lowers) {
                         Ok(shaped) => {
                             analyzer.keep_shape(&shaped);
                             return Some(Some(&view.rule));
@@ -408,8 +413,10 @@ mod from_branch {
                 asked: asked_for,
             }));
         }
-        let mut with = analyzer.clone();
-        let said = read.within(|| keep(&found, &mut with));
+        let draws = |tree: &Syntax| matches!(tree.applies(), Some("concept" | "select"));
+        let whole = |tree: &Syntax| tree.applies() == Some("concept") || selected(tree).is_some();
+        let only_draws = trees.iter().all(draws) && checked.analyzed().iter().all(whole);
+        let (mut with, said) = read.within(|| kept_by(&found, analyzer, only_draws));
         let said = said
             .into_iter()
             .filter_map(|(relation, message)| {
@@ -569,10 +576,7 @@ mod from_branch {
         within: &Within<'_, E>,
     ) -> Result<Option<Held>, Error> {
         let Within {
-            branch,
-            gone,
-            rules: read,
-            env,
+            branch, gone, env, ..
         } = *within;
         let Ok(the) = relation.parse::<Relation>() else {
             return Ok(None);
@@ -608,7 +612,7 @@ mod from_branch {
             }
             let rule = read_as.of;
             standing.push(rule.clone());
-            let form = match body(&rule, &bodies, read) {
+            let form = match body(&rule, &bodies, within) {
                 None => Err(aside(&RuleError::Forged)),
                 Some(stored) if !stored.concludes.contains(&on) => {
                     Err(aside(&"it concludes another relation"))
@@ -658,6 +662,38 @@ mod from_branch {
         Ok(found)
     }
 
+    /// `analyzer` with the shape of the view of each relation of `found`, and
+    /// what there is to say of them ([`keep`]). `only_draws` says that the
+    /// document asks for views, each whole, and writes nothing.
+    ///
+    /// To find that a view can be lowered takes as long as all the rest, and
+    /// one that is placed in another is lowered again in that. So where nothing
+    /// but the views it draws is made of them, those are lowered alone. Where one
+    /// of them cannot be, each is, those before the ones that place them: what
+    /// is then refused is the view at fault, and another of its relation may
+    /// take its place.
+    fn kept_by(
+        found: &BTreeMap<String, Held>,
+        analyzer: &Analyzer,
+        only_draws: bool,
+    ) -> (Analyzer, BTreeMap<String, String>) {
+        if only_draws {
+            let mut with = analyzer.clone();
+            let said = keep(found, &mut with, Lowers::Later);
+            let mut drawn = found.iter().filter(|(_, held)| held.drawn);
+            let lowered = drawn.all(|(relation, _)| {
+                let shaped = with.shapes().get(relation);
+                shaped.is_none_or(|shaped| shaped.lowerable().is_ok())
+            });
+            if lowered {
+                return (with, said);
+            }
+        }
+        let mut with = analyzer.clone();
+        let said = keep(found, &mut with, Lowers::Now);
+        (with, said)
+    }
+
     /// Have `analyzer` keep the shape of the view of each relation of `found`,
     /// each after those it reads, and give what its author has to know of it:
     /// that no view is drawn and why, or that several rules conclude the
@@ -670,7 +706,11 @@ mod from_branch {
     /// that stand equal the later rule's is elected. Where one rule's facts
     /// are newer for a subject, or only another rule answers one, the two
     /// differ, and the warning says so (#2149).
-    fn keep(found: &BTreeMap<String, Held>, analyzer: &mut Analyzer) -> BTreeMap<String, String> {
+    fn keep(
+        found: &BTreeMap<String, Held>,
+        analyzer: &mut Analyzer,
+        lowers: Lowers,
+    ) -> BTreeMap<String, String> {
         let mut open: BTreeMap<&str, Open> = found
             .iter()
             .map(|(relation, held)| (relation.as_str(), Open::new(relation, held, found)))
@@ -682,7 +722,7 @@ mod from_branch {
                 let Some(mut one) = open.remove(relation) else {
                     continue;
                 };
-                match one.settle(found, &open, analyzer) {
+                match one.settle(found, &open, analyzer, lowers) {
                     Some(drawn) => {
                         if let Some(message) = message(relation, one.held, drawn, &one.refused) {
                             said.insert(relation.to_string(), message);
@@ -817,9 +857,10 @@ mod from_branch {
         form: &Syntax,
         drawn: bool,
         analyzer: &Analyzer,
+        lowers: Lowers,
     ) -> Result<Shaped, Undrawn> {
         let mut refused = another(view);
-        for shaped in kept::compiled(&view.rule, form, analyzer.shapes())? {
+        for shaped in kept::compiled(&view.rule, form, analyzer.shapes(), lowers)? {
             if shaped.name != relation {
                 continue;
             }
@@ -833,5 +874,81 @@ mod from_branch {
             }
         }
         Err(refused)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use crate::view::kept::tests::views;
+        use crate::view::policy::for_unit_tests::policies;
+        use crate::view::shape::UNLOWERED;
+
+        const PAGE: &str = "app.board/page";
+        const LIST: &str = "app.list/view";
+
+        /// The list view that says `said`, and the page that places it, each
+        /// as a branch holds it.
+        fn held(said: &str) -> Result<[View; 2], Error> {
+            let text = format!(
+                r#"
+                (concept :board/name :the app.board/name :as text)
+                (concept :list/board :the app.list/board :as entity)
+                (concept :list/name :the app.list/name :as text)
+                (concept :board/page :the app.board/page :as {{:html any}})
+                (concept :list/view :the app.list/view :as {{:html any}})
+                (view/html (?l :list/view [:section [:b "{said}"] ?ln]) (?l :list/name ?ln))
+                (view/html (?b :board/page [:main [:h1 ?bn] [:div ... (distinct ?list)]])
+                  (?b :board/name ?bn) (?l :list/board ?b) (?l :list/view {{:html ?list}}))
+                "#
+            );
+            let (forms, shapes) = views(&text, Lowers::Later)?;
+            let view = |form: &Syntax, name: &str| View {
+                rule: shapes[name].rule().expect("a rule").this(),
+                form: Ok(Arc::new((form.clone(), read_attributes(form)))),
+            };
+            Ok([view(&forms[0], LIST), view(&forms[1], PAGE)])
+        }
+
+        fn holds(views: Vec<View>, drawn: bool) -> Held {
+            let rules = views.iter().map(|view| view.rule.clone()).collect();
+            Held {
+                views,
+                rules,
+                drawn,
+            }
+        }
+
+        /// Only the page is lowered at first. Where it cannot be, for a view it
+        /// places, that view is the one refused, and the one stored before it
+        /// is drawn in its place.
+        #[test]
+        fn it_draws_the_view_before_one_that_cannot_be_lowered() -> Result<(), Error> {
+            let [newer, page] = held(UNLOWERED)?;
+            let [older, _] = held("older")?;
+            let (bad, good) = (newer.rule.clone(), older.rule.clone());
+            let found = BTreeMap::from([
+                (PAGE.to_string(), holds(vec![page], true)),
+                (LIST.to_string(), holds(vec![newer, older], false)),
+            ]);
+            let analyzer = Analyzer::new()?.with_policies(policies());
+
+            // Lowered later, the newer one is taken, and the page fails.
+            let mut later = analyzer.clone();
+            keep(&found, &mut later, Lowers::Later);
+            let rule = |with: &Analyzer, of: &str| with.shapes()[of].rule().map(|rule| rule.this());
+            assert_eq!(rule(&later, LIST), Some(bad.clone()));
+            assert!(later.shapes()[PAGE].lowerable().is_err());
+
+            for only_draws in [true, false] {
+                let (with, said) = kept_by(&found, &analyzer, only_draws);
+                assert_eq!(rule(&with, LIST), Some(good.clone()));
+                assert!(with.shapes()[PAGE].lowerable().is_ok());
+                assert_eq!(said.keys().collect::<Vec<_>>(), [LIST]);
+                let why = format!("{bad} is not drawn: ");
+                assert!(said[LIST].contains(&why), "{}", said[LIST]);
+                assert!(said[LIST].contains(UNLOWERED), "{}", said[LIST]);
+            }
+            Ok(())
+        }
     }
 }
