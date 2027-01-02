@@ -660,6 +660,63 @@ impl Pattern {
         }
     }
 
+    /// Whether a set in this pattern takes members after `...` into a
+    /// variable, and no set in it asks more of them than that.
+    pub(crate) fn gathers_sets(&self) -> bool {
+        let mut runs = Vec::new();
+        self.set_runs(&mut runs) && !runs.is_empty()
+    }
+
+    /// Add to `runs` the variable after `...` in each set of this pattern that
+    /// is taken apart. `false` where one takes its members by a pattern.
+    fn set_runs<'a>(&'a self, runs: &mut Vec<&'a str>) -> bool {
+        match self {
+            Pattern::Term(_) => true,
+            Pattern::Map(map) => (map.0.entries.iter()).all(|(_, part)| part.set_runs(runs)),
+            Pattern::List(list) => {
+                let mut parts = list.0.items.iter().chain(list.after());
+                parts.all(|part| part.set_runs(runs))
+            }
+            Pattern::Set(set) => {
+                let mut taken = set.parts().iter().filter(|part| part.is_run());
+                set.is_built()
+                    || taken.all(|part| match part.pattern() {
+                        Pattern::Term(Term::Variable {
+                            name: Some(name), ..
+                        }) => {
+                            runs.push(name);
+                            true
+                        }
+                        _ => false,
+                    })
+            }
+        }
+    }
+
+    /// This pattern with each set in it the set of what its parts are
+    /// ([`SetPattern::of`]): the value it builds, which a tuple after `...`
+    /// gives its items to as a set gives its members.
+    pub(crate) fn of_parts(&self) -> Pattern {
+        match self {
+            Pattern::Term(_) => self.clone(),
+            Pattern::Map(map) => Pattern::Map(MapPattern(Shared::new(HeldMap {
+                entries: (map.0.entries.iter())
+                    .map(|(key, part)| (key.clone(), part.of_parts()))
+                    .collect(),
+                rest: map.0.rest.clone(),
+            }))),
+            Pattern::List(list) => Pattern::List(ListPattern(Shared::new(HeldList {
+                tuple: list.0.tuple,
+                items: list.0.items.iter().map(Pattern::of_parts).collect(),
+                run: list.0.run.as_ref().map(|run| Run {
+                    after: run.after.iter().map(Pattern::of_parts).collect(),
+                    ..run.clone()
+                }),
+            }))),
+            Pattern::Set(set) => Pattern::set_of(set.parts().iter().cloned()),
+        }
+    }
+
     /// Every leaf of this pattern beside its place: what tells one place
     /// of the pattern from another, whatever its variables are called.
     ///
