@@ -513,6 +513,7 @@ impl Error {
             Error::Contested(name, claims) => Error::Contested(name, claims),
             Error::Misnamed(a, b) => Error::Misnamed(a, b),
             Error::Disjoint(a, b, c) => Error::Disjoint(a, b, c),
+            Error::Unordered(a, b, c) => Error::Unordered(say(&a), say(&b), say(&c)),
             Error::Supplants(a, b) => Error::Supplants(a, b),
             Error::Overlapping(a, b, c) => Error::Overlapping(a, b, c),
             Error::ClaimlessConcept(a, b, c) => Error::ClaimlessConcept(say(&a), b, c),
@@ -1676,6 +1677,13 @@ pub enum Error {
         read = .2.join(" and as ")
     )]
     Disjoint(String, String, Vec<String>),
+    /// A comparison of two values of which none is ever before or after the
+    /// other: the comparison, and what each side is.
+    #[error(
+        "{0} never holds: {1} and {2}, and only two numbers, two texts, two entities, two \
+         symbols or two bytes are before or after one another"
+    )]
+    Unordered(String, String, String),
     /// A concept of a name no claim declares: the form, the name, and the
     /// type its body gives the relation, for the claim to write. The claim
     /// says where facts of the relation are kept; the concept only adds

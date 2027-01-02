@@ -42,6 +42,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use dialog_query::type_system::Primitive;
+use dialog_query::types::Type as ValueType;
+
 use crate::Error;
 use crate::syntax::{Parameters, Syntax, WHILE};
 use crate::view::shape::ShapeError;
@@ -686,6 +689,54 @@ pub(crate) enum Bound {
 }
 
 impl Bound {
+    /// The engine's types a value of it may be of. `None` where the check
+    /// cannot tell.
+    fn kinds(&self) -> Option<Primitive> {
+        let all = |each: Vec<Option<Primitive>>| {
+            let mut told = each.into_iter().flatten();
+            let first = told.next()?;
+            told.try_fold(first, Primitive::meet_values)
+        };
+        match self {
+            Bound::Typed(kind) => {
+                let kind = crate::compile::kind_of(kind).ok()?;
+                Some(kind.primitive_part().required())
+            }
+            Bound::Set => None,
+            Bound::Number => Some(Primitive::NUMBERS),
+            Bound::Float => Some(Primitive::singleton(ValueType::Float)),
+            Bound::All(kinds) => {
+                let typed = |kind: &Type| Bound::Typed(kind.clone()).kinds();
+                all(kinds.iter().map(typed).collect())
+            }
+            Bound::Tied(each) => all(each.iter().map(Bound::kinds).collect()),
+            Bound::Written(Syntax::Constant(value)) => Some(value.data_type().into()),
+            Bound::Written(value) if super::is_symbol(value) => {
+                Some(Primitive::singleton(ValueType::Symbol))
+            }
+            Bound::Written(value) => super::typed_number(value).map(|_| Primitive::NUMBERS),
+        }
+    }
+
+    /// What it is, as a sentence says it of a value: `a number`, `an entity`.
+    fn named(&self) -> String {
+        let keyword = match self {
+            Bound::Typed(Type::Keyword | Type::Enum(_)) => true,
+            written => written.said() == "keyword",
+        };
+        let is = |kind| self.kinds() == Some(Primitive::singleton(kind));
+        let numbers = |kinds: Primitive| kinds.intersect(Primitive::NUMBERS) == Some(kinds);
+        match self.kinds() {
+            _ if keyword => "a keyword".into(),
+            Some(kinds) if numbers(kinds) => "a number".into(),
+            _ if is(ValueType::String) => "a text".into(),
+            _ if is(ValueType::Entity) => "an entity".into(),
+            _ if is(ValueType::Boolean) => "a boolean".into(),
+            _ if is(ValueType::Symbol) => "a symbol".into(),
+            _ => self.said(),
+        }
+    }
+
     /// What it is, as a refusal names it: a type as a claim writes it,
     /// or the kind of a value written out.
     pub(crate) fn said(&self) -> String {
@@ -986,6 +1037,60 @@ pub(crate) fn number_type_made(name: &str) -> Option<&'static str> {
         "float-parse" => Some("float"),
         _ => None,
     }
+}
+
+/// Each comparison among `premises`, one under `unless` too, of two sides
+/// whose types are known and never ordered, a number and an entity: it holds
+/// of nothing, so a rule would answer nothing and an `unless` leave nothing
+/// out, and neither would say why ([`Error::Unordered`]).
+///
+/// Only the check of a text asks this. A stored rule that compares so runs,
+/// and matches nothing, as it did.
+pub(crate) fn never_ordered(premises: &[Syntax], relations: &Relations) -> Vec<(Syntax, Error)> {
+    let compared: Vec<(&Syntax, &Syntax)> = premises
+        .iter()
+        .flat_map(|premise| {
+            let unless = (premise.applies() == Some("unless")).then(|| premise.operand());
+            let forms = match unless.flatten() {
+                Some(operand) => operand.items.as_slice(),
+                None => std::slice::from_ref(premise),
+            };
+            forms.iter().map(move |form| (premise, form))
+        })
+        .filter(|(_, form)| matches!(formula_parts(form), Some((_, "<" | "<=" | ">" | ">=", _))))
+        .collect();
+    if compared.is_empty() {
+        return Vec::new();
+    }
+    let types = types_written(premises, relations);
+    let side = |term: &Syntax| match term {
+        Syntax::Variable(name) => types.get(name).cloned().or_else(|| {
+            // What a fact is of is an entity.
+            let of = premises.iter().filter_map(|premise| fact_parts(premise)?.0);
+            (of.into_iter().any(|of| of == term)).then(|| Bound::Typed(Type::Word("entity".into())))
+        }),
+        Syntax::Blank => None,
+        written => Some(Bound::Written(written.clone())),
+    };
+    let mut found: Vec<(Syntax, Error)> = Vec::new();
+    for (premise, form) in compared {
+        let Some((left, _, right)) = formula_parts(form) else {
+            continue;
+        };
+        let (Some(one), Some(other)) = (side(left), side(right)) else {
+            continue;
+        };
+        let (Some(of), Some(with)) = (one.kinds(), other.kinds()) else {
+            continue;
+        };
+        if of.is_ordered_with(with) || found.iter().any(|(refused, _)| refused == premise) {
+            continue;
+        }
+        let said = |term: &Syntax, bound: &Bound| format!("{term} is {}", bound.named());
+        let error = Error::Unordered(form.to_string(), said(left, &one), said(right, &other));
+        found.push((premise.clone(), error));
+    }
+    found
 }
 
 /// Each formula among `premises`, one under `unless` too, whose result is a

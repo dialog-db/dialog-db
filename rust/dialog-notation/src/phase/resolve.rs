@@ -545,7 +545,8 @@ fn together(
     at_members(tied_to_what_its_read_cannot_hold(&premises, relations))?;
     at_members(tied_to_what_no_unless_holds(&asked, relations))?;
     at_members(super::view::made_of_no_such_value(&asked, relations))?;
-    at_members(read_as_disjoint_types(&premises, relations))
+    at_members(read_as_disjoint_types(&premises, relations))?;
+    at_members(super::view::never_ordered(&asked, relations))
 }
 
 /// What `core` writes that its premises, `when` once resolved, give no
