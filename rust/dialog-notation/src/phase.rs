@@ -64,6 +64,7 @@ pub(crate) mod closure;
 pub(crate) mod document;
 pub(crate) mod fold;
 pub(crate) mod marked;
+pub(crate) mod members;
 pub(crate) mod negated;
 pub mod optional;
 pub(crate) mod place;
