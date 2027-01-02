@@ -6,8 +6,8 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::{Context as _, Result};
-use dialog_notation::Error;
 use dialog_notation::live::Live;
+use dialog_notation::{Error, Severity};
 
 #[path = "support/session.rs"]
 mod session;
@@ -53,6 +53,35 @@ async fn answers(notebook: &mut Notebook, form: &str) -> Result<Vec<String>> {
         .0;
     found.sort();
     Ok(found)
+}
+
+/// A fact with no variable that holds nowhere may be one that was to be stored:
+/// the answer is empty, and a warning says so and shows the `assert`. Nothing
+/// is said of one that holds, or of a question that says a variable or `_`.
+#[dialog_common::test]
+async fn a_fact_that_does_not_hold_is_said_not_to_be_stored() -> Result<()> {
+    let mut notebook = opened().await?;
+    let fact = r#"(team:red :team/name "Rot")"#;
+    let (rows, said) = notebook.submit(fact).await?;
+    assert!(rows.is_empty(), "{rows:?}");
+    let [said] = said.as_slice() else {
+        panic!("{said:?}");
+    };
+    assert_eq!(said.severity(), Severity::Warning);
+    assert!(
+        said.message.contains(&format!("`(assert {fact})`")),
+        "{said:?}"
+    );
+    for quiet in [
+        r#"(team:red :team/name "Red")"#,
+        r#"(?t :team/name "Rot")"#,
+        "(team:green :team/name _)",
+        r#"(query (deduce (team:red :my/old "Rot")) (team:red :team/name "Rot"))"#,
+    ] {
+        let (_, said) = notebook.submit(quiet).await?;
+        assert!(said.is_empty(), "{quiet}: {said:?}");
+    }
+    Ok(())
 }
 
 async fn refused(notebook: &mut Notebook, form: &str) -> Error {

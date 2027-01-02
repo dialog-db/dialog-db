@@ -244,7 +244,8 @@ What this changes for you:
   its own relation, and hold a macro. One that tests under `unless` for what it
   concludes is refused, `Error::TestsItself`.
 - A fact without variables asks whether it holds. It used to be refused,
-  `Error::Bare`, so an `assert` that was forgotten is an empty answer now. A
+  `Error::Bare`. Where it doesn't hold, a warning says that nothing was stored
+  and shows the `assert`, for whoever forgot it. A
   command written with an entity, `(app:1 :todo/add! {…})`, is still refused.
 - A condition that is no fact, `(?x > 3)`, is refused by itself,
   `Error::Unshown`.

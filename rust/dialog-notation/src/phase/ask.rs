@@ -37,6 +37,17 @@ pub(crate) fn stands_alone(form: &Syntax) -> bool {
     is_fact(form) && !super::subjectless(form) && sends() != Some(true) || is_resolver(form)
 }
 
+/// The fact that `form`, as [`crate::rule::take`] leaves it, asks for by itself,
+/// where that says neither a variable nor `_`: all it asks is whether it holds.
+#[cfg(feature = "repository")]
+pub(crate) fn whether(form: &Syntax) -> Option<&Syntax> {
+    let asked = form.operand().filter(|_| form.applies() == Some(ASK))?;
+    match asked.items.as_slice() {
+        [fact] if is_fact(fact) && !super::core::open(fact) => Some(fact),
+        _ => None,
+    }
+}
+
 /// Whether any premise in `items` asks a supplied formula (`syntax-read`,
 /// `syntax-expand`, `syntax-analyze`).
 pub(crate) fn asks_supplied(items: &[Syntax]) -> bool {

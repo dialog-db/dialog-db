@@ -66,6 +66,8 @@ A fact by itself asks for the facts like it. A name that starts with `?` is a bl
 
 The answer is every fact that fits, with its blanks filled. Writing a part out narrows the question. `(item:1 :grocery/name ?name)` asks what item 1 is called, and `(?item :grocery/name "Eggs")` asks which item is the eggs.
 
+A fact with no blank in it asks whether it holds. Where it does not, Dialog says that there is no such fact and that nothing was stored. To store it, write it in an `(assert …)`.
+
 ## A second relation
 
 A list has to say what is already in the basket. That is a new relation, so it gets a concept, and oat milk is in the basket:
