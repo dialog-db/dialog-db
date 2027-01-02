@@ -3018,7 +3018,7 @@ async fn it_stores_a_formula_of_a_rule_about_syntax_by_its_full_name() -> Result
     let [told] = told([&stored(&tree(template)?, &[])?])?
         .try_into()
         .map_err(|told| anyhow::anyhow!("one form: {told:?}"))?;
-    assert!(told.to_string().contains("} math-sum ?"), "{told}");
+    assert!(told.to_string().contains("] math-sum ?"), "{told}");
     Ok(())
 }
 

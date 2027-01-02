@@ -501,3 +501,26 @@ async fn it_shows_a_list_of_two_written_values_as_it_was_written() -> Result<()>
     }
     Ok(())
 }
+
+/// A list before a name that is no formula's is told that, and a list before a
+/// formula of one value stays refused.
+#[dialog_common::test]
+fn it_says_that_a_name_after_a_list_is_no_formula() -> Result<()> {
+    let mut analyzer = Analyzer::new()?;
+    let concepts = check(&analyzer, CONCEPTS);
+    analyzer.applied(&concepts);
+    for (name, said) in [
+        ("math-summ", "math-summ"),
+        ("dialog/math-summ", "math-summ"),
+    ] {
+        let checked = check(&analyzer, &rule(&format!("([1 2] {name} ?r)")));
+        let refused = checked.refusals().next().map(|form| form.refusal.clone());
+        assert!(
+            matches!(&refused, Some(Some(Error::UnknownFormula(_, named, _))) if named == said),
+            "{name}: {refused:?}"
+        );
+    }
+    let checked = check(&analyzer, &rule("([1 2] math-floor ?r)"));
+    assert!(checked.refusals().next().is_some());
+    Ok(())
+}

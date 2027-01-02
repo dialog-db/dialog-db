@@ -399,7 +399,7 @@ fn unbuilt<'a>(tree: &'a Syntax, words: &crate::phase::Words) -> Vec<(&'a Syntax
         // the formula takes, `([?a ?b] math-sum ?c)`: it elects nothing.
         let equated = matches!(
             operand.items.first(),
-            Some(Syntax::Reference(word)) if word == "=" || crate::phase::arguments::two(word)
+            Some(Syntax::Reference(word)) if word == "=" || crate::phase::arguments::takes_list(dialog_query::formula::name::short(word))
         );
         // A record types a read alone, so the head of a concept takes none
         // either; a list of values there is the ranked sentinel.

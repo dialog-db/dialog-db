@@ -367,7 +367,9 @@ pub(crate) fn formula_parts(tree: &Syntax) -> Option<(&Syntax, &str, &Syntax)> {
         Syntax::Variable(_) | Syntax::Blank | Syntax::Constant(_) | Syntax::Map(_) => {
             Some((&**input, name, output))
         }
-        Syntax::Tuple(_) if name == "=" || arguments::two(name) => Some((&**input, name, output)),
+        Syntax::Tuple(_) if name == "=" || arguments::takes_list(name) => {
+            Some((&**input, name, output))
+        }
         symbol if is_symbol(symbol) => Some((&**input, name, output)),
         _ => None,
     }

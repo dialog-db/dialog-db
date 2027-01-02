@@ -470,7 +470,7 @@ fn it_refuses_two_sums_making_one_variable_alike() -> Result<()> {
             "([?a 1] math-sum ?r)",
             "([?b 2] math-product ?r)",
         ],
-        "([?b 2] math-product ?r) reads ?b as integer and ?r as natural",
+        "([?a 1] math-sum ?r) reads ?a as natural and ?r as integer",
     )?;
     // Nothing but their names tells these two apart.
     assert_unsupported(
