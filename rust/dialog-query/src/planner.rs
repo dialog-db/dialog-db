@@ -571,12 +571,12 @@ fn equality(premise: &Premise) -> Option<&Equality> {
 fn read(premises: &[Premise]) -> HashSet<String> {
     let mut read: HashSet<String> = HashSet::new();
     for premise in premises {
-        let says = match premise {
+        let says = matches!(
+            premise,
             Premise::Assert(
-                Proposition::Attribute(_) | Proposition::Formula(_) | Proposition::Concept(_),
-            ) => true,
-            _ => false,
-        };
+                Proposition::Attribute(_) | Proposition::Formula(_) | Proposition::Concept(_)
+            )
+        );
         if says {
             let (binds, _) = categorize(
                 &premise.schema(),
