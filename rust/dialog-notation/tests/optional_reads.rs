@@ -292,14 +292,16 @@ async fn it_writes_a_tied_value_that_is_missing_as_it_does_the_one_it_is_tied_to
         let rule = format!("(deduce {{:when #{{{body}}} :assert #{{(?p :out/r* {head})}}}})");
         submitted(&rule).await
     };
-    let read = "(?p :a/t ?t) (?p :a/n (option ?v))";
     for (head, second) in [
         ("{:x (option V)}", Some("{}")),
         ("(count V)", Some("0")),
         ("V", None),
         ("[(option V)]", Some("[]")),
     ] {
-        let one = written(&head.replace('V', "?v"), read).await;
+        // A count is of each that is held, so its name has a star.
+        let star = if head.starts_with("(count") { "*" } else { "" };
+        let read = format!("(?p :a/t ?t) (?p :a/n{star} (option ?v))");
+        let one = written(&head.replace('V', "?v"), &read).await;
         if head != "V" {
             let missing = second.map(|value| format!("(z:2 :out/r* {value})"));
             let found = one?;

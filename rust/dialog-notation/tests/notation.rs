@@ -4422,7 +4422,7 @@ async fn it_folds_a_selects_rows_by_a_max_in_its_head() -> Result<()> {
             "(concept :k/d :the xyz.k/d :as {:a text})
              (rule (deduce (?x :k/d {:a ?n})) (?x :c/name ?n))
              (concept :out/t :the xyz.out/t :as text)
-             (select {:t ?t :m (max ?v)} (?t :k/d {:a ?v}))",
+             (select {:t ?t :m (max ?v)} (?t :k/d* {:a ?v}))",
             vec![r#"{:t c:1 :m "one"}"#, r#"{:t c:3 :m "three"}"#],
         ),
         // A formula reading `?v` leaves the rows as they are.
@@ -4432,7 +4432,7 @@ async fn it_folds_a_selects_rows_by_a_max_in_its_head() -> Result<()> {
         ),
         // A head has no type of its own: a value read of `any` is shown.
         (
-            "(select {:t ?t :m (max ?v)} (?t :c/a ?v))",
+            "(select {:t ?t :m (max ?v)} (?t :c/a* ?v))",
             vec![r#"{:t c:1 :m "txt"}"#, "{:t c:2 :m 4}"],
         ),
     ] {

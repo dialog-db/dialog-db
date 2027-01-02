@@ -165,8 +165,10 @@ async fn it_leaves_out_what_a_rule_concludes_of_another_type() -> Result<()> {
         ("?r", "\"p\"", ":a", false, false),
     ] {
         let mut notebook = notebook().await?;
+        // A least is of each that is held.
+        let star = if head.contains("min") { "*" } else { "" };
         let written = format!(
-            "(rule (deduce (?s :s/any {head})) {from})
+            "(rule (deduce (?s :s/any {head})) (?s :s/in{star} {{:rank ?r :state ?c}}))
              (assert (s:1 :s/in {{:rank {rank} :state {state}}}))"
         );
         let (_, refused) = notebook

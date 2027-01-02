@@ -630,30 +630,30 @@ async fn it_collects_what_another_rule_collected_whoever_asks() -> Result<()> {
         (
             "[... (distinct ?t)]",
             "[... (distinct ?v)]",
-            "?v",
+            "* ?v",
             r#"[{:r ["A" "B"]}]"#,
         ),
         (
             "[... (distinct ?t)]",
             "(distinct ?v)",
-            "?v",
+            "* ?v",
             r#"#{{:r ["A" "B"]}}"#,
         ),
-        ("[... (distinct ?t)]", "(count ?v)", "?v", "1"),
+        ("[... (distinct ?t)]", "(count ?v)", "* ?v", "1"),
         (
             "(distinct ?t)",
             "[... (distinct ?v)]",
-            "?v",
+            "* ?v",
             r#"[{:r #{"A" "B"}}]"#,
         ),
-        ("(count ?t)", "[... (distinct ?v)]", "?v", "[{:r 2}]"),
+        ("(count ?t)", "[... (distinct ?v)]", "* ?v", "[{:r 2}]"),
         (
             "[... (distinct ?t)]",
             "[... (distinct ?v)]",
-            "{:r ?v}",
+            "* {:r ?v}",
             r#"[["A" "B"]]"#,
         ),
-        ("[... (distinct ?t)]", "?v", "?v", r#"{:r ["A" "B"]}"#),
+        ("[... (distinct ?t)]", "?v", " ?v", r#"{:r ["A" "B"]}"#),
     ] {
         let first = format!(
             "(rule (deduce (?l :list/shape {{:r {built}}}))
@@ -661,7 +661,7 @@ async fn it_collects_what_another_rule_collected_whoever_asks() -> Result<()> {
         );
         let second = format!(
             "(rule (deduce (?l :list/again {{:got {again}}}))
-               (?l :list/name _) (?l :list/shape {read}))"
+               (?l :list/name _) (?l :list/shape{read}))"
         );
         let expected = [format!("(l:1 :list/again {{:got {held}}})")];
         // Who writes the second rule, and whether it comes before the first.
@@ -782,10 +782,10 @@ async fn it_answers_a_select_of_one_member_with_the_whole_record() -> Result<()>
     const CLAIMED: &str = "(concept :b/name :the app.b/name :as text)
         (concept :b/x :the app.b/x :as any)
         (concept :b/card :the app.b/card :as any)";
-    for (built, held) in [
-        ("?x", "3"),
-        ("(count ?x)", "1"),
-        ("[... (distinct ?x)]", "[3]"),
+    for (built, read, held) in [
+        ("?x", ":b/x", "3"),
+        ("(count ?x)", ":b/x*", "1"),
+        ("[... (distinct ?x)]", ":b/x*", "[3]"),
     ] {
         let mut opened = Notebook::open_branches(&["main", "main"])
             .await?
@@ -797,7 +797,7 @@ async fn it_answers_a_select_of_one_member_with_the_whole_record() -> Result<()>
             .submit(&format!(
                 "{CLAIMED} (assert (b:1 :b/name \"N\" :b/x 3))
                  (rule (deduce (?b :b/card {{:name ?n :x {built}}}))
-                   (?b :b/name ?n) (?b :b/x ?x))"
+                   (?b :b/name ?n) (?b {read} ?x))"
             ))
             .await?;
         other.branch.refresh(&other.operator).await?;
@@ -946,7 +946,7 @@ async fn it_draws_what_a_record_holds_of_another_rule() -> Result<()> {
             "(rule (deduce (?s :shop/out {:n [... (distinct ?i)] :t ?t}))
                (?s :shop/name ?t) (?i :item/shop ?s))",
             "(rule (deduce (?s :shop/two {:in ?v :c (count ?w)}))
-               (?s :shop/name _) (?s :shop/out ?v) (?s :shop/out {:n ?w}))",
+               (?s :shop/name _) (?s :shop/out ?v) (?s :shop/out* {:n ?w}))",
             "(?s :shop/two {:in {:t ?h}})",
             "[:div \"Corner\"]",
             "<div>Corner</div>",
@@ -954,7 +954,7 @@ async fn it_draws_what_a_record_holds_of_another_rule() -> Result<()> {
         (
             "(rule (deduce (?s :shop/out {:html [:b ?t]})) (?s :shop/name ?t))",
             "(rule (deduce (?s :shop/two {:in ?v :got [... (distinct ?w)]}))
-               (?s :shop/name _) (?s :shop/out {:html ?v}) (?s :shop/list {:r ?w}))",
+               (?s :shop/name _) (?s :shop/out {:html ?v}) (?s :shop/list* {:r ?w}))",
             "(?s :shop/two {:in ?h})",
             "[:div [:b \"Corner\"]]",
             "<div><b>Corner</b></div>",
