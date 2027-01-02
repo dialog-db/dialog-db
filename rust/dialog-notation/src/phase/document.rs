@@ -1219,7 +1219,12 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
             let rule = matches!(tree.applies(), Some("deduce" | WHILE));
             (rule && reads_form(tree)).then(|| about_syntax(tree))
         };
-        if let Some(error) = super::core::unwritten(tree)
+        let list = crate::view::shape::spread::written(&trees[at]);
+        if let Ok(Some(read)) = &list {
+            trees[at] = read.clone();
+        }
+        if let Some(error) = (list.err().map(Error::from))
+            .or_else(|| super::core::unwritten(tree))
             .or_else(about_syntax)
             .or_else(|| super::answer::headless(tree))
         {

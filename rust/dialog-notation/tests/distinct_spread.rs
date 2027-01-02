@@ -249,7 +249,7 @@ async fn it_draws_once_what_two_layers_or_two_rules_say() -> Result<()> {
 #[dialog_common::test]
 async fn it_leaves_out_what_shows_a_missing_value_wherever_the_list_stands() -> Result<()> {
     let list = "[:ul ... (distinct [:li ?s (option [:b ?n])])]";
-    let ordered = "[:ul ... {?n [:li ?s (option [:b ?n])]}]";
+    let ordered = "[:ul ... (list [:li ?s (option [:b ?n])] :by ?n)]";
     for (view, before, after) in [
         (list.to_string(), "", ""),
         (format!("[:div {list}]"), "<div>", "</div>"),
@@ -371,7 +371,10 @@ async fn it_leaves_out_a_row_of_a_missing_value_and_not_its_list() -> Result<()>
 #[dialog_common::test]
 fn it_refuses_a_set_after_the_dots() -> Result<()> {
     for row in ["[:li ?g]", "{:tag ?g :of ?p}", "?g"] {
-        for around in ["[:ul SPREAD]", "[:main [:ul ... {?k [:li SPREAD]}]]"] {
+        for around in [
+            "[:ul SPREAD]",
+            "[:main [:ul ... (list [:li SPREAD] :by ?k)]]",
+        ] {
             let set = around.replace("SPREAD", &format!("... #{{{row}}}"));
             let view = format!("(?p :t/a _) (?p :t/log* {{?k _}}) (?p :t/tag* ?g) (?v = {set})");
             let refused = steps(&view).err();
@@ -402,7 +405,7 @@ fn it_refuses_a_set_after_the_dots() -> Result<()> {
 #[dialog_common::test]
 async fn it_orders_rows_by_a_value_they_read() -> Result<()> {
     let mut notebook = notebook().await?;
-    let tags = "(?p :t/a _) (?p :t/tag* ?g) (?v = [:ul ... {?g [:li ?g]}])";
+    let tags = "(?p :t/a _) (?p :t/tag* ?g) (?v = [:ul ... (list [:li ?g] :by ?g)])";
     let mut page = Page::open(&notebook, tags).await?;
     assert_eq!(
         page.after(&mut notebook, r#"(assert (t:1 :t/tag* "banana"))"#)
@@ -411,7 +414,7 @@ async fn it_orders_rows_by_a_value_they_read() -> Result<()> {
     );
     // By a value of what an entry holds, and not by the entry's key.
     let ranks = "(?p :t/a _) (?p :t/log {?k ?m}) (?m :t/rank* ?r) (?m :t/a ?a)
-        (?v = [:ul ... {?r [:li ?a]}])";
+        (?v = [:ul ... (list [:li ?a] :by ?r)])";
     let mut page = Page::open(&notebook, ranks).await?;
     assert_eq!(
         page.poll(&notebook).await?,
@@ -423,7 +426,7 @@ async fn it_orders_rows_by_a_value_they_read() -> Result<()> {
         "<ul><li>three</li><li>two</li></ul>"
     );
     let names = "(?p :t/a _) (?p :t/log {?k ?m}) (?m :t/a ?a)
-        (?v = [:ul ... {?a [:li {:key ?k} ?a]}])";
+        (?v = [:ul ... (list [:li {:key ?k} ?a] :by ?a)])";
     let mut page = Page::open(&notebook, names).await?;
     assert_eq!(
         page.poll(&notebook).await?,
@@ -436,7 +439,7 @@ async fn it_orders_rows_by_a_value_they_read() -> Result<()> {
     );
     // Two collections lead to the rows, and neither orders them.
     let deep = "(?p :t/a _) (?p :t/log {?k ?q}) (?q :t/log {?j ?m}) (?m :t/a ?a)
-        (?v = [:ul ... {?a [:li ?a]}])";
+        (?v = [:ul ... (list [:li ?a] :by ?a)])";
     let mut page = Page::open(&notebook, deep).await?;
     assert_eq!(
         page.after(
@@ -455,7 +458,7 @@ async fn it_orders_rows_by_a_value_they_read() -> Result<()> {
 async fn it_puts_a_row_that_lacks_its_value_first() -> Result<()> {
     let mut notebook = notebook().await?;
     let names = "(?p :t/a _) (?p :t/log {?k ?m}) (?m :t/a (option ?a))
-        (?v = [:ul ... {?a [:li {:key ?k} (option [:b ?a])]}])";
+        (?v = [:ul ... (list [:li {:key ?k} (option [:b ?a])] :by ?a)])";
     let mut page = Page::open(&notebook, names).await?;
     let named = r#"<li key="b"><b>three</b></li><li key="a"><b>two</b></li>"#;
     assert_eq!(

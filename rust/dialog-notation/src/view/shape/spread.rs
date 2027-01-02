@@ -1,20 +1,21 @@
 //! How a value says it holds rows: a spread
 //! (`design/views/differential-subscriptions.md`, §3.11).
 //!
-//! A tuple spreads the rows of a collection where `...` stands, as a
+//! A tuple spreads one collection where `...` stands, as a
 //! map spreads its entries, `{... ?entries}`, and a read spreads the rest
-//! of a sequence, `?first ... ?more`:
+//! of a sequence, `?first ... ?more`. Nothing after `...` gathers by itself: a
+//! word makes one collection of the rows.
 //!
-//! - `[:ul ... {?at [:li ?title]}]` holds the rows in the order of `?at`,
-//!   the key of the entry that introduces each or a value the row reads;
-//!   several rows at one position all stand, none overrides another;
+//! - `[:ul ... (list [:li ?title] :by ?at)]` holds the rows in the order of
+//!   `?at`, the key of the entry that introduces each or a value the row
+//!   reads; several rows at one position all stand, none overrides another;
 //! - `[:ul ... (distinct [:li ?title])]` holds a row for each match, a set
 //!   with no order its author gives: the rows stand in the order of their
 //!   identity.
 //!
 //! A row's identity is natural either way: the variables of its part
-//! that nothing above it determines. A field whose value is a spread
-//! alone, `{:items [... {?k {:text ?t}}]}`, holds its rows as a vector.
+//! that nothing above it determines. A list stands where any value does,
+//! `{:items (list {:text ?t} :by ?k)}`, and holds its rows as a tuple.
 //!
 //! The check reads each spread into one node, an application of
 //! [`ROWS`] to the row, and to the key where it is keyed, which the shape
@@ -22,7 +23,9 @@
 //! since its operator's name holds a space, and it prints as the spread
 //! it was. The reader gives `... form` as one node, the application of
 //! `...` to the form ([`crate::pattern::rest_of`]); [`collapsed`] reads
-//! the one whose form is a map of one entry as a spread of rows.
+//! the one whose form is a list or a set of rows as a spread of rows.
+//! [`written`] reads a list first, as the phases before that one take it
+//! ([`ORDERED`]).
 
 use std::collections::BTreeMap;
 
@@ -32,6 +35,180 @@ use super::ShapeError;
 
 /// The operator of a repeat node: a name no text reads as.
 pub(crate) const ROWS: &str = "spread ...";
+
+/// The operator a list an author wrote, `(list ROW :by ?at)`, is read under
+/// until [`collapsed`] makes its node: a `...` ([`crate::pattern::rest_of`])
+/// whose form is the row under its key. A name no text reads as.
+const ORDERED: &str = "... by";
+
+/// Whether `tree` is a list an author wrote, read by [`written`].
+pub(crate) fn is_ordered(tree: &Syntax) -> bool {
+    applies(tree, &[ORDERED])
+}
+
+/// The row and the key of the spread `tree` is, a node or a list [`written`]
+/// has read.
+pub(crate) fn rows_of(tree: &Syntax) -> Option<(&Syntax, Option<&str>)> {
+    match tree {
+        Syntax::Application(_, operand) if is_ordered(tree) => match operand.items.as_slice() {
+            [Syntax::Map(entries)] => match entries.as_slice() {
+                [(Syntax::Variable(key), row)] => Some((row, Some(key))),
+                _ => None,
+            },
+            _ => None,
+        },
+        _ => parts(tree),
+    }
+}
+
+/// `tree` with each list in it, `(list ROW :by ?at)`, as the phases read one:
+/// after `...` the rows themselves, and anywhere else a tuple of them. A
+/// record of one entry after `...` is no collection of rows, and is refused
+/// with the list to write, [`ShapeError::Keyed`]. `None` where `tree` has
+/// neither. What is quoted is as it is written.
+pub(crate) fn written(tree: &Syntax) -> Result<Option<Syntax>, ShapeError> {
+    Ok(match tree {
+        _ if tree.applies() == Some(crate::primitive::QUOTE) => None,
+        Syntax::Application(operator, operand) => {
+            if let Some((row, key)) = list(tree)? {
+                return Ok(Some(Syntax::Tuple(vec![ordered(row, key)?])));
+            }
+            if let Some(next) = crate::pattern::rest_of(tree).filter(|_| !is_ordered(tree))
+                && let Some((row, key)) = list(next)?
+            {
+                return Ok(Some(ordered(row, key)?));
+            }
+            let head = written(operator)?;
+            let items = each_written(&operand.items)?;
+            let mut terms = operand.terms.clone();
+            let mut read = head.is_some() || items.is_some();
+            for term in terms.values_mut() {
+                if let Some(said) = written(term)? {
+                    *term = said;
+                    read = true;
+                }
+            }
+            read.then(|| {
+                let items = items.unwrap_or_else(|| operand.items.clone());
+                let head = head.unwrap_or_else(|| (**operator).clone());
+                Syntax::Application(Box::new(head), Parameters { items, terms })
+            })
+        }
+        Syntax::Tuple(items) => {
+            for item in items {
+                if let Some(Syntax::Map(entries)) = crate::pattern::rest_of(item)
+                    && !is_ordered(item)
+                    && let [(key @ Syntax::Variable(_), row)] = entries.as_slice()
+                {
+                    return Err(ShapeError::Keyed {
+                        said: item.to_string(),
+                        row: row.to_string(),
+                        key: key.to_string(),
+                    });
+                }
+            }
+            each_written(items)?.map(Syntax::Tuple)
+        }
+        Syntax::Map(entries) if crate::select::is_set(tree) => {
+            for (_, member) in entries {
+                let Some(next) = crate::pattern::rest_of(member).filter(|_| !is_ordered(member))
+                else {
+                    continue;
+                };
+                if let Some((row, _)) = list(next)? {
+                    return Err(ShapeError::ListInSet {
+                        said: member.to_string(),
+                        list: next.to_string(),
+                        row: row.to_string(),
+                    });
+                }
+                if distinct(next) {
+                    // The set of one set is that set.
+                    return match entries.len() {
+                        1 => Ok(Some(written(next)?.unwrap_or_else(|| next.clone()))),
+                        _ => Err(ShapeError::SetAmong(member.to_string(), next.to_string())),
+                    };
+                }
+            }
+            let members: Vec<Syntax> = entries.iter().map(|(_, member)| member.clone()).collect();
+            each_written(&members)?.map(crate::phase::set)
+        }
+        Syntax::Map(entries) => {
+            let gathers = |(key, next): &&(Syntax, Syntax)| {
+                crate::pattern::dots(key)
+                    && (distinct(next) || next.applies() == Some(crate::primitive::LIST))
+            };
+            if let Some((_, next)) = entries.iter().find(gathers) {
+                return Err(ShapeError::ListInRecord(next.to_string()));
+            }
+            let mut read = false;
+            let mut kept = entries.clone();
+            for (key, value) in &mut kept {
+                for part in [key, value] {
+                    if let Some(said) = written(part)? {
+                        *part = said;
+                        read = true;
+                    }
+                }
+            }
+            read.then_some(Syntax::Map(kept))
+        }
+        _ => None,
+    })
+}
+
+/// The variables `tree` takes one collection of each by, `?t` of `[... ?t]`
+/// and of `#{... ?t}`.
+pub(crate) fn taken(tree: &Syntax) -> Vec<&str> {
+    let within = |part| match crate::pattern::rest_of(part) {
+        Some(Syntax::Variable(name)) => vec![name.as_str()],
+        _ => taken(part),
+    };
+    match tree {
+        Syntax::Tuple(items) => items.iter().flat_map(within).collect(),
+        Syntax::Map(entries) => entries.iter().flat_map(|(_, part)| within(part)).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// `items`, each as [`written`] reads it. `None` where none holds a list.
+fn each_written(items: &[Syntax]) -> Result<Option<Vec<Syntax>>, ShapeError> {
+    let mut kept: Option<Vec<Syntax>> = None;
+    for (at, item) in items.iter().enumerate() {
+        if let Some(said) = written(item)? {
+            kept.get_or_insert_with(|| items.to_vec())[at] = said;
+        }
+    }
+    Ok(kept)
+}
+
+/// The row and the key of `tree`, `(list ROW :by ?at)`. One that says no
+/// variable to go by is refused.
+fn list(tree: &Syntax) -> Result<Option<(&Syntax, &Syntax)>, ShapeError> {
+    if tree.applies() != Some(crate::primitive::LIST) {
+        return Ok(None);
+    }
+    match crate::primitive::by(tree) {
+        Some((row, key @ Syntax::Variable(_)))
+            if *row != Syntax::Blank && crate::pattern::rest_of(row).is_none() =>
+        {
+            Ok(Some((row, key)))
+        }
+        _ => Err(ShapeError::Unlisted(tree.to_string())),
+    }
+}
+
+/// The rows `row` in the order of `key`, as the phases read them.
+fn ordered(row: &Syntax, key: &Syntax) -> Result<Syntax, ShapeError> {
+    let row = written(row)?.unwrap_or_else(|| row.clone());
+    Ok(Syntax::Application(
+        Box::new(Syntax::Reference(ORDERED.into())),
+        Parameters {
+            items: vec![Syntax::Map(vec![(key.clone(), row)])],
+            terms: Default::default(),
+        },
+    ))
+}
 
 /// The operator of the node of an element drawn once where a value it shows is
 /// there ([`super::elided`]): a repeat no author wrote. What it shows tells
@@ -326,8 +503,8 @@ fn distinct(tree: &Syntax) -> bool {
         if matches!(&**operator, Syntax::Reference(word) if word == Gather::Distinct.word()))
 }
 
-/// The spread `next` says after `...`: a keyed one, `{?at ROW}`, or a set,
-/// `(distinct ROW)`, as the node the shape reads.
+/// The spread `next` says after `...`: a list, which [`written`] reads as
+/// `{?at ROW}`, or a set, `(distinct ROW)`, as the node the shape reads.
 fn node(next: &Syntax) -> Option<Syntax> {
     // A row that is itself `... form` is no one row: `... (distinct
     // ... (distinct ROW))`
@@ -374,20 +551,20 @@ fn each(next: &Syntax) -> bool {
     })
 }
 
-/// The spread a repeat node is, as an author writes it: `... {?at ROW}`
+/// The spread a repeat node is, as an author writes it: `... (list ROW :by ?at)`
 /// or `... (distinct ROW)`, or the gathering, `(distinct ?x)`.
 pub(crate) fn said(tree: &Syntax) -> String {
     if let (Some(gather), Some((row, _))) = (Gather::of(tree), parts(tree)) {
         return format!("({} {row})", gather.word());
     }
     match parts(tree) {
-        Some((row, Some(key))) => format!("... {{?{key} {row}}}"),
+        Some((row, Some(key))) => format!("... (list {row} :by ?{key})"),
         Some((row, None)) => format!("... (distinct {row})"),
         None => tree.to_string(),
     }
 }
 
-/// `tree` with each spread of rows in it, `... {?at ROW}` or `...
+/// `tree` with each spread of rows in it, a list [`written`] has read or `...
 /// (distinct ROW)`, read as the node the shape reads; a node already read stays
 /// as it is, so reading twice is reading once. A tuple keeps a spread in
 /// its place, as one of its parts; a field's tuple that is a spread
@@ -401,6 +578,14 @@ pub(crate) fn said(tree: &Syntax) -> String {
 /// fact's whole value, `:is (count ?t)`, is not a field and stays as it
 /// is.
 pub(crate) fn collapsed(tree: &Syntax) -> Result<Syntax, ShapeError> {
+    match written(tree)? {
+        Some(read) => nodes(&read),
+        None => nodes(tree),
+    }
+}
+
+/// [`collapsed`], of a tree whose lists [`written`] has read.
+fn nodes(tree: &Syntax) -> Result<Syntax, ShapeError> {
     Ok(match tree {
         _ if is_rows(tree) => collapsed_rows(tree)?,
         // A quoted form is data, as it is written.
@@ -416,7 +601,7 @@ pub(crate) fn collapsed(tree: &Syntax) -> Result<Syntax, ShapeError> {
                     if let Some(rows) = node(next) {
                         kept.push(collapsed_rows(&rows)?);
                     } else if each(next) {
-                        kept.push(crate::pattern::rest(collapsed(next)?));
+                        kept.push(crate::pattern::rest(nodes(next)?));
                     } else {
                         return Err(ShapeError::Malformed(item.to_string()));
                     }
@@ -425,7 +610,7 @@ pub(crate) fn collapsed(tree: &Syntax) -> Result<Syntax, ShapeError> {
                 }
                 kept.push(match Gather::written(item) {
                     Some(gathered) => gathered,
-                    None => collapsed(item)?,
+                    None => nodes(item)?,
                 });
                 at += 1;
             }
@@ -442,24 +627,20 @@ pub(crate) fn collapsed(tree: &Syntax) -> Result<Syntax, ShapeError> {
                         key.clone(),
                         match Gather::written(value).filter(|_| !whole) {
                             Some(gathered) => gathered,
-                            None => collapsed(value)?,
+                            None => nodes(value)?,
                         },
                     ))
                 })
                 .collect::<Result<_, ShapeError>>()?,
         ),
         Syntax::Application(operator, operand) => Syntax::Application(
-            Box::new(collapsed(operator)?),
+            Box::new(nodes(operator)?),
             Parameters {
-                items: operand
-                    .items
-                    .iter()
-                    .map(collapsed)
-                    .collect::<Result<_, _>>()?,
+                items: operand.items.iter().map(nodes).collect::<Result<_, _>>()?,
                 terms: operand
                     .terms
                     .iter()
-                    .map(|(name, term)| Ok((name.clone(), collapsed(term)?)))
+                    .map(|(name, term)| Ok((name.clone(), nodes(term)?)))
                     .collect::<Result<_, ShapeError>>()?,
             },
         ),
@@ -474,7 +655,7 @@ fn collapsed_rows(rows: &Syntax) -> Result<Syntax, ShapeError> {
     };
     let mut items = operand.items.clone();
     if let Some(row) = items.first_mut() {
-        *row = collapsed(row)?;
+        *row = nodes(row)?;
     }
     Ok(Syntax::Application(
         operator.clone(),
@@ -499,7 +680,7 @@ mod tests {
 
     #[test]
     fn it_reads_a_keyed_spread_and_distinct_as_repeats() {
-        let keyed = collapsed(&one("[:ul ... {?at [:li ?title]}]")).unwrap();
+        let keyed = collapsed(&one("[:ul ... (list [:li ?title] :by ?at)]")).unwrap();
         let Syntax::Tuple(items) = &keyed else {
             panic!("{keyed}")
         };
@@ -508,7 +689,7 @@ mod tests {
             parts(&items[1]).map(|(row, key)| (row.to_string(), key.map(str::to_string))),
             Some(("[:li ?title]".into(), Some("at".into())))
         );
-        assert_eq!(said(&items[1]), "... {?at [:li ?title]}");
+        assert_eq!(said(&items[1]), "... (list [:li ?title] :by ?at)");
         let set = collapsed(&one("[:ul ... (distinct [:li ?title])]")).unwrap();
         let Syntax::Tuple(items) = &set else {
             panic!("{set}")

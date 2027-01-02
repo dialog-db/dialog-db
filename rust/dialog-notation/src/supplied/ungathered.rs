@@ -64,7 +64,7 @@ struct Gather {
 
 impl Gather {
     /// What its rows stand in the order of where that is written, `?at` of
-    /// `... {?at ROW}`. `None` where they stand in the order of what they show,
+    /// `... (list ROW :by ?at)`. `None` where they stand in the order of what they show,
     /// `... (distinct ROW)`.
     ///
     /// Both are stored as what the rows go by, and [`told`](crate::view::shape)
@@ -850,7 +850,7 @@ impl Writing {
         Some(given)
     }
 
-    /// The rows of the gather `at`, as a list holds them.
+    /// The rows of the gather `at`, as a tuple that holds them spreads them.
     fn spread(&mut self, at: usize) -> Syntax {
         let gather = &self.gathers[at];
         if self.optional.contains(&at) {
@@ -861,7 +861,7 @@ impl Writing {
         let row = gather.is.clone();
         let row = self.put(&row);
         rest(match key {
-            Some(key) => Syntax::Map(vec![(Syntax::Variable(key), row)]),
+            Some(key) => apply(LIST, vec![row, keyword("by"), Syntax::Variable(key)]),
             None => apply("distinct", vec![row]),
         })
     }
@@ -919,7 +919,13 @@ impl Writing {
                     let gather = &self.gathers[at];
                     let row = gather.is.clone();
                     match gather.word.as_str() {
-                        LIST => Syntax::Tuple(vec![self.spread(at)]),
+                        LIST => match self.spread(at) {
+                            rows if self.optional.contains(&at) => Syntax::Tuple(vec![rows]),
+                            rows => match rest_of(&rows) {
+                                Some(list) if list.applies() == Some(LIST) => list.clone(),
+                                _ => Syntax::Tuple(vec![rows]),
+                            },
+                        },
                         FIRST => apply("option", vec![self.put(&row)]),
                         word => apply(word, vec![row]),
                     }

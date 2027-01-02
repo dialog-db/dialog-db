@@ -273,7 +273,7 @@ const LISTED: &str = r#"
 (concept :list/item :the app.list.item :as {text entity})
 (concept :todo/title :the app.todo/title :as text)
 (concept :list/view :the app.list/view :as any)
-(rule (deduce (?l :list/view {:name ?n :items [... {?k {:title ?title}}]}))
+(rule (deduce (?l :list/view {:name ?n :items (list {:title ?title} :by ?k)}))
   (?l :list/name ?n)
   (?l :list/item {?k ?t})
   (?t :todo/title ?title))"#;

@@ -3236,7 +3236,7 @@ fn it_refuses_a_fold_no_field_takes_in_a_concepts_field() -> Result<()> {
     };
     let list = folded("list")?;
     assert!(
-        matches!(&list, Some(Error::Refused(why)) if why.contains("[... {?at ?x}]")),
+        matches!(&list, Some(Error::Refused(why)) if why.contains("(list ?x :by ?at)")),
         "{list:?}"
     );
     for word in ["sum", "avg", "count-distinct", "collect"] {

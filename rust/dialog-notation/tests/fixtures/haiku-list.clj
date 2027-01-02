@@ -13,8 +13,8 @@
   (?list :list/item {?position ?todo})
   (?todo :todo/title ?title :todo/status ?status)
   (?view = [:section [:h1 ?name]
-             [:ul ... {?position [:li [:span ?status] ?title
-                                  [:button {:onclick (:todo/complete! {:todo ?todo})} "Done"]]}]]))
+             [:ul ... (list [:li [:span ?status] ?title
+                                  [:button {:onclick (:todo/complete! {:todo ?todo})} "Done"]] :by ?position)]]))
 
 ; Take the todo at a position off a list.
 (concept :todo/remove :the app.todo/remove :as {:list entity :position text})

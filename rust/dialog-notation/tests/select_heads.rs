@@ -123,7 +123,7 @@ async fn it_gathers_for_each_of_the_other_variables() -> Result<()> {
             &["{:n 0}"],
         ),
         (
-            r#"(select {:all (distinct ?i) :in [... {?p ?i}]} (?i :g/name "Zed") (?i :g/pos ?p))"#,
+            r#"(select {:all (distinct ?i) :in (list ?i :by ?p)} (?i :g/name "Zed") (?i :g/pos ?p))"#,
             &["{:all #{} :in []}"],
         ),
         (r#"(select {:n (max ?i)} (?i :g/name "Zed"))"#, &[]),
@@ -205,7 +205,7 @@ async fn it_asks_for_a_condition_that_says_what_is_counted_for() -> Result<()> {
             2,
         ),
         (
-            "{:n ?n :in [... {?p ?i}]}",
+            "{:n ?n :in (list ?i :by ?p)}",
             "(?i :g/name ?n) (?i :g/pos ?p)",
             "(_ :g/name ?n)",
             2,
@@ -250,7 +250,7 @@ async fn it_lists_the_rows_a_rule_does() -> Result<()> {
                  (assert (shelf:3 :g/pos 1))",
             )
             .await?;
-        let list = format!("[... {{?p {row}}}]");
+        let list = format!("(list {row} :by ?p)");
         let rule = format!("(rule (deduce (?s :out/rows {list})) {premises} {beside})");
         notebook.submit(&rule).await.context(rule.clone())?;
         let (by_rule, _) = notebook
@@ -313,14 +313,14 @@ async fn it_leaves_out_what_may_be_missing() -> Result<()> {
 async fn it_spreads_rows_by_their_key() -> Result<()> {
     answer(&[
         (
-            "(select [:ul ?n ... {?p [:li ?i]} :end] (_ :g/name ?n) (?i :g/name ?n) (?i :g/pos ?p))",
+            "(select [:ul ?n ... (list [:li ?i] :by ?p) :end] (_ :g/name ?n) (?i :g/name ?n) (?i :g/pos ?p))",
             &[
                 r#"[:ul "Oat" [:li item:1] [:li item:3] [:li item:4] :end]"#,
                 r#"[:ul "Rye" [:li item:2] :end]"#,
             ],
         ),
         (
-            "(select {:n ?n :all [... {?p ?n}] :of (count ?i)} (_ :g/name ?n) (?i :g/name ?n) (?i :g/pos ?p))",
+            "(select {:n ?n :all (list ?n :by ?p) :of (count ?i)} (_ :g/name ?n) (?i :g/name ?n) (?i :g/pos ?p))",
             &[
                 r#"{:n "Oat" :all ["Oat" "Oat" "Oat"] :of 3}"#,
                 r#"{:n "Rye" :all ["Rye"] :of 1}"#,
@@ -359,8 +359,8 @@ async fn it_refuses_a_fact_with_premises_showing_what_to_write() -> Result<()> {
             4,
         ),
         (
-            "(select (?i :out/list [... {?t ?t}]) (?i :g/name _) (?i :g/tag* ?t))",
-            "(select {:i ?i :list [... {?t ?t}]} (?i :g/name _) (?i :g/tag* ?t))",
+            "(select (?i :out/list (list ?t :by ?t)) (?i :g/name _) (?i :g/tag* ?t))",
+            "(select {:i ?i :list (list ?t :by ?t)} (?i :g/name _) (?i :g/tag* ?t))",
             4,
         ),
         (
@@ -494,7 +494,10 @@ async fn it_keeps_what_two_selects_gather_apart() -> Result<()> {
 /// anything of the other.
 #[dialog_common::test]
 async fn it_keeps_two_lists_of_one_read_apart() -> Result<()> {
-    let entries = ("(select [... {?t ?t}] (?i :g/tag* ?t))", r#"["a" "a" "b"]"#);
+    let entries = (
+        "(select (list ?t :by ?t) (?i :g/tag* ?t))",
+        r#"["a" "a" "b"]"#,
+    );
     let values = (
         "(select [... (distinct ?t)] (?i :g/tag* ?t))",
         r#"["a" "b"]"#,
@@ -594,7 +597,7 @@ async fn it_follows_what_changes() -> Result<()> {
         "(select [?n (count ?i)] (_ :g/name ?n) (?i :g/name ?n))",
         "(select {:item ?i :n (count ?t)} (?i :g/name _) (?i :g/tag* (option ?t)))",
         "(select {:most (max ?t)} (?i :g/name _) (?i :g/tag* ?t))",
-        "(select [... {?p ?i}] (?i :g/name _) (?i :g/pos ?p))",
+        "(select (list ?i :by ?p) (?i :g/name _) (?i :g/pos ?p))",
     ] {
         let mut notebook = held().await?;
         let live = Live::new(notebook.branch.clone());
@@ -686,7 +689,7 @@ async fn it_takes_a_symbol_with_its_quote_alone() -> Result<()> {
         "[NAME ?i]",
         "[?i [NAME]]",
         "{:kind NAME :tags (count ?t)}",
-        "[... {?t [?i NAME]}]",
+        "(list [?i NAME] :by ?t)",
     ] {
         for name in ["foo", "foo/bar"] {
             let bare = head.replace("NAME", name);

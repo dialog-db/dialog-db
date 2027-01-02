@@ -49,7 +49,7 @@ const WRITTEN: [&str; 25] = [
     "(rule (?end :task/end! {:item ?t}) (?t :task/name ?unread) (?t :task/note _) (assert (?t :task/done true)))",
     "(rule (?a :task/slot {?key ?b}) (deduce (?b :task/tag* ?key)))",
     "(view/html (?task :task/page [:p ?name]) (unless (?task :task/done true)) (?task :task/name ?name))",
-    "(view/html (?task :task/page [:ul ... {?n [:li ?name]}]) (?part :task/points ?n) (?part :task/name ?name) (?task :task/blocks* ?part) (?task :task/note _))",
+    "(view/html (?task :task/page [:ul ... (list [:li ?name] :by ?n)]) (?part :task/points ?n) (?part :task/name ?name) (?task :task/blocks* ?part) (?task :task/note _))",
     "(rule (deduce (?task :task/title ?name)) (?task :task/name ?name))",
     "(rule (?task :task/note ?words) (?task :task/name ?name) (deduce (?task :task/title ?name)) (unless (?task :task/done true)))",
     "(rule (unless (?a :task/done true)) (?b :task/name ?name) (?a :task/blocks ?b) (deduce (?a :task/title ?name)))",
