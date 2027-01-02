@@ -128,7 +128,11 @@ pub(crate) fn named(
     for rule in laid.iter() {
         let rule = held_out(rule);
         let written = || rule.to_string().into_bytes();
-        let Ok(steps) = super::compile::compiled_with(&rule, &Default::default()) else {
+        let Ok(steps) = super::compile::compiled_with(
+            &rule,
+            &Default::default(),
+            crate::phase::compile::Lowers::Now,
+        ) else {
             bodies.push(written());
             continue;
         };
@@ -173,7 +177,11 @@ pub(crate) fn named(
 pub(crate) fn renamed_by_rule(laid: &mut [Syntax]) -> Vec<(String, String)> {
     let mut renamed = Vec::new();
     for tree in laid.iter_mut() {
-        let steps = super::compile::compiled_with(tree, &Default::default());
+        let steps = super::compile::compiled_with(
+            tree,
+            &Default::default(),
+            crate::phase::compile::Lowers::Now,
+        );
         let Some(crate::Step::Deduce(rule)) = steps.ok().and_then(|steps| steps.into_iter().next())
         else {
             continue;

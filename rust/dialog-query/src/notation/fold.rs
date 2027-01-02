@@ -19,8 +19,10 @@ use crate::DeductiveRule;
 use crate::attribute::{AttributeDescriptor, The};
 use crate::rule::DeduceDescriptor;
 
-/// The words a stored fold folds by, each the name of its relation.
-const WORDS: [&str; 3] = ["count", "distinct", "list"];
+/// The words a fold folds by, each the name of its relation. A view that
+/// shows the greatest or the least of what several reads find lays the rule
+/// that gathers it, `dialog.n.f.<hash>/max`.
+const WORDS: [&str; 5] = ["count", "distinct", "list", "max", "min"];
 
 /// The relation that stands for the fold's own in what is hashed.
 const HELD_OUT: &str = "dialog.n.f/own";
@@ -35,8 +37,8 @@ pub fn is_fold(attribute: &str) -> bool {
 
 /// The relation the fold `rule` is concludes, `dialog.n.f.<hash>/count`,
 /// made from its body with whatever relation it concludes held out.
-/// `None` for a rule that is no fold of one relation by `count`,
-/// `distinct` or `list`.
+/// `None` for a rule that is no fold of one relation by a word of
+/// [`WORDS`].
 ///
 /// A stored format: a branch refuses a fold under any other name
 /// ([`names`]), so one that names folds otherwise has to go on taking the
@@ -255,6 +257,25 @@ mod tests {
         folds.sort();
         folds.dedup();
         assert_eq!(folds.len(), several, "{folds:?}");
+        Ok(())
+    }
+
+    /// What is gathered by another word is another fold, and a rule that
+    /// answers another thing under its name is none.
+    #[dialog_common::test]
+    fn it_names_a_fold_by_each_of_its_words() -> Result<()> {
+        let read = |the: &str| json!([read(the, "many", typed("int"))]);
+        let mut given = BTreeSet::new();
+        for word in super::WORDS.into_iter().filter(|word| *word != "list") {
+            let the = name(&folding(ANY, word, read("app.w/v"))?).expect("it is a fold");
+            assert!(is_fold(&the) && the.ends_with(&format!("/{word}")), "{the}");
+            let rule = folding(&the, word, read("app.w/v"))?;
+            let stored = DeductiveRule::decode(&rule.encode()).map_err(anyhow::Error::msg)?;
+            assert!(names(&rule) && names(&stored), "{the}");
+            assert!(!names(&folding(&the, word, read("app.w/u"))?), "{the}");
+            given.insert(the);
+        }
+        assert_eq!(given.len(), 4, "{given:?}");
         Ok(())
     }
 

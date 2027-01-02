@@ -52,6 +52,7 @@ use serde_json::{Map, Value as Json, json};
 use crate::Error;
 use crate::pattern::{REST, rest_of};
 use crate::phase::claim::Type;
+use crate::phase::compile::Lowers;
 use crate::phase::primitive::RESOLVERS;
 use crate::primitive::{
     Field, Formula, Head, Keyed, LIST, Premise, QUASIQUOTE, QUOTE, Read, Rule, TYPED, TYPES, Term,
@@ -503,7 +504,7 @@ fn once(rule: &Rule, form: &Syntax) -> Result<Step, Error> {
         fields,
     };
     let site = site(form);
-    let Step::Query(query) = report(rule, &row, &site)? else {
+    let Step::Query(query) = report(rule, &row, &site, For::Answers)? else {
         return Err(Error::Refused(format!(
             "{form} matches nothing a query can say"
         )));
@@ -1648,6 +1649,29 @@ pub fn compile(form: &Syntax) -> Result<Vec<Step>, Error> {
     Ok(steps)
 }
 
+/// The query that the select `form` compiles to, for its premises alone
+/// ([`Query::premised`]): the rule that would derive its rows is not made, which
+/// takes most of the time of [`compile`]. What a caller makes of the premises
+/// types and plans them again, and refuses what the rule would be refused for.
+pub(crate) fn premised(form: &Syntax) -> Result<Query, Error> {
+    let names = crate::syntax::derived_names(form);
+    let told = |error: Error| error.said(&|text: &str| crate::syntax::told_with(text, &names));
+    if let Some(refused) = write_refusal(form) {
+        return Err(told(refused));
+    }
+    let query = || {
+        let rule = Rule::parse(form)?;
+        let Head::Report(read) = &rule.head else {
+            return Err(Error::Refused(format!("{form} is no select")));
+        };
+        match report(&rule, read, &site(form), For::Premises)? {
+            Step::Query(query) => Ok(*query),
+            _ => Err(Error::Refused(format!("{form} is not one query"))),
+        }
+    };
+    query().map_err(told)
+}
+
 /// Why nothing may write what the primitive rule `form` writes, where it
 /// writes what only the notation writes: the one test of writes, which
 /// the analyzer asks of every rule it makes and [`compile`] of every tree
@@ -1830,7 +1854,7 @@ pub(crate) const RULE_BODY: &str = "dialog.rule/source";
 pub(crate) const UNRULED: &str = dialog_query::notation::UNRULED;
 
 pub(crate) fn compiled(form: &Syntax) -> Result<Vec<Step>, Error> {
-    compiled_with(form, &crate::phase::compile::Shapes::new())
+    compiled_with(form, &crate::phase::compile::Shapes::new(), Lowers::Now)
 }
 
 /// [`compiled`], a primitive rule that places the value of a rule of
@@ -1838,11 +1862,12 @@ pub(crate) fn compiled(form: &Syntax) -> Result<Vec<Step>, Error> {
 pub(crate) fn compiled_with(
     form: &Syntax,
     shapes: &crate::phase::compile::Shapes,
+    lowers: Lowers,
 ) -> Result<Vec<Step>, Error> {
     // What is said of what a step reads is said by the names the form
     // was written with, as [`compile`] gives them.
     let names = crate::syntax::derived_names(form);
-    let mut steps = compiled_under(form, shapes)?;
+    let mut steps = compiled_under(form, shapes, lowers)?;
     for step in &mut steps {
         step.name_reads(&names);
     }
@@ -1854,12 +1879,13 @@ pub(crate) fn compiled_with(
 fn compiled_under(
     form: &Syntax,
     shapes: &crate::phase::compile::Shapes,
+    lowers: Lowers,
 ) -> Result<Vec<Step>, Error> {
     // A primitive core form, a rule or a write made once, the form the
     // way down gives and one a document may write, is compiled by the
     // phase that compiles the primitive forms.
     if form.applies().and_then(crate::phase::Kind::of).is_some() {
-        return crate::phase::compile::compiled_with(form, shapes);
+        return crate::phase::compile::compiled_with(form, shapes, lowers);
     }
     if form.applies() == Some(UNRULED) {
         return match form.operand().map(|operand| operand.items.as_slice()) {
@@ -1943,7 +1969,7 @@ pub(crate) fn ruled(rule: Rule, form: &Syntax) -> Result<Vec<Step>, Error> {
             // The relation a report is derived into is named by its
             // rule.
             let site = site(form);
-            vec![report(&rule, read, &site)?]
+            vec![report(&rule, read, &site, For::Answers)?]
         }
     };
     // What a rule says it is for is a fact about the rule, kept beside
@@ -5132,11 +5158,22 @@ fn induce(rule: &Rule, read: &Read, head: &str) -> Result<InductiveRule, Error> 
         .map_err(|error| rule_refused(error, read))
 }
 
+/// What a [`report`] is made for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum For {
+    /// To be answered, by the rule that derives it where it has one.
+    Answers,
+    /// For its premises alone ([`premised`]).
+    Premises,
+}
+
 /// A report. When the premises are one read, the read is what is
 /// selected, and a row is the head filled from the match. Otherwise a
 /// rule derives a relation of the report's own, a column for each
 /// variable the head holds, and that relation is what is selected.
-fn report(rule: &Rule, read: &Read, site: &str) -> Result<Step, Error> {
+///
+/// `to` says whether the rule is made.
+fn report(rule: &Rule, read: &Read, site: &str, to: For) -> Result<Step, Error> {
     // A query's row of a part read through several definitions names
     // the part: each definition is a rule of its own, and every one of
     // them derives the one relation the part is named by, so one select
@@ -5520,11 +5557,15 @@ fn report(rule: &Rule, read: &Read, site: &str) -> Result<Step, Error> {
     }
     let written = scope.rule("deduce", concept, None);
     let premises = premises(written.clone(), patterns.clone(), Vec::new())?;
-    Ok(Step::Query(Box::new(Query {
-        rule: Some(deductive(written, patterns, |error| {
+    let derived = match to {
+        For::Premises => None,
+        For::Answers => Some(deductive(written, patterns, |error| {
             unlisted_subject(&error, rule, read)
                 .unwrap_or_else(|| as_written(rule_refused(error, read), &variables))
         })?),
+    };
+    Ok(Step::Query(Box::new(Query {
+        rule: derived,
         laid: Vec::new(),
         select,
         domain: read.written.clone().unwrap_or_else(|| read.domain.clone()),
