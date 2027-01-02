@@ -210,7 +210,7 @@ Only a program that uses the Rust API meets these:
 
 ### A view shows a `max` or a `min` of what several conditions find
 
-[#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM), for [#2876](https://github.com/dialog-db/dialog-db/issues/2876) and [#2874](https://github.com/dialog-db/dialog-db/issues/2874).
+[#2877](https://github.com/dialog-db/dialog-db/pull/2877), for [#2876](https://github.com/dialog-db/dialog-db/issues/2876) and [#2874](https://github.com/dialog-db/dialog-db/issues/2874).
 
 ```clj
 (view/html (?team :team/page [:p "Oldest: " ?top])
