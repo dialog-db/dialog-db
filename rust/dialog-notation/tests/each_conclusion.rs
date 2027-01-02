@@ -61,7 +61,7 @@ const BODIES: [&str; 19] = [
     "(?p :n/nat* ?n) (?n > 7)",
     "(?p :n/float* ?n)",
     "(?p :n/float* ?n) (?n > 4)",
-    "(?p :n/float* ?m) ({:of ?m :with 1} math-sum ?n)",
+    "(?p :n/float* ?m) ([?m 1] math-sum ?n)",
 ];
 
 /// The conclusion of `?n` into the concept `name` of `domain`.

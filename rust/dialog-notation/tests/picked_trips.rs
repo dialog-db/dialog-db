@@ -51,9 +51,9 @@ const CLAIMS: &str = "
 (rule (deduce (?c :p/beyond* ?x)) (?c :p/next ?d) (?d :p/some ?x))
 (concept :p/rest :the app.p/rest :as natural)
 (rule (deduce (?c :p/rest* ?x)) (?c :p/sum ?x) (unless (?c :p/few _)))
-(rule (deduce (?c :p/sum* ?z)) (?c :p/n ?x) (?c :p/m ?y) ({:of ?x :with ?y} math-sum ?z))
+(rule (deduce (?c :p/sum* ?z)) (?c :p/n ?x) (?c :p/m ?y) ([?x ?y] math-sum ?z))
 (rule (deduce (?c :p/both* ?x)) (?c :p/n ?x) (?c :p/m ?y))
-(rule (deduce (?c :p/filled* ?z)) (?c :p/sum* ?x) (?c :p/n (option ?y)) ({:source ?y :fallback 0} coalesce ?z))
+(rule (deduce (?c :p/filled* ?z)) (?c :p/sum* ?x) (?c :p/n (option ?y)) ({:value ?y :default 0} coalesce ?z))
 ";
 
 /// The round trips each of `selects` waits for one after another, each on a
@@ -233,9 +233,9 @@ async fn it_reads_an_optional_field_beside_what_a_rule_computes() -> Result<()> 
         let costs = costs(
             &[
                 "(select (?c :p/sum* ?x))",
-                "(select [?c ?x ?s (option ?o)] (?c :p/sum* ?x) (?c :p/n (option ?o)) ({:of ?x :with 1} math-sum ?s))",
+                "(select [?c ?x ?s (option ?o)] (?c :p/sum* ?x) (?c :p/n (option ?o)) ([?x 1] math-sum ?s))",
                 "(select (?c :p/both* ?x))",
-                "(select [?c ?x ?s (option ?o)] (?c :p/both* ?x) (?c :p/n (option ?o)) ({:of ?x :with 1} math-sum ?s))",
+                "(select [?c ?x ?s (option ?o)] (?c :p/both* ?x) (?c :p/n (option ?o)) ([?x 1] math-sum ?s))",
                 "(select (?c :p/filled* ?x))",
             ],
             ahead,

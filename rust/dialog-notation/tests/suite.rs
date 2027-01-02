@@ -208,6 +208,8 @@ mod follows_the_winner;
 mod form_values;
 #[path = "forms.rs"]
 mod forms;
+#[path = "formula_arguments.rs"]
+mod formula_arguments;
 #[path = "formula_names.rs"]
 mod formula_names;
 #[path = "fresh.rs"]

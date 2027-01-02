@@ -20,9 +20,9 @@ const CLAIMS: &str = "(concept :t/from :the app.t/from :as natural)
     (concept :rule/error :the dialog.rule/error :as text)";
 const START: &str = "(rule (deduce (?t :t/depth ?d)) (?t :t/from ?d))";
 const STEP: &str = "(rule (deduce (?t :t/depth ?d)) (?t :t/up ?u) (?u :t/depth ?p)
-    ({:of ?p :with 1} math-sum ?d))";
+    ([?p 1] math-sum ?d))";
 const ALSO: &str = "(rule (deduce (?t :t/depth ?d)) (?t :t/also ?u) (?u :t/depth ?p)
-    ({:of ?p :with 1} math-sum ?d))";
+    ([?p 1] math-sum ?d))";
 const SAID: &str = "(rule (deduce (?t :t/said ?n)) (?t :t/note ?n))";
 const DEPTHS: &str = "(select (?t :t/depth ?d))";
 

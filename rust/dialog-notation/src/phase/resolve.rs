@@ -2329,7 +2329,7 @@ fn guarded(
 /// read of `any` binding `?v` is narrowed to what a write of `?w` asks,
 /// as if the write named `?v` itself, either way round. What a `coalesce`
 /// gives is its source or its fallback, so each is asked what its result
-/// is, `({:source ?u :fallback ?f} coalesce ?v)`, the fallback only with
+/// is, `({:value ?u :default ?f} coalesce ?v)`, the fallback only with
 /// `fallbacks`. Followed through as many as there are.
 fn aliased(when: &[Member], fallbacks: bool, demanded: &mut Asks) {
     // Each variable a value is asked of, and the one that takes it.
@@ -2343,7 +2343,7 @@ fn aliased(when: &[Member], fallbacks: bool, demanded: &mut Asks) {
                 taken.extend(entries.iter().filter_map(|(part, given)| match given {
                     Syntax::Variable(given)
                         if given != result
-                            && (fallbacks || super::member(part) != Some("fallback")) =>
+                            && (fallbacks || super::member(part) != Some("default")) =>
                     {
                         Some((given, result))
                     }
@@ -3169,7 +3169,7 @@ fn coalesced(premise: &Syntax) -> Option<(&Syntax, &Syntax, &str)> {
             .find(|(key, _)| member(key) == Some(name))
             .map(|(_, value)| value)
     };
-    Some((part("source")?, part("fallback")?, result))
+    Some((part("value")?, part("default")?, result))
 }
 
 /// What a value written into a claim may be that the claim does not hold.
@@ -3224,7 +3224,7 @@ pub(crate) type Misfits = std::collections::BTreeSet<Misfit>;
 /// Which part of a `coalesce` a value is.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct Part<'a> {
-    /// `source` or `fallback`.
+    /// `value` or `default`.
     word: &'static str,
     /// The variable the `coalesce` gives.
     result: &'a str,
@@ -3463,8 +3463,8 @@ impl<'a> Giving<'a> {
                     inside: false,
                     ..at
                 };
-                let mut answer = self.found(source, declared, place("source", source, None));
-                answer.and(self.found(fallback, declared, place("fallback", fallback, unused)));
+                let mut answer = self.found(source, declared, place("value", source, None));
+                answer.and(self.found(fallback, declared, place("default", fallback, unused)));
                 answer
             } else if let Some((left, "=", right)) = formula_parts(premise)
                 && let Some(value) = [(left, right), (right, left)]
@@ -3674,7 +3674,7 @@ impl Part<'_> {
         );
         Some(match self.unused {
             Some(source) => format!(
-                "{gives}: {how}. Its source ?{source} is always there, so the fallback is given \
+                "{gives}: {how}. Its value ?{source} is always there, so the default is given \
                  only where ?{source} is read as `(option ?{source})`"
             ),
             None => format!("{gives}: {how}"),
@@ -5352,7 +5352,7 @@ pub(crate) fn tied_across_number_types(
 /// `(?p :a/n ?x) (?q :a/i ?x)` matches where the integer is the natural,
 /// by exact value (#1078).
 /// What a formula makes and a value written out are values as a read is
-/// (#1288): `({:of ?n :with 1} math-sum ?x) (?p :a/t ?x)` of a text claim
+/// (#1288): `([?n 1] math-sum ?x) (?p :a/t ?x)` of a text claim
 /// matches nothing either. A number of any type is one here: which numbers
 /// two number types share is said of claims alone.
 pub(crate) fn read_as_disjoint_types(

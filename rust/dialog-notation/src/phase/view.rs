@@ -1205,14 +1205,15 @@ enum Arithmetic {
 }
 
 /// The operands of an arithmetic formula's `input`, by the name of its
-/// slot, `of`, `with`.
+/// place in the list, or the name it is given by.
 fn operands(input: &Syntax) -> Vec<(Option<&str>, &Syntax)> {
     match input {
         Syntax::Map(entries) => entries
             .iter()
             .map(|(key, value)| (member(key), value))
             .collect(),
-        other => vec![(Some("of"), other)],
+        Syntax::Tuple(items) => [FIRST, SECOND].into_iter().map(Some).zip(items).collect(),
+        other => vec![(Some(FIRST), other)],
     }
 }
 
@@ -1412,12 +1413,12 @@ fn computed(
             .find(|(slot, _)| *slot == Some(wanted))
             .and_then(|(_, value)| Numeric::try_from((*value).clone()).ok())
     };
-    let of = slot("of")?;
+    let of = slot(FIRST)?;
     let result = match name {
-        "math-sum" => of.add(slot("with")?),
-        "math-difference" => of.subtract_signed(slot("subtract")?),
-        "math-product" => of.multiply(slot("times")?),
-        "math-modulo" => of.remainder(slot("by")?),
+        "math-sum" => of.add(slot(SECOND)?),
+        "math-difference" => of.subtract_signed(slot(SECOND)?),
+        "math-product" => of.multiply(slot(SECOND)?),
+        "math-modulo" => of.remainder(slot(SECOND)?),
         _ => None,
     }?;
     Some(result.into())
@@ -1439,7 +1440,7 @@ fn is_arithmetic(name: &str) -> bool {
 }
 
 /// Each arithmetic application `tree` holds, in the named-record relation
-/// form `({:of ?x :with 1} math-sum ?r)`, into `into` (or `negations`
+/// form `([?x 1] math-sum ?r)`, into `into` (or `negations`
 /// when under `unless`).
 fn applications(tree: &Syntax, negated: bool, into: &mut Vec<Syntax>, negations: &mut Vec<Syntax>) {
     fn walk(tree: &Syntax, negated: bool, into: &mut Vec<Syntax>, negations: &mut Vec<Syntax>) {
@@ -1726,7 +1727,7 @@ enum Read {
 /// its result a `float`; and a floor, a rounding or a truncation is the way from a
 /// number to an integer (`dialog_query::formula::math::Floor`), so its
 /// operand is of one type and its result an `integer`. What arithmetic
-/// makes and no claim reads, `?r` of `({:of ?x :with 1} math-sum ?r)` or
+/// makes and no claim reads, `?r` of `([?x 1] math-sum ?r)` or
 /// the term of infix inside infix, is of the type the arithmetic makes,
 /// and is read so by the arithmetic it flows into. `premises` and
 /// `types` are what must hold and the types they give.
@@ -2355,7 +2356,9 @@ fn shape_with<'a>(
     let Some((input, name, is)) = formula_parts(formula) else {
         return Ok(None);
     };
-    if !is_arithmetic(name) {
+    // What is no two values is refused as that, where it is compiled.
+    let unlisted = super::arguments::listed(name) && super::arguments::items(name, input).is_none();
+    if !is_arithmetic(name) || unlisted {
         return Ok(None);
     }
     let read = |term: &Syntax| match term {
@@ -2702,7 +2705,7 @@ fn misfit(
 /// equated to, `(?k = 1.5)` or `(1.5 = ?k)`, those that reach a variable
 /// it is equated to, `(?j = ?k)`, through as many renamings as there are,
 /// and those that reach the operands of an arithmetic formula making it,
-/// `({:of 0.5 :with 0.5} math-sum ?k)`: the engine types such a formula
+/// `([0.5 0.5] math-sum ?k)`: the engine types such a formula
 /// by its operands, not by the number it computes, so `0.5 + 0.5` is a
 /// float, as `1.5` is. `seen` are the variables already followed.
 fn written_into<'a>(
@@ -3053,14 +3056,18 @@ fn source_types(name: &str, output: &[(Syntax, Syntax)]) -> Vec<(String, Bound)>
         .collect()
 }
 
+/// The places of the arguments of a formula that takes them in a list.
+const FIRST: &str = "first";
+const SECOND: &str = "second";
+
 /// What a fold in a premise is read through holds, its value or its
-/// identity over an empty group (`super::fold`): what its `:source` does.
+/// identity over an empty group (`super::fold`): what its `:value` does.
 fn coalesced<'a>(input: &Syntax, types: &'a BTreeMap<String, Bound>) -> Option<&'a Bound> {
     let Syntax::Map(input) = input else {
         return None;
     };
     input.iter().find_map(|(key, value)| match value {
-        Syntax::Variable(source) if member(key) == Some("source") => types.get(source),
+        Syntax::Variable(source) if member(key) == Some("value") => types.get(source),
         _ => None,
     })
 }

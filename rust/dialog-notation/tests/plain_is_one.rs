@@ -127,7 +127,7 @@ fn it_refuses_a_value_a_star_gives_several_of() -> Result<()> {
             "?t",
         ),
         (
-            "(rule (_ :c/go! {:p ?p}) (?p :p/age* ?n) ({:of ?n :with 1} math-sum ?m) (assert (?p :o/n ?m)))",
+            "(rule (_ :c/go! {:p ?p}) (?p :p/age* ?n) ([?n 1] math-sum ?m) (assert (?p :o/n ?m)))",
             ":o/n",
             ":o/n*",
             "m",
@@ -280,7 +280,7 @@ async fn it_takes_a_rule_that_writes_one_value() -> Result<()> {
             "(p:1 :o/t* \"new\")",
         ),
         (
-            "(rule (_ :c/go! {:p ?p}) (?p :p/age ?n) ({:of ?n :with 1} math-sum ?m) (assert (?p :o/n ?m)))",
+            "(rule (_ :c/go! {:p ?p}) (?p :p/age ?n) ([?n 1] math-sum ?m) (assert (?p :o/n ?m)))",
             "(:c/go! {:p p:1})",
             "(p:1 :o/n* 31)",
         ),

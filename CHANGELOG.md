@@ -316,6 +316,50 @@ What this changes for you:
 
 Why: a page composed of views should not cost more than the same page made of
 nested displays, or nobody can compose one.
+### Breaking: a formula of two values takes a list, or names what each is
+
+[#2881](https://github.com/dialog-db/dialog-db/pull/2881).
+
+The two values of a formula had other names in each: `:with`, `:subtract`,
+`:times`, `:by`, `:left :right`, `:first :second`, `:fallback`. Where the order
+says which is which they are a list now, in the order of Clojure, and elsewhere
+each name says what it holds:
+
+```clj
+([?total ?paid] math-difference ?left)        ; ?total minus ?paid
+([?first " "] text-concatenate ?start)
+({:value ?nick :default "none"} coalesce ?shown)
+```
+
+| formula | written |
+|---|---|
+| `math-sum`, `math-product` | `[?a ?b]` |
+| `math-difference` | `[?a ?b]`, `?a` minus `?b` |
+| `math-quotient`, `math-modulo` | `[?a ?b]`, `?a` divided by `?b` |
+| `boolean-and`, `boolean-or` | `[?a ?b]` |
+| `text-concatenate`, `collection-concatenate` | `[?a ?b]` |
+| `text-common-suffix-length` | `{:compare ?a :with ?b}` |
+| `text-suffix` | `{:text ?t :length 3}` |
+| `collection-whole` | `{:record ?r :keys ["note"]}` |
+| `coalesce` | `{:value ?x :default 0}` |
+
+A formula of one value takes it as it is, as before, and `text-like` and
+`position` keep their names.
+
+What this changes for you:
+
+- The names before are refused, and the error shows the line to write. So is a
+  list of one value or of three.
+- A stored rule holds the values as they are written, so a rule that uses one of
+  these formulas has another identity. `[?a ?b]` and `[?b ?a]` are two rules,
+  also for a sum. See "Compatibility and migration".
+- In Rust, `dialog_query::formula::arguments::arguments` says how the two values
+  of a formula are written and which field of its struct each is.
+- The fields of the Rust structs and the JSON form of a premise keep their
+  names: `{ "assert": "math/sum", "where": { "of": …, "with": … } }`.
+
+Why: nobody could guess the name of the second value, and `:of` said nothing of
+the first.
 
 ### Breaking: an `unless` takes one fact
 
@@ -487,7 +531,7 @@ for.
 
 What this changes for you:
 
-- `(?p :a/v ?u) (?p :b/v ?f) ({:of ?u :with ?f} math-sum ?x)` over 2,000 things
+- `(?p :a/v ?u) (?p :b/v ?f) ([?u ?f] math-sum ?x)` over 2,000 things
   takes a replica that holds none of them 5 waves where it took 16. The
   same for a comparison of the two, for `coalesce`, for several computed steps
   one after another, and for each of them under `unless`.
@@ -693,7 +737,7 @@ What this changes for you:
   among all of them. An `unless` in a select kept such a thing for the same
   reason.
 - What a `coalesce` gives may be compared with a constant of another type than
-  its fallback, `({:source ?a :fallback 0} coalesce ?w) (?w = 3.0)`, in every
+  its fallback, `({:value ?a :default 0} coalesce ?w) (?w = 3.0)`, in every
   form. `(rule (deduce …) …)` refused it.
 - The `=` stays where it says something else: beside a type written on the
   variable, `(symbol ?s)`, and where the variable is a part of a form after a
@@ -949,7 +993,7 @@ What this changes for you:
   refused, by `TypeError::SelfNegation`. That variant and
   `AnalysisError::SelfNegation` are gone.
 - A rule that counts up from the one value it reads answers where the count
-  ends, `(rule (deduce (?p :k/a ?u)) (?p :p/up ?q) (?q :k/a ?t) ({:of ?t :with 1} math-sum ?u))`
+  ends, `(rule (deduce (?p :k/a ?u)) (?p :p/up ?q) (?q :k/a ?t) ([?t 1] math-sum ?u))`
   over a chain that does. One that never ends is left out of what is read, and
   reported.
 - 0.6.0-rc.1 refuses that rule at the commit (`closes-cycle`) where it reads the
@@ -1843,7 +1887,7 @@ Why: "Symbols need to be quoted to mean a symbol" (the maintainer,
 
 - Nothing stored changes, and there is nothing to run. A symbol is the same
   value, and a stored rule that holds one runs as it did. A rule is the same rule
-  written with the quote, but for a bare name as the `:fallback` of a `coalesce`:
+  written with the quote, but for a bare name as the `:default` of a `coalesce`:
   with the quote that is a second stored rule, which answers alike. Uninstall the
   first to keep one.
 - A symbol stored under a relation of entities by a forgotten colon is still
@@ -1922,10 +1966,10 @@ long keys the shortest ending that tells it from the others.
 
 What this changes for you:
 
-- `({:of ?key :length 4} text-suffix ?end)` binds `?end` to the last four
+- `({:text ?key :length 4} text-suffix ?end)` binds `?end` to the last four
   characters of `?key`, or to all of it where it has no more. The length is a
   number of any type; one below zero or with a fraction gives no ending.
-- `({:of ?key :with ?other} text-common-suffix-length ?n)` binds `?n` to a
+- `({:compare ?key :with ?other} text-common-suffix-length ?n)` binds `?n` to a
   natural, `0` where the last characters differ.
 - Both count characters (Unicode scalar values), so neither cuts one in half.
   `text-length` counts bytes: don't mix the two on a text that isn't ASCII.
@@ -4229,7 +4273,7 @@ Why: one fact that a peer wrote may not keep a replica from everything else.
 [#2410](https://github.com/dialog-db/dialog-db/pull/2410), for [#2163](https://github.com/dialog-db/dialog-db/issues/2163).
 
 A body that ties a constant to what an arithmetic formula makes and also reads
-that variable from another relation, `(?p :z/nat ?r) ({:of ?r :with 1}
+that variable from another relation, `(?p :z/nat ?r) ([?r 1]
 math-sum ?k) (?q :z/raw ?k) (?k = 128)`, was accepted by a relation-head or
 record-head rule (whose closure substitutes the constant before type checking)
 and refused by `select`, a `deduce` map, and `induce` with "reads `?k` as
@@ -4827,25 +4871,25 @@ Compatibility and migration: nothing stored changes.
 
 [#2220](https://github.com/dialog-db/dialog-db/pull/2220), for [#2046](https://github.com/dialog-db/dialog-db/issues/2046) and [#2047](https://github.com/dialog-db/dialog-db/issues/2047).
 
-`({:source ?a :fallback ?a} coalesce ?b)` was accepted and dropped each row
+`({:value ?a :default ?a} coalesce ?b)` was accepted and dropped each row
 whose `?a` has no value, which is what a fallback is there to prevent. The check
 refuses it, and a source or a fallback built of what may have no value,
-`({:source ?a :fallback [?a 1]} coalesce ?b)`, which dropped the same rows.
+`({:value ?a :default [?a 1]} coalesce ?b)`, which dropped the same rows.
 
 What this changes for you:
 
 - `Error::OwnFallback` is new, in a select and in every form of a rule.
   A fallback that an `=` makes equal to the source, `(?f = ?a)`, is refused too:
-  both are read by one name. Write a value as the `:fallback`, or a variable that
+  both are read by one name. Write a value as the `:default`, or a variable that
   another premise binds.
   A source that always has a value is refused with it, and so is one under
   `unless`: a fallback that is the source never stands in for it.
 - `Error::BuiltOfOptional` is new, for a list, a map or a set of a variable that
   is read by `(option ?a)` and that no other premise keeps the rows of. Give the
-  variable a value first, `({:source ?a :fallback 0} coalesce ?n)`, and write
+  variable a value first, `({:value ?a :default 0} coalesce ?n)`, and write
   `[?n 1]`.
 - The source and the fallback of a `coalesce` may each be a list, a map or a set
-  with variables in it: `({:source ?m :fallback [?a 1]} coalesce ?b)`. A rule was
+  with variables in it: `({:value ?m :default [?a 1]} coalesce ?b)`. A rule was
   refused for it, and a select for a map. One that holds a `_` has no value and
   is refused, `Error::BlankInput`. Under `unless` it is refused,
   `Error::Unsupported`: bind it outside, `(?value = [1 1])`, and give `?value`.
@@ -5237,7 +5281,7 @@ was written.
 
 [#2388](https://github.com/dialog-db/dialog-db/pull/2388), for [#1664](https://github.com/dialog-db/dialog-db/issues/1664).
 
-`({:source ?a :fallback ?b} coalesce (natural ?c))` drops a row whose value is no
+`({:value ?a :default ?b} coalesce (natural ?c))` drops a row whose value is no
 `natural`. The definition of such a rule says so now.
 
 What this changes for you:
@@ -5318,7 +5362,7 @@ What this changes for you:
   bits leaves out the rows the same premise takes.
 - **Results differ**: a sum, a difference and a product of whole numbers written
   out are exact up to 128 bits, with a point or without.
-  `({:of 18446744073709551617.0 :with 0} math-sum ?x)` makes that number, where
+  `([18446744073709551617.0 0] math-sum ?x)` makes that number, where
   it made the float 18446744073709552000, so a `float` read does not meet it.
   Past 128 bits they are floats. A quotient is a float, as before.
 - A number written into a `float` claim, or a fraction into arithmetic, is still
@@ -5386,7 +5430,7 @@ What this changes for you:
   element that is not there tells nothing: in `(option [:em ?note ?unit])` a
   unit without a note is not seen, and makes no second row. A handler that is
   left out sends nothing, and its item tells no row apart either.
-- `({:of ?record :with ["note" "unit"]} collection-whole ?whole)`, which such
+- `({:record ?record :keys ["note" "unit"]} collection-whole ?whole)`, which such
   views are stored with, is new: the record where it has each of those keys,
   and `{}` where it lacks one.
 
@@ -5818,7 +5862,7 @@ What this changes for you:
   is lowered to one that concludes there. A channel, a name that is no layer
   and a variable that holds no entity are refused, `LowerError::Misplaced`.
 - A definition holds `4.0` as `4`, so arithmetic on two constants past 2^53 is
-  exact once it is lowered: `({:of 9007199254740993 :subtract 4.0}
+  exact once it is lowered: `([9007199254740993 4.0]
   math-difference ?x)` gives 9007199254740989, and gives 9007199254740988 as it
   is compiled today.
 
@@ -5902,7 +5946,7 @@ The check refuses an `unless` asking for a value its relation's type does not
 have, `(unless (?n :n/int ?k)) (?k = 3.5)`. A peer's rule arrives already
 written, and a claim can be declared again under another type below a rule that
 stands. Such a rule runs, and nothing said so. Nor did anything of a rule whose `coalesce` falls
-back to its own source or to a blank, `({:source ?a :fallback ?a} coalesce ?b)`,
+back to its own source or to a blank, `({:value ?a :default ?a} coalesce ?b)`,
 which leaves out each row whose source has no value.
 
 What this changes for you:
@@ -6796,7 +6840,7 @@ another premise reads the value too:
 (?p = [:p ?t [:b ?e] [:i ?f]])                    ; drew <i></i>
 
 (?s :o/n (option ?e))
-({:source ?e :fallback "-"} coalesce ?x)
+({:value ?e :default "-"} coalesce ?x)
 (?p = [:p {:lang ?x} ?t [:b ?e]])                 ; drew <b></b>
 ```
 
@@ -7269,7 +7313,7 @@ after it, one document is a whole upgrade, which happens or doesn't:
 
 (effect (_ :grocery/toggle! {:item ?item})
   (?item :grocery/done (option ?done))
-  ({:source ?done :fallback false} coalesce ?now)
+  ({:value ?done :default false} coalesce ?now)
   (?now boolean-not ?next)
   (assert (?item :grocery/done ?next)))
 ```
@@ -8333,9 +8377,9 @@ reads it as the float nearest it.
 
 What this changes for you:
 
-- `({:of ?n :by 1} math-quotient ?r)` answers `9007199254740992.0` where `?n` is
+- `([?n 1] math-quotient ?r)` answers `9007199254740992.0` where `?n` is
   `9007199254740993`. It answered nothing.
-- `(unless ({:of ?n :by 1} math-quotient 5))` keeps that row. It left it out.
+- `(unless ([?n 1] math-quotient 5))` keeps that row. It left it out.
 - What else reads `?n` in the same rule reads the exact number, as before.
 
 Why: a row that a rule leaves out without a word looks like a row that is not
@@ -8350,7 +8394,7 @@ there.
 
 [#1880](https://github.com/dialog-db/dialog-db/pull/1880), for [#1044](https://github.com/dialog-db/dialog-db/issues/1044) and [#1156](https://github.com/dialog-db/dialog-db/issues/1156).
 
-`({:of ?x :with 1} math-sum ?y) (?y = 3.5)` of an integer `?x` was refused in a
+`([?x 1] math-sum ?y) (?y = 3.5)` of an integer `?x` was refused in a
 select and a concept, and accepted in a `deduce`, which concluded nothing.
 `(?x text-length ?y) (?y = 2.0)` was answered by a `deduce` and refused by the
 other two. Each form gives the same verdict and the same answer now, whether the
@@ -8360,7 +8404,7 @@ What this changes for you:
 
 - A `deduce` tying a formula's result to a value the formula never makes is
   refused at the check: 3.5 to an integer sum, `-1` to a `text-length`. Some
-  of them answered, and wrongly: `({:of ?r :by 2} math-modulo ?k) (?k = 0.5)`
+  of them answered, and wrongly: `([?r 2] math-modulo ?k) (?k = 0.5)`
   gave each even natural.
 - Under `unless` too, whatever the formula makes: `(unless (?x text-length ?k))
   (?k = "HI")` left nothing out in the forms that took it.
@@ -8369,7 +8413,7 @@ What this changes for you:
   `math-truncate` and `text-length`. So is one past 64 bits, `(?x math-floor
   1.0e30)`, which every form refused.
 - The size an operand is read as does not limit the constant: over a `natural8`
-  that holds 255, `({:of ?r :with 1} math-sum ?k) (?k = 256)` answers in every
+  that holds 255, `([?r 1] math-sum ?k) (?k = 256)` answers in every
   form, and `math-sum 256` too. An `assert` and a concept refused the first, and
   every form the second.
 - The refusal of a value of another kind, `(?x text-upper-case 3)`, says the
@@ -8797,8 +8841,7 @@ it reads its own relation through a layer it binds, `:in ?l`.
 
 What this changes for you:
 
-- A read of `(assert (?a :t/count* ?n :in ?l) (?a :t/count* ?m :in ?l) ({:of ?m
-  :with 3} math-sum ?n))` answers what the other rules and the facts say, and
+- A read of `(assert (?a :t/count* ?n :in ?l) (?a :t/count* ?m :in ?l) ([?m 3] math-sum ?n))` answers what the other rules and the facts say, and
   says that this one is left out. It never ended, and took memory until the
   process was stopped.
 - Such a recursion that does end has the limits of any other, and its rule is
@@ -8847,7 +8890,7 @@ What this changes for you:
   `([:open :done] ?s)` where the value is read. So is a value read as an
   `entity` or a `keyword`, or through a claim that lists more.
 - **A `coalesce` gives its fallback for an unlisted case**, as for a value
-  that is missing: with `({:source ?s :fallback :todo} coalesce ?v)`, a stored
+  that is missing: with `({:value ?s :default :todo} coalesce ?v)`, a stored
   `:huge` is concluded as `:todo`. A text under a `natural` does the same.
 - Of several values that replicas wrote at once, one is chosen among the
   listed cases, as one is chosen among the texts for a `text`.
@@ -9257,7 +9300,7 @@ replica stuck this way commits again once it runs this release. No read of
 
 [#2030](https://github.com/dialog-db/dialog-db/pull/2030), for [#1647](https://github.com/dialog-db/dialog-db/issues/1647).
 
-`({:source ?a :fallback _} coalesce ?b)` was accepted. A blank has no value to
+`({:value ?a :default _} coalesce ?b)` was accepted. A blank has no value to
 fall back to, so a row whose source has none was dropped.
 
 What this changes for you:
@@ -10416,7 +10459,7 @@ What this changes for you:
 
 - The refusal is `Error::BlankInput`, with the premise and the part, where it
   was `Error::Refused`. Each such premise of a form is said, not the first.
-- A blank input of a formula, `({:of _ :with 1} math-sum _)`, is said the same
+- A blank input of a formula, `([_ 1] math-sum _)`, is said the same
   way.
 - A `select` holding a pattern that is set equal to `_`, `({:k ?a} = _)`, answers
   as a rule with that premise does. It was refused.
@@ -10789,7 +10832,7 @@ lost rows of the rest.
 
 What this changes for you:
 
-- `(?p :a/n ?n) (?p :a/i ?i) ({:of ?n :with ?i} math-sum ?r)`, with `:a/n` a
+- `(?p :a/n ?n) (?p :a/i ?i) ([?n ?i] math-sum ?r)`, with `:a/n` a
   natural and `:a/i` an integer, is accepted. So is a negative number written
   beside a natural, `?n` times `-1`, in the formula or tied to a variable of
   it. What they make is an integer: into a field of a natural it is refused at
@@ -11192,8 +11235,8 @@ An author writes a formula by a name with no slash, and a stored definition
 holds the full one:
 
 ```clj
-({:of ?a :with ?b} math-sum ?c)          ; an author's
-({:of ?0 :with ?1} dialog/math-sum ?2)   ; stored
+([?a ?b] math-sum ?c)          ; an author's
+([?0 ?1] dialog/math-sum ?2)   ; stored
 ```
 
 So `math/sum` is now `math-sum`, `text/upper-case` `text-upper-case`,
@@ -14253,7 +14296,7 @@ Why: what a replica sets aside is reported, to a standing read too.
 
 [#1668](https://github.com/dialog-db/dialog-db/pull/1668), for [#1640](https://github.com/dialog-db/dialog-db/issues/1640).
 
-A fallback read of a value of `any`, `({:source ?s :fallback ?d} coalesce ?t)`
+A fallback read of a value of `any`, `({:value ?s :default ?d} coalesce ?t)`
 with `?t` written where the claim takes a text, was judged in every row or in
 none. Read alone, one of another type took away the row whose source was
 there. Taken out by a pattern or by an equality, it was concluded, or stored,
@@ -14550,7 +14593,7 @@ What this changes for you:
   place, `{"zzz" ?t}`, it was refused already.
 - With `{text entity}`, a key that is no name, `"a b"`, is refused in place and
   tied by `=`, naming the key.
-- A fallback that is no key, `({:source ?u :fallback "zzz"} coalesce ?k)`, is
+- A fallback that is no key, `({:value ?u :default "zzz"} coalesce ?k)`, is
   refused as well, also beside a constant that is one: every match without a
   source was set aside.
 - Each refusal says the write as it is written, in its place, and names the
@@ -15217,7 +15260,7 @@ the source alone, and not at whether it is a listed case. So a rule could store
 
 What this changes for you:
 
-- A rule that writes the result of `({:source ?u :fallback :huge} coalesce ?v)`
+- A rule that writes the result of `({:value ?u :default :huge} coalesce ?v)`
   into a claim of `[:done :todo]` is refused at the check, with
   `Error::Unlisted`, which names `:huge` and the cases. The same holds for a
   fallback that is a variable, a member of a record, written in place or by an
@@ -17611,7 +17654,7 @@ What this changes for you:
     integer and a float, into an `integer`.
   - `?n` made by a sum, a `text/length` or a rounding that fits the
     claim, and by a `coalesce` of a wider number: a sum of naturals
-    beside `({:source ?d :fallback 0} coalesce ?n)` of an integer, into
+    beside `({:value ?d :default 0} coalesce ?n)` of an integer, into
     a `natural`.
 - Refused now with `Error::Mistyped`, where some orders were accepted:
   - `?n` tied to a float and to a natural or an integer, folded or sent
@@ -21686,7 +21729,7 @@ What this changes for you:
 - A rule about syntax may ask a formula over syntax among its
   premises, `(input syntax/view output)`.
 - The notation spells the engine's `coalesce` constraint,
-  `({:source ?a :fallback ?b} coalesce ?c)`.
+  `({:value ?a :default ?b} coalesce ?c)`.
 - `dialog-query`: a `coalesce` whose source has no type no longer
   narrows the source to a present value. Before, a rule reading a
   relation as optional into an untyped variable and coalescing it
@@ -28192,6 +28235,16 @@ and names the rule.
   or was moved from 0.5 answers as it did. The exception is a macro stored by a
   build of 0.6 before its release that writes one: its use is refused, with the
   line to write in the macro, and nothing else is.
+
+- **The two values of a formula** (#2881) are stored as they are written,
+  `([?0 ?1] dialog/math-sum ?2)`. No release has stored a rule by the names
+  before. A rule 0.5 stored is moved to the new spelling with the others and
+  answers the same. A rule that a build of 0.6 before its release stored by the
+  names before is set aside and reported under `dialog.rule/invalid`, and
+  everything else goes on; apply the library it came from again. Such a build
+  sets aside a rule this release stored in the same way. A stored macro that
+  writes the names before is refused at each use until it is defined again.
+  The structs of the formulas and the JSON form of a rule keep their fields.
 - **A select with conditions** (#2746) has another spelling. No select is stored and no
   rule changes its form or its name, so nothing is rewritten. A stored macro that
   writes the old spelling is refused at each use until it is defined again.

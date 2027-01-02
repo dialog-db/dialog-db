@@ -239,7 +239,7 @@ fn it_refuses_a_select_that_says_not_which_subjects_to_list() -> Result<()> {
             "?p",
         ),
         (
-            "(select {:p ?p :n (option ?n)} (?p :a/n (option ?n)) ({:source ?n :fallback 9} coalesce ?w))",
+            "(select {:p ?p :n (option ?n)} (?p :a/n (option ?n)) ({:value ?n :default 9} coalesce ?w))",
             "?p",
         ),
     ] {

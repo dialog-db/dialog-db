@@ -82,7 +82,7 @@ async fn it_fills_a_record_or_a_list_for_each_answer() -> Result<()> {
             &[r#"{:a [1 "Rye" {:b item:2}] :s #{"Rye"} :k true}"#],
         ),
         (
-            "(select {:x ?x} (item:1 :g/pos ?p) ({:of ?p :with 1} math-sum ?x))",
+            "(select {:x ?x} (item:1 :g/pos ?p) ([?p 1] math-sum ?x))",
             &["{:x 3}"],
         ),
         (r#"(select {:i ?i} (?i :g/name "Zed"))"#, &[]),
