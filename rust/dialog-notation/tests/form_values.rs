@@ -291,7 +291,10 @@ async fn it_fills_in_nothing_after_a_quote() -> Result<()> {
         "(rule (deduce (?p :t/who ?who)) (?p :t/form '(app/greet ?who)))",
     )
     .await?;
-    assert!(matches!(&error, Error::Shape(_)), "{error:?}");
+    assert!(
+        matches!(&error, Error::Refused(said) if said.starts_with("?who is bound by nothing")),
+        "{error:?}"
+    );
     Ok(())
 }
 
