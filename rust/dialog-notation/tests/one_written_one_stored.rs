@@ -685,10 +685,16 @@ const CASES: &[Case] = &[
         "lists",
         "a list in the order of a value",
         &[
-            ("(rule (deduce (?t :o/v [... {?g [?g ?g]}])) %)", &[B, TAG]),
-            ("(rule % (deduce (?t :o/v [... {?g [?g ?g]}])))", &[B, TAG]),
             (
-                "(deduce {:when #{%} :assert #{(?t :o/v [... {?g [?g ?g]}])}})",
+                "(rule (deduce (?t :o/v (list [?g ?g] :by ?g))) %)",
+                &[B, TAG],
+            ),
+            (
+                "(rule % (deduce (?t :o/v (list [?g ?g] :by ?g))))",
+                &[B, TAG],
+            ),
+            (
+                "(deduce {:when #{%} :assert #{(?t :o/v (list [?g ?g] :by ?g))}})",
                 &[B, TAG],
             ),
         ],
@@ -787,13 +793,15 @@ const CASES: &[Case] = &[
     ),
     case(
         "unless",
-        "two facts under one `unless` or one each",
+        "two facts that must not be there, in either order",
         &[
-            (V, &[B, "(unless (?t :c/s _) (?t :c/flag true))"]),
-            (V, &[B, "(unless (?t :c/flag true) (?t :c/s _))"]),
             (
                 V,
                 &[B, "(unless (?t :c/s _))", "(unless (?t :c/flag true))"],
+            ),
+            (
+                V,
+                &[B, "(unless (?t :c/flag true))", "(unless (?t :c/s _))"],
             ),
         ],
     ),
@@ -931,7 +939,7 @@ const TWO: &[(&str, &str, &str)] = &[
     (
         "not both, or neither",
         "(rule (deduce (?t :o/v ?b)) (?t :c/b ?b) (unless (?t :c/s _ :c/flag true)))",
-        "(rule (deduce (?t :o/v ?b)) (?t :c/b ?b) (unless (?t :c/s _) (?t :c/flag true)))",
+        "(rule (deduce (?t :o/v ?b)) (?t :c/b ?b) (unless (?t :c/s _)) (unless (?t :c/flag true)))",
     ),
     (
         "the memory layer, or any",
@@ -960,8 +968,8 @@ const TWO: &[(&str, &str, &str)] = &[
     ),
     (
         "a list in one order or another",
-        "(rule (deduce (?t :o/v [... {?n ?u}])) (?t :c/b _) (?u :c/to ?t) (?u :c/n ?n) (?u :c/m ?m))",
-        "(rule (deduce (?t :o/v [... {?m ?u}])) (?t :c/b _) (?u :c/to ?t) (?u :c/n ?n) (?u :c/m ?m))",
+        "(rule (deduce (?t :o/v (list ?u :by ?n))) (?t :c/b _) (?u :c/to ?t) (?u :c/n ?n) (?u :c/m ?m))",
+        "(rule (deduce (?t :o/v (list ?u :by ?m))) (?t :c/b _) (?u :c/to ?t) (?u :c/n ?n) (?u :c/m ?m))",
     ),
     (
         "a macro given another name",

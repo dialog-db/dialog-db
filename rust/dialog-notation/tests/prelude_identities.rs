@@ -116,14 +116,6 @@ const SHAPES: &[Shape] = &[
         &["deduce deduce:1:ruBSNrf6mm9uH2S1uKedBep7uofNBacDvWh5YXRqTDa"],
     ),
     (
-        "one unless of two premises",
-        &[
-            "(rule (deduce (?t :n/out ?x)) (?t :n/a ?x) (unless (?t :n/b ?x) (?t :n/c ?x)))",
-            "(rule (deduce (?u :n/out ?y)) (unless (?u :n/c ?y) (?u :n/b ?y)) (?u :n/a ?y))",
-        ],
-        &["deduce deduce:1:ruBSNrf6mm9uH2S1uKedBep7uofNBacDvWh5YXRqTDa"],
-    ),
-    (
         "a deduce of two facts",
         &[
             "(deduce {:when #{(?t :n/a ?x) (unless (?t :n/b ?x))} :assert #{(?t :n/out ?x) (?t :n/more ?x)}})",

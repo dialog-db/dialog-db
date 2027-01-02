@@ -104,7 +104,7 @@ const DEFINITIONS: &[&str] = &[
     "(rule (deduce (?t :task/next ?o)) (?t :task/title ?x) ({:title ?x} entity-from ?o))",
     "(rule (deduce (?t :task/done true)) (?t :task/state :open :task/rank ?r) (?r >= 2) (?r <= 8))",
     "(rule (deduce (?t :task/done false)) (?t :task/title ?x) (?x text-lower-case \"a\") \
-     (unless (?t :task/state :open)) (unless (?t :task/tag* _) (?t :task/rank 3)))",
+     (unless (?t :task/state :open)) (unless (?t :task/tag* _)) (unless (?t :task/rank 3)))",
     "(rule (deduce (?t :task/place ?x)) (?t :task/card {:title ?x}))",
     "(rule (deduce (?t :task/place ?x)) (?t :task/any [\"at\" ?x]))",
     "(rule (deduce (?t :task/groups* #{... ?x})) (?t :task/any #{... [\"at\" ?x] ...}))",

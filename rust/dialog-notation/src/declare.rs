@@ -221,7 +221,8 @@ fn fact_concept(
             let Some((of, _, value)) = phase::fact_parts(&part) else {
                 continue;
             };
-            let member = Member::at(part.clone(), Vec::new());
+            let read = phase::unmarked::premise(&part).unwrap_or(part.clone());
+            let member = Member::at(read, Vec::new());
             let fact =
                 phase::resolve::body(&member, analyzer.relations()).map_err(|(_, err)| err)?;
             let read = crate::primitive::read(&phase::compile::engine_read(&fact)?)?;

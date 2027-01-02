@@ -299,8 +299,81 @@ async fn it_draws_a_view_another_program_stored() -> Result<()> {
     draws_a_stored_view(&branch, &env).await
 }
 
-/// A page of many views reads each stored rule once where it is opened first,
-/// and none where it is opened again: to read a rule takes as long as to
+/// A view that shows the greatest, the least or the number of what it is led
+/// to, or asks something of it, answers by a rule that gathers it. Every
+/// program draws it: the one that wrote it, and one that only holds the rule,
+/// which makes that gather again under the name the branch answers by. Both
+/// follow what changes.
+#[dialog_common::test]
+async fn it_draws_what_a_view_gathers_over_several_reads_in_every_program() -> Result<()> {
+    const CLAIMS: &str = r#"
+        (concept :person/team :the app.person/team :as entity)
+        (concept :person/age :the app.person/age :as integer)
+        (concept :team/view :the app.team/view :as {:html any})
+    "#;
+    const LED: &str = "(?p :person/team ?team) (?p :person/age ?a)";
+    const ASKED: &str = "(select (?team :team/view {:html ?html}))";
+    let team = |name: &str, shown: &str| format!("(team:{name} :team/view {{:html [:p {shown}]}})");
+    let cases = [
+        ("?m", "(?m = (max ?a))", ("20", "40"), "50"),
+        ("?m", "(?m = (min ?a))", ("20", "30"), "30"),
+        (
+            "?l \" to \" ?m",
+            "(?m = (max ?a)) (?l = (min ?a))",
+            ("20 \" to \" 20", "30 \" to \" 40"),
+            "30 \" to \" 50",
+        ),
+        (
+            "?m",
+            "(?team :list/name _) (?m = (count ?a)) (?m > 0)",
+            ("1", "2"),
+            "3",
+        ),
+        ("?m", "(?m = (max ?a)) (?m > 10)", ("20", "40"), "50"),
+    ];
+    for (shown, gathered, (blue, red), later) in cases {
+        let origin = Origin::new().await?;
+        let mut author = Program::open(&origin.branch, &origin.writer).await?;
+        author.write(CLAIMS).await?;
+        author
+            .write(
+                r#"(assert (team:red :list/name "Red")) (assert (team:blue :list/name "Blue"))
+                (assert (p:1 :person/team team:red :person/age 30))
+                (assert (p:2 :person/team team:red :person/age 40))
+                (assert (p:3 :person/team team:blue :person/age 20))"#,
+            )
+            .await?;
+        let view = format!("(view/html (?team :team/view [:p {shown}]) {LED} {gathered})");
+        author.write(&view).await?;
+
+        let first = vec![team("blue", blue), team("red", red)];
+        let (env, branch) = origin.replica().await?;
+        let mut reader = Program::open(&branch, &env).await?;
+        reader.write(CLAIMS).await?;
+        for (rows, drawn, said) in [author.ask(ASKED).await?, reader.ask(ASKED).await?] {
+            assert!(drawn && said.is_empty(), "{view}: {said:?}");
+            assert_eq!(rows, first, "{view}");
+        }
+
+        let mut leveled = Live::from(&branch).watch(&reader.subscribed(ASKED).await?)?;
+        let mut mount = Mount::new(leveled.chains().to_vec())?;
+        mount.apply(leveled.poll(&env).await?)?;
+        reader
+            .write("(assert (p:4 :person/team team:red :person/age 50))")
+            .await?;
+        let edits = mount.apply(leveled.poll(&env).await?)?;
+        assert_eq!(edits.is_empty(), later == red, "{view}: {edits:?}");
+        assert_eq!(
+            reader.ask(ASKED).await?.0,
+            [team("blue", blue), team("red", later)],
+            "{view}"
+        );
+    }
+    Ok(())
+}
+
+/// A page of many views reads each stored rule once where a program opens it
+/// first, and none where it is opened again: to read a rule takes as long as to
 /// compile it, and a page is opened far more often than its views change.
 #[dialog_common::test]
 async fn it_reads_no_rule_of_a_page_that_is_opened_again() -> Result<()> {
@@ -329,13 +402,20 @@ async fn it_reads_no_rule_of_a_page_that_is_opened_again() -> Result<()> {
     let page = format!("(view/html (?l :list/view [:section{placed}]) {reads})");
     author.write(&page).await?;
 
+    // What the engine compiled for the author is let go, as in a program that
+    // starts.
+    drop(author);
+    env.caches().clear();
+    peer.caches().clear();
+    let branch = repo.branch("main").open().perform(&env).await?;
     let counted = async || -> Result<usize> {
         let reader = Program::open(&branch, &env).await?;
         let before = definitions_lowered();
         reader.subscribed(SHOWN).await?;
         Ok(definitions_lowered() - before)
     };
-    // The views, the page and the plain rule.
+    // The views, the page and the plain rule, each once for the engine and the
+    // check.
     assert_eq!(counted().await?, VIEWS + 2);
     assert_eq!(counted().await?, 0);
     Ok(())
@@ -664,9 +744,9 @@ async fn it_draws_a_view_that_reads_members_in_any_order() -> Result<()> {
         "[:ul ... (distinct [:li ?n ?t])]",
         "[:ul ... (distinct [:li ?t ?b ?n])]",
         "[:ul ... (distinct [:li {:title ?t :class ?n} ?b])]",
-        "[:ul ... {?n [:li ?t]}]",
-        "[:ul ... {?t [:li ?n]}]",
-        "[:ul ... {?t [:li ?n ?b]}]",
+        "[:ul ... (list [:li ?t] :by ?n)]",
+        "[:ul ... (list [:li ?n] :by ?t)]",
+        "[:ul ... (list [:li ?n ?b] :by ?t)]",
         "[:ul ... (distinct [:li ?t [:ul ... (distinct [:b ?n])]])]",
         "[:ul ... (distinct [:li ?t [:ul ... (distinct [:b ?n ?b])]])]",
         "[:main [:p (count ?t)] ... (distinct [:li ?n])]",
@@ -684,8 +764,8 @@ async fn it_draws_a_view_that_reads_members_in_any_order() -> Result<()> {
         "[:ul ... (distinct [:li (option ?n) ?t])]",
         "[:ul ... (distinct [:li ?t (option ?b) (option ?n)])]",
         "[:ul ... (distinct [:li {:title ?t :class (option ?n)} (option ?b)])]",
-        "[:ul ... {?t [:li (option ?n)]}]",
-        "[:ul ... {?t [:li (option ?n) (option ?b)]}]",
+        "[:ul ... (list [:li (option ?n)] :by ?t)]",
+        "[:ul ... (list [:li (option ?n) (option ?b)] :by ?t)]",
         "[:ul ... (distinct [:li ?t [:ul (option [:b ?n])]])]",
         "[:ul ... (distinct [:li ?t [:ul (option [:b ?n (option ?b)])]])]",
         "[:main [:p (count ?t)] ... (distinct [:li ?t (option ?n)])]",
@@ -864,7 +944,7 @@ async fn it_answers_a_row_that_is_a_form_alike_in_every_program() -> Result<()> 
     let claim = "(concept :list/shape :the app.list/shape :as any)";
     for (at, value) in [
         "{:r [... (distinct `(shop/f ?t))]}",
-        "{:r [... {?t `(shop/f ?t)}]}",
+        "{:r (list `(shop/f ?t) :by ?t)}",
         "{:r [... (distinct [`(shop/f ?t) ?t])]}",
         "{:r [... (distinct {:onions `(shop/f ?t)})]}",
         "{:r [... (distinct `(shop/f [?t {:a 1}]))]}",

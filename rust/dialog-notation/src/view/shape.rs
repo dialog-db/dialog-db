@@ -23,7 +23,7 @@
 //! ROW)`, holds each row once, so its rows are told apart by what they show
 //! alone, `?ln` here: two lists of one name are one row. In a keyed spread
 //! what holds a value the row shows tells it apart too, `?l`, and the name is
-//! left out, since a list has one. The rows of a keyed spread, `... {?at ROW}`, stand
+//! left out, since a list has one. The rows of a keyed spread, `... (list ROW :by ?at)`, stand
 //! in the order of the key of the keyed collection or positional
 //! relation whose entry introduces them, and a change of that key alone
 //! moves the row, which stays the row it was (`Edit::Move`); the rows of
@@ -35,7 +35,7 @@
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use dialog_corpus::Value;
 use dialog_query::DeductiveRule;
@@ -175,6 +175,37 @@ pub struct Shaped {
     /// Whether a premise of it, or of a rule put in it, reads another
     /// shape's value as it is stored where its rule could not be put in.
     pub(crate) held: bool,
+    /// What was found out of it, once for it and its copies.
+    once: Once,
+}
+
+/// A shape that says this, or that places one that does, cannot be lowered in
+/// the crate's own tests. No form is known that compiles and cannot be.
+#[cfg(test)]
+pub(crate) const UNLOWERED: &str = "a text that cannot be lowered";
+
+/// What is found out of a shape when it is asked. It follows from the rest of
+/// the shape, so two that are the same but for it are equal.
+#[derive(Clone, Default)]
+struct Once(Arc<Found>);
+
+#[derive(Default)]
+struct Found {
+    lowers: OnceLock<Result<(), ShapeError>>,
+    #[cfg(feature = "repository")]
+    weight: OnceLock<usize>,
+}
+
+impl PartialEq for Once {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl std::fmt::Debug for Once {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Once")
+    }
 }
 
 impl Shaped {
@@ -195,12 +226,79 @@ pub enum ShapeError {
     /// A repetition written otherwise than as a spread of rows: the
     /// retired `(... ROW)`, or `...` before what is no spread of rows.
     #[error(
-        "{0}: a tuple holds rows as a spread, `[:ul ... {{?at [:li ?title]}}]` for the rows of a \
-         keyed collection or positional relation in the order of its key `?at`, or `[:ul ... \
-         (distinct [:li ?title])]` for a set of rows. A row is told apart by what it reads, so a \
-         spread writes no key of its own"
+        "{0}: `...` takes one collection: `[:ul ... (list [:li ?title] :by ?at)]` for the rows in \
+         the order of `?at`, or `[:ul ... (distinct [:li ?title])]` for a set of rows. A row is \
+         told apart by what it reads, so a spread writes no key of its own"
     )]
     Malformed(String),
+    /// A record of one entry after `...` in a tuple, `... {?at ?x}`, which was
+    /// how a list said its order: a record is no collection of rows.
+    #[error(
+        "{said}: `...` takes one collection, and `{{{key} {row}}}` is a record with one entry: \
+         write `... (list {row} :by {key})`"
+    )]
+    Keyed {
+        /// The spread, as it is written.
+        said: String,
+        /// What is listed.
+        row: String,
+        /// What it goes by.
+        key: String,
+    },
+    /// A record of one entry after `...` in a tuple a condition reads by,
+    /// `(?s :s/any [?a ... {?k ?v}])`: a condition takes no list apart by rows.
+    #[error(
+        "{0}: `...` takes one collection, and in a condition that is what the tuple holds from \
+         there on: write `... ?rest`, and `(?rest collection-member ?item)` for each of its items"
+    )]
+    KeyedRead(String),
+    /// A list or a set of elements in markup with no `...` before it, as it is
+    /// written: an element holds its rows, and no list of them.
+    #[error(
+        "{0} in an element: an element holds the rows themselves, so write `...` before what \
+         gathers them, `[:ul ... {0}]`"
+    )]
+    Undotted(String),
+    /// A list that says no order, or goes by what is no variable.
+    #[error(
+        "{0}: a list says what is in it and the one variable it goes by, `(list ?x :by ?at)`; what \
+         has no order is a set, `(distinct ?x)`"
+    )]
+    Unlisted(String),
+    /// A variable after `...` in a tuple or a set that holds no one
+    /// collection: it takes several values, or is typed as what is none.
+    #[error(
+        "... ?{0}: `...` takes one collection, and ?{0} is not one here: write \
+         `... (distinct ?{0})` for the set of its values, `... (list ?{0} :by ?at)` for them in \
+         the order of `?at`, or `?{0}` with no `...` for one value as one item"
+    )]
+    Scattered(String),
+    /// A list after `...` in a set, which has no order.
+    #[error(
+        "{said}: a set has no order, so it takes no list: write `#{{... (distinct {row})}}` for a \
+         set, or `[... {list}]` for a list"
+    )]
+    ListInSet {
+        /// The part, as it is written.
+        said: String,
+        /// The list.
+        list: String,
+        /// What it lists.
+        row: String,
+    },
+    /// A set or a list after `...` in a record, which takes the entries of a
+    /// record.
+    #[error(
+        "... {0}: in a record `...` takes the entries of one record, `{{:a 1 ... ?record}}`, and \
+         {0} has items and no keys: write it under a key, `{{:items {0}}}`"
+    )]
+    ListInRecord(String),
+    /// A set of rows beside other members of a set, `#{9 ... (distinct ?t)}`.
+    #[error(
+        "{0} beside other members: a set is either gathered or written out. Conclude {1} in a \
+         rule of its own, and add to what that holds, `#{{… ... ?held}}`"
+    )]
+    SetAmong(String, String),
     /// A fold where nothing works it out: as a row, `[... (distinct
     /// (count ?t))]`, or where a member holds a fold it does not gather
     /// ([`spread::Gather`]).
@@ -284,14 +382,14 @@ pub enum ShapeError {
          order them: read the entries of one"
     )]
     Ordered(String),
-    /// A keyed spread, `... {?at ROW}`, whose key orders none of its rows:
+    /// A list, `(list ROW :by ?at)`, whose key orders none of its rows:
     /// neither the key of the entry that introduces them nor a value they
     /// read, but an entity, a value of a row above or the key of an entry
     /// that introduces none.
     #[error(
         "{0}: its rows stand in the order of the key of the keyed collection or positional \
          relation whose entry introduces them, or of a value they read, and ?{1} is neither: write \
-         the entry's key, as in `(?l :list/item* {{?at ?t}})` read by `... {{?at ROW}}`, a value, \
+         the entry's key, as in `(?l :list/item* {{?at ?t}})` read by `(list ROW :by ?at)`, a value, \
          as in `(?t :todo/position ?at)`, or a set, `... (distinct ROW)`"
     )]
     Unkeyed(String, String),
@@ -540,6 +638,21 @@ impl ShapeError {
     pub(crate) fn said(self, say: &dyn Fn(&str) -> String) -> Self {
         match self {
             ShapeError::Malformed(repeat) => ShapeError::Malformed(say(&repeat)),
+            ShapeError::Keyed { said, row, key } => ShapeError::Keyed {
+                said: say(&said),
+                row: say(&row),
+                key,
+            },
+            ShapeError::KeyedRead(said) => ShapeError::KeyedRead(say(&said)),
+            ShapeError::Undotted(rows) => ShapeError::Undotted(say(&rows)),
+            ShapeError::Unlisted(list) => ShapeError::Unlisted(say(&list)),
+            ShapeError::ListInSet { said, list, row } => ShapeError::ListInSet {
+                said: say(&said),
+                list: say(&list),
+                row: say(&row),
+            },
+            ShapeError::ListInRecord(list) => ShapeError::ListInRecord(say(&list)),
+            ShapeError::SetAmong(said, set) => ShapeError::SetAmong(say(&said), say(&set)),
             ShapeError::Ordered(repeat) => ShapeError::Ordered(say(&repeat)),
             ShapeError::Listed(why) => ShapeError::Listed(say(&why)),
             ShapeError::Folded {
@@ -622,6 +735,7 @@ impl ShapeError {
             | ShapeError::Template(_)
             | ShapeError::Undetermined(_)
             | ShapeError::UndeterminedEntry(_)
+            | ShapeError::Scattered(_)
             | ShapeError::Redefined { .. }
             | ShapeError::InNoLayer { .. }) => other,
         }
@@ -2086,7 +2200,7 @@ impl Reading {
     /// `tree` read as the shape of a row of part `at`.
     fn shape(&mut self, tree: &Syntax, at: usize) -> Result<Shape, ShapeError> {
         Ok(match tree {
-            // A tuple that is a spread alone, a field's `[... {?k ROW}]`,
+            // A tuple that is a spread alone, a field's `(list ROW :by ?k)`,
             // is that spread's rows as a vector.
             Syntax::Tuple(items)
                 if matches!(items.as_slice(), [only] if is_repeat(only)
@@ -2382,6 +2496,7 @@ impl Shaped {
             replaced: None,
             reads: BTreeSet::new(),
             held: false,
+            once: Once::default(),
         })
     }
 
@@ -2525,8 +2640,30 @@ impl Shaped {
     /// here, so a shape the check keeps is kept when it runs
     /// (`design/views/differential-subscriptions.md`, §2, "Accepted is
     /// kept").
+    ///
+    /// It is found once for a shape and its copies.
     pub(crate) fn lowerable(&self) -> Result<(), ShapeError> {
+        self.once.0.lowers.get_or_init(|| self.lowers()).clone()
+    }
+
+    /// Whether it was found already whether it can be lowered.
+    #[cfg(all(test, feature = "repository"))]
+    pub(crate) fn is_lowered(&self) -> bool {
+        self.once.0.lowers.get().is_some()
+    }
+
+    /// How much it weighs by `weigh`, found once for it and its copies.
+    #[cfg(feature = "repository")]
+    pub(crate) fn weight(&self, weigh: impl Fn(&Self) -> usize) -> usize {
+        *self.once.0.weight.get_or_init(|| weigh(self))
+    }
+
+    fn lowers(&self) -> Result<(), ShapeError> {
         let unlowered = |error: &dyn std::fmt::Display| ShapeError::Unlowered(error.to_string());
+        #[cfg(test)]
+        if format!("{self:?}").contains(UNLOWERED) {
+            return Err(unlowered(&UNLOWERED));
+        }
         let mut subjects = vec![self.constant().cloned()];
         if self.constant().is_none() {
             let probe = "dialog:shape-probe"
@@ -4054,20 +4191,22 @@ pub(crate) fn undetermined(
 }
 
 /// The variables of `tree` outside any application but a form after a
-/// backtick, which is a value built of them: an aggregate,
-/// `(count ?todo)`, `(max ?title :by ?k)`, gathers its variables into
-/// one value a subject.
+/// backtick, which is a value built of them, and but the one collection
+/// `...` takes: an aggregate, `(count ?todo)`, `(max ?title :by ?k)`,
+/// gathers its variables into one value a subject.
 fn bare(tree: &Syntax, into: &mut Vec<String>) {
     match tree {
         Syntax::Variable(name) => into.push(name.clone()),
         Syntax::Map(entries) => entries.iter().for_each(|(_, value)| bare(value, into)),
         Syntax::Tuple(items) => items.iter().for_each(|item| bare(item, into)),
         form if crate::phase::is_data(form) => form.variables(into),
+        list if spread::is_ordered(list) => {}
         // What says a type, `(text ?title)`, or that there may be none,
         // `(option ?title)`, says nothing of how many.
         form => {
             let typed = crate::phase::written_type(form).map(|(_, held)| held);
-            if let Some(held) = typed.or_else(|| crate::phase::option(form)) {
+            let held = typed.or_else(|| crate::phase::option(form));
+            if let Some(held) = held.or_else(|| crate::pattern::rest_of(form)) {
                 bare(held, into);
             }
         }
@@ -4245,7 +4384,7 @@ fn keyed(premise: &Syntax) -> Option<(Syntax, Syntax)> {
     None
 }
 
-/// The variables that each keyed spread, `... {?k ROW}`, introduces with
+/// The variables that each keyed spread, `... (list ROW :by ?k)`, introduces with
 /// the entry whose key it names: `?k` and `?t` of `(?l :list/item {?k
 /// ?t})`. Each of its rows is one entry, whatever else shows about them.
 ///
@@ -4669,7 +4808,7 @@ fn told(
             return Err(ShapeError::Ordered(spread::said(&written[at])));
         }
         let keyed: Vec<String> = keyed.into_iter().flatten().collect();
-        // A keyed spread, `... {?at ROW}`, stands in the order of the key
+        // A keyed spread, `... (list ROW :by ?at)`, stands in the order of the key
         // of the entry that introduces its rows, and names that key; a
         // set, `... (distinct ROW)`, in the order of its rows' identity, which
         // the entry's key is no part of: a member under two keys is one row
@@ -5504,7 +5643,7 @@ mod tests {
     #[test]
     fn it_orders_the_rows_an_entry_introduces_by_its_key() {
         let shaped = shaped(
-            "{:items [... {?k ?title}]}",
+            "{:items (list ?title :by ?k)}",
             &[
                 "(board {:of ?b :name (:one _)})",
                 "(board {:of ?b :item (:entry {:of (:one (:entity ?t)) :key ?k})})",
@@ -5524,7 +5663,7 @@ mod tests {
             "(board {:of ?b :pin (:entry {:of (:one (:entity ?t)) :key ?p})})",
             "(todo {:of ?t :title (:one ?title)})",
         ];
-        let refused = shaped("{:items [... {?k ?title}]}", &entries).unwrap_err();
+        let refused = shaped("{:items (list ?title :by ?k)}", &entries).unwrap_err();
         assert!(matches!(refused, ShapeError::Ordered(_)), "{refused}");
         // A set promises no order: its rows are the titles of what both hold.
         let set = shaped("{:items [... (distinct ?title)]}", &entries).unwrap();
@@ -5777,7 +5916,7 @@ mod tests {
                 item,
                 "(todo {:of ?t :title (:one ?title)})",
             ];
-            let refused = shaped("{:items [... {?t ?title}]}", &premises).unwrap_err();
+            let refused = shaped("{:items (list ?title :by ?t)}", &premises).unwrap_err();
             assert!(
                 matches!(&refused, ShapeError::Unkeyed(_, key) if key == "t"),
                 "{item}: {refused}"
@@ -5792,7 +5931,7 @@ mod tests {
     #[test]
     fn it_orders_rows_by_a_value_one_a_subject_their_entity_reads() {
         let shaped = shaped(
-            "{:items [... {?p ?title}]}",
+            "{:items (list ?title :by ?p)}",
             &[
                 "(board {:of ?b :name (:one _)})",
                 "(board {:of ?b :todo (:many (:entity ?t))})",
@@ -5812,7 +5951,7 @@ mod tests {
     fn it_orders_rows_by_a_value_their_entity_holds_several_of() {
         let rows = |by: &str| {
             shaped(
-                "{:items [... {?p ?title}]}",
+                "{:items (list ?title :by ?p)}",
                 &[
                     "(board {:of ?b :name (:one _)})",
                     "(board {:of ?b :todo (:many (:entity ?t))})",

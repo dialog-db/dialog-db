@@ -1054,7 +1054,7 @@ async fn it_keeps_the_ties_of_a_head_that_folds() -> Result<()> {
     let rows = r#"(deduce {:when #{(?t :c/b ?b) (?t :c/other* ?x) (?x = "x")}
                            :assert #{(?t :o/page {:title ?b :items [... (distinct {:text ?x})]})}})"#;
     let keyed = "(deduce {:when #{(?t :c/b ?b) (?t :c/item* {?at ?x}) TIE}
-                          :assert #{(?t :o/page {:title ?b :items [... {?at {:text ?x}}]})}})";
+                          :assert #{(?t :o/page {:title ?b :items (list {:text ?x} :by ?at)})}})";
     let nested = r#"(deduce {:when #{(?t :c/b ?b) (?t :c/s ?y) (?t :c/other* ?x) (?y = "x")}
         :assert #{(?t :o/page {:title ?b :items [... (distinct {:kind ?y :of [... (distinct {:text ?x})]})]})}})"#;
     let listed: &[&str] = &[

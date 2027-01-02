@@ -566,9 +566,8 @@ async fn it_refuses_the_use_of_a_stored_rule_that_writes_a_short_deduce() -> Res
     Ok(())
 }
 
-/// One that a peer stored writes an ordered list as a build before 0.6 did,
-/// `(list ?x :by ?at)`: its use is refused and shows the spread to write, and a
-/// document beside it lands.
+/// One that a peer stored writes a list, `(list ?x :by ?at)`, where a concept
+/// takes a text: its use is refused and says so, and a document beside it lands.
 #[dialog_common::test]
 async fn it_refuses_the_use_of_a_stored_rule_that_writes_a_list() -> Result<()> {
     let listing = NAMING.replace(
@@ -584,7 +583,7 @@ async fn it_refuses_the_use_of_a_stored_rule_that_writes_a_list() -> Result<()> 
     let refusals: Vec<_> = checked.refusals().collect();
     assert!(
         matches!(refusals.as_slice(), [said] if matches!(&said.refusal,
-            Some(Error::Refused(told)) if told.contains("[... {"))),
+            Some(Error::Refused(told)) if told.contains("where text stands"))),
         "{refusals:?}"
     );
     let applied = apply(&mut analyzer, &branch, &checked, &reader).await;
