@@ -72,7 +72,7 @@ const SAID: [&[&str]; 9] = [
            (concept :a/of-all :the xyz.c/on :as natural)
            (rule (deduce (?t :a/said ?v)) (?t :a/kind ?v))
            (rule (deduce (?t :a/none ?n)) (?t :a/name ?n) (unless (?t :a/kind _)))
-           (rule (deduce (?t :a/of-all (count ?v))) (?t :a/kind _) (?t :a/kind ?v))
+           (rule (deduce (?t :a/of-all (count ?v))) (?t :a/kind _) (?t :a/kind* ?v))
            (assert (t:1 :a/kind "x")) (assert (t:1 :a/name "one")) (assert (t:2 :a/name "two"))"#,
         "(select (?t :a/said ?v))",
         "(select (?t :a/none ?v))",

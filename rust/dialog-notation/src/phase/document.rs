@@ -88,6 +88,7 @@ impl Phased {
                 !said.is_empty() && (place.starts_with(said) || said.starts_with(&place))
             });
             if !again {
+                let error = resolve::gathers_as_written(error, written);
                 self.refuse(at, written, (place, error));
             }
         }

@@ -5759,6 +5759,10 @@ impl<'a> QueryEnv<'a> {
                 let several = rule.several_written().into_iter();
                 warnings.extend(several.map(|why| (entity.clone(), why.into())));
             }
+            if let Some(Hydrated::Deductive(rule)) = &rule {
+                let ones = rule.gathers_one().into_iter();
+                warnings.extend(ones.map(|why| (entity.clone(), why.into())));
+            }
             for fallback in analysis.empty_fallbacks() {
                 warnings.push((entity.clone(), Warning::EmptyFallback(fallback)));
             }

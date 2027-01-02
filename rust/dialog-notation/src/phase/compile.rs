@@ -771,6 +771,72 @@ pub(crate) fn several(definition: &Definition) -> Result<Several, Error> {
     Ok(several)
 }
 
+/// What `definition` gathers in a head that has one value alone of what it
+/// gathers, by the place of the fact in `:assert`: the word, `count`, `distinct`,
+/// `list`, `max` or `min`, and what it gathers.
+///
+/// The values gathered are those of each subject, and of what the head says
+/// beside ([`shape::Gathered`]). Where those determine each variable of what is
+/// gathered ([`shape::determined`]), as a read of a plain name does, and a chain
+/// of them, there is one value or none. What is determined without them is the
+/// same everywhere, a constant say, and says nothing of a forgotten star.
+pub(crate) fn gathers_one(definition: &Definition) -> Result<Vec<(usize, String, Syntax)>, Error> {
+    if definition.kind != Kind::Deduce {
+        return Ok(Vec::new());
+    }
+    let mut premises = None;
+    let mut found = Vec::new();
+    for (at, fact) in definition.assert.iter().enumerate() {
+        let mut gathers = shape::gathers_of(&fact.is);
+        if let (The::Attribute(the), of @ Syntax::Variable(_)) = (&fact.the, &fact.is) {
+            let elected = super::answer::elected_of(the);
+            gathers.extend(elected.map(|word| shape::Gathered {
+                word: word.to_string(),
+                of: of.clone(),
+                names: shape::names(of),
+                beside: BTreeSet::new(),
+            }));
+        }
+        if gathers.is_empty() {
+            continue;
+        }
+        let premises = match &premises {
+            Some(premises) => premises,
+            None => premises.insert(read(definition)?),
+        };
+        let mut given = vec![&fact.of, &fact.layer];
+        if let The::Entry { key, .. } = &fact.the {
+            given.push(key);
+        }
+        // Beside what has several values under a name for one, which is refused as
+        // that ([`singular`]), how many are gathered is not the mistake to tell.
+        let one = fact.selector == Selector::One;
+        if one && shape::undetermined(&given, &fact.is, premises).is_some() {
+            continue;
+        }
+        let given: BTreeSet<String> = given.into_iter().flat_map(shape::names).collect();
+        let anywhere = shape::determined(&BTreeSet::new(), premises);
+        for gathered in gathers {
+            let (mut beside, names) = (gathered.beside, gathered.names);
+            // `{:t ?t :n (count ?t)}` of each `?t` says it beside its count, and
+            // so does `(?t :app/n (count ?t))`: refused as that
+            // ([`shape::ShapeError::Beside`]).
+            if let Syntax::Variable(of) = &gathered.of {
+                if given.contains(of) && !matches!(&*gathered.word, "max" | "min") {
+                    continue;
+                }
+                beside.remove(of);
+            }
+            let one = shape::determined(&given.union(&beside).cloned().collect(), premises);
+            let is_one = names.iter().all(|name| one.contains(name));
+            if is_one && !names.iter().all(|name| anywhere.contains(name)) {
+                found.push((at, gathered.word, gathered.of));
+            }
+        }
+    }
+    Ok(found)
+}
+
 /// The steps the primitive form `form` compiles to, its `description:`
 /// term, where the check gave it the comment above it, its description.
 /// A read of a relation of `shapes` placed whole in its value is a call

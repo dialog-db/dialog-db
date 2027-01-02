@@ -1487,12 +1487,12 @@ async fn it_answers_every_fold_it_stores() -> Result<()> {
     let reads = [
         (":nb/title* (WORD ?v)", "\"a\""),
         (":nb/title* (WORD ?v) :in _", "\"a\""),
-        (":nb/rank (WORD ?v)", "1"),
+        (":nb/rank* (WORD ?v)", "1"),
         (":nb/any* (WORD ?v)", "\"a\""),
         (":nb/blocks* {_ (WORD ?v)}", "\"a\""),
         (":nb/blocks* {_ (WORD ?v)} :in _", "\"a\""),
         (":nb/tag {_ (WORD ?v)}", "\"a\""),
-        (":nb/tag {\"k\" (WORD ?v)}", "\"a\""),
+        (":nb/tag* {\"k\" (WORD ?v)}", "\"a\""),
         (":nb/tags* {_ (WORD ?v)}", "\"a\""),
         (":nb/tags* {\"k\" (WORD ?v)}", "\"a\""),
     ];
