@@ -432,7 +432,7 @@ Why: a thing that has its value from another has to agree with it.
 
 ### Breaking: `:in _` reads in any layer, as a layer nothing else names does
 
-[#NNNN](https://github.com/dialog-db/dialog-db/pull/NNNN).
+[#2887](https://github.com/dialog-db/dialog-db/pull/2887).
 
 `_` in the place of a layer is any layer, as `_` is any entity in the place of
 the entity: `:in _` and `:in ?layer` are one rule where nothing else names
@@ -472,6 +472,8 @@ What this changes for you:
 - An entry read `:in ?layer`, `(?t :app/note {:k ?v} :in ?layer)`, is each
   layer's where a rule concludes entries of that collection too. It was one
   layer's alone where nothing else named `?layer`.
+- In Rust, `Conjunction::repeats` names the variables nothing reads, where it was
+  a `bool`.
 
 Why: `_` means "whichever" everywhere else, and one spelling gave fewer rows
 than the other with nothing that said so. A read over several layers also keeps
