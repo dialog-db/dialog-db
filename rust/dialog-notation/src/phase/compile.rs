@@ -38,7 +38,7 @@ use crate::view::shape::{self, ShapeError, spread};
 use super::core::Kind;
 use super::defined::defined;
 use super::primitive::{Definition, Fact, Premise, Selector, The};
-use super::{claim, keyword, member, option, typed};
+use super::{arguments, claim, keyword, member, option, typed};
 
 /// What a primitive form compiles to.
 #[derive(Debug, Clone)]
@@ -1878,7 +1878,7 @@ fn reported(held: &Syntax) -> Option<Syntax> {
     }
 }
 
-/// The variables a `coalesce` of `given`, `{:source ?a :fallback ?b}`, reads
+/// The variables a `coalesce` of `given`, `{:value ?a :default ?b}`, reads
 /// as its source and its fallback, where both are variables.
 pub(crate) fn coalesced_of(given: &Syntax) -> Option<(&String, &String)> {
     let Syntax::Map(entries) = given else {
@@ -1891,7 +1891,7 @@ pub(crate) fn coalesced_of(given: &Syntax) -> Option<(&String, &String)> {
             _ => None,
         }
     };
-    Some((cell("source")?, cell("fallback")?))
+    Some((cell("value")?, cell("default")?))
 }
 
 /// A formula, a constraint or a type as the engine reads one:
@@ -1918,14 +1918,9 @@ pub(crate) fn engine_premise(premise: &Premise) -> Result<Syntax, Error> {
                 vec![left.clone()],
                 BTreeMap::from([(String::new(), right.clone())]),
             )),
-            // `({:source ?found :fallback ?none} coalesce ?rows)`: the
+            // `({:value ?found :default ?none} coalesce ?rows)`: the
             // engine's `coalesce`, its cells the record's members.
             "coalesce" => {
-                let Syntax::Map(entries) = left else {
-                    return Err(Error::Refused(format!(
-                        "{tree}: coalesce takes a record, `{{:source ?a :fallback ?b}}`"
-                    )));
-                };
                 let mut terms = match super::written_type(right) {
                     Some((word, given)) => BTreeMap::from([
                         ("is".to_string(), given.clone()),
@@ -1947,23 +1942,17 @@ pub(crate) fn engine_premise(premise: &Premise) -> Result<Syntax, Error> {
                 {
                     return Err(Error::OwnFallback(tree.to_string(), source.clone()));
                 }
-                for (key, part) in entries {
-                    match member(key) {
-                        // Dialog-DB drops the rows whose source has no value,
-                        // which a premise that asks for one says.
-                        Some("fallback") if *part == Syntax::Blank => {
-                            return Err(Error::BlankInput(tree.to_string(), "`:fallback`".into()));
-                        }
-                        Some(cell @ ("source" | "fallback")) => {
-                            terms.insert(cell.to_string(), part.clone());
-                        }
-                        _ => {
-                            return Err(Error::Refused(format!(
-                                "{tree}: coalesce takes `:source` and `:fallback`, and {key} is \
-                                 neither"
-                            )));
-                        }
+                for (cell, part) in arguments::in_cells(&tree, left, name)?
+                    .into_iter()
+                    .flatten()
+                {
+                    // Dialog-DB drops the rows whose source has no value,
+                    // which a premise that asks for one says.
+                    if cell == "fallback" && part == Syntax::Blank {
+                        let called = arguments::called(name, cell);
+                        return Err(Error::BlankInput(tree.to_string(), called));
                     }
+                    terms.insert(cell.to_string(), part);
                 }
                 Ok(application(label("coalesce")?, Vec::new(), terms))
             }
@@ -2063,10 +2052,18 @@ pub(crate) fn engine_premise(premise: &Premise) -> Result<Syntax, Error> {
                     ))
                 }
                 engine if ENGINE_FORMULAS.iter().any(|(known, _)| *known == engine) => {
-                    let mut parts: BTreeMap<String, Syntax> =
-                        record(&format!("`{engine}`"))?.into_iter().collect();
+                    let given = arguments::in_cells(&tree, input, engine)?;
+                    let named = given.is_some();
+                    let mut parts: BTreeMap<String, Syntax> = match given {
+                        Some(given) => given
+                            .into_iter()
+                            .map(|(cell, part)| (cell.to_string(), part))
+                            .collect(),
+                        None => record(&format!("`{engine}`"))?.into_iter().collect(),
+                    };
                     parts.insert("is".into(), output.clone());
                     let items = match input {
+                        _ if named => Vec::new(),
                         Syntax::Map(_) => Vec::new(),
                         single => vec![single.clone()],
                     };

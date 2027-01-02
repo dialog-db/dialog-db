@@ -31,7 +31,7 @@ const RULES: &str = r#"
   (?item :grocery/name ?name :grocery/shop ?shop)
   (?shop :shop/name ?where)
   (?item :grocery/done (option ?ticked))
-  ({:source ?ticked :fallback false} coalesce ?done))
+  ({:value ?ticked :default false} coalesce ?done))
 
 (rule (_ :grocery/toggle! {:item ?item})
   (?item :grocery/item {:done ?done})

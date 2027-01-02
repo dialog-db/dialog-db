@@ -618,7 +618,7 @@ async fn it_draws_rows_that_may_lack_several_members() -> Result<()> {
             :as {:m (option text) :n (option text) :t text})";
         author.write(claim).await?;
         let said = match row.contains("?s") {
-            true => r#"({:source ?m :fallback "-"} coalesce ?s)"#,
+            true => r#"({:value ?m :default "-"} coalesce ?s)"#,
             false => "",
         };
         author
@@ -3361,7 +3361,7 @@ async fn it_tells_later_what_one_list_said_while_another_failed() -> Result<()> 
     program.write(FACTS).await?;
     program.write("(assert (l:1 :list/step* 1))").await?;
     let climb = r#"(rule (deduce (?l :list/step* ?m)) (?l :list/step* ?n) (?n < 3)
-  ({:of ?n :with 1} math-sum ?m))"#;
+  ([?n 1] math-sum ?m))"#;
     let climbing = program.write(climb).await?;
     let climbing = climbing.steps().iter().find_map(|step| match step {
         Step::Deduce(rule) => Some(rule.this()),

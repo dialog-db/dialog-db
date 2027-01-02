@@ -33,7 +33,7 @@ const LIST: &str = r#"
   (?item :grocery/name ?name :grocery/shop ?shop)
   (?shop :shop/name ?where)
   (?item :grocery/done (option ?ticked))
-  ({:source ?ticked :fallback false} coalesce ?done))
+  ({:value ?ticked :default false} coalesce ?done))
 
 (concept :grocery/toggle :the demo.grocery/toggle :as {:item entity})
 (concept :grocery/add :the demo.grocery/add :as {:name text :shop entity})

@@ -1478,7 +1478,7 @@ pub(crate) fn unless_tied(premise: Premise, tied: &[Tied]) -> Premise {
 /// `premise`, where it is a formula, with the number each variable of `tied`
 /// ([`tied_numbers`]) is tied to written in its place among what the formula
 /// is computed of: `(?k = 18446744073709551616)` beside
-/// `({:of ?k :by 1} math-quotient ?v)` asks what the number written there
+/// `([?k 1] math-quotient ?v)` asks what the number written there
 /// asks. What the formula makes keeps its variable, which is compared by value.
 pub(crate) fn operands_tied(premise: Premise, tied: &[Tied]) -> Premise {
     match premise {

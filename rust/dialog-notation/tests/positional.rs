@@ -493,7 +493,7 @@ async fn it_keys_a_member_by_a_place_beside_a_malformed_bound_whatever_carries_i
         (
             "a text put together",
             "(rule (deduce (?t :c/pl {:at ?p})) BODY)",
-            r#"(?t :c/pl {:at ?p}) ({:first ?p :second "1"} text-concatenate ?k)"#,
+            r#"(?t :c/pl {:at ?p}) ([?p "1"] text-concatenate ?k)"#,
         ),
     ] {
         for (after, before) in [("zzz", ""), ("", "0"), ("a", "b"), ("N0!", ""), ("日", "")] {

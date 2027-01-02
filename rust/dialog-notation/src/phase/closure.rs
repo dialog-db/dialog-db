@@ -1098,7 +1098,7 @@ fn fallback(premise: &Syntax, found: &mut Vec<(String, Syntax)>) {
     {
         let fallback = given
             .iter()
-            .find(|(key, _)| crate::phase::member(key) == Some("fallback"));
+            .find(|(key, _)| crate::phase::member(key) == Some("default"));
         found.extend(fallback.map(|(_, fallback)| (name.clone(), fallback.clone())));
     } else if premise.applies() == Some("unless")
         && let Some(operand) = premise.operand()

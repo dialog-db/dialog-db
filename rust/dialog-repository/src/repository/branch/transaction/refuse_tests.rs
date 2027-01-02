@@ -213,7 +213,7 @@ async fn it_refuses_a_rule_body_whose_spelling_does_not_plan() -> Result<()> {
     let (operator, branch) = branch().await?;
     let unplannable = named(
         "(deduce {:when #{(_ dialog/claim-one {:the :doc/label :of ?0 :is (text ?1)})
-                          ({:of ?2 :with 1} dialog/math-sum ?3)}
+                          ([?2 1] dialog/math-sum ?3)}
                   :assert #{(_ dialog/claim-one {:the :doc/tag :of ?0 :is (text ?1)})}})",
     );
     let refused = write(

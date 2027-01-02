@@ -317,9 +317,9 @@ async fn it_computes_arithmetic_of_a_hole_beside_a_float() -> Result<()> {
     ])
     .await?;
     for body in [
-        "(?p :a/any ?x) (?p :a/f2 ?x) (?p :r/f2 ?r) ({:of ?x :with 1} math-sum ?r)",
-        "(?p :a/f2 ?x) (?p :a/any ?x) (?p :r/f2 ?r) ({:of ?x :with 1} math-sum ?r)",
-        "(?p :r/f2 ?r) ({:of ?x :with 1} math-sum ?r) (?p :a/any ?x) (?p :a/f2 ?x)",
+        "(?p :a/any ?x) (?p :a/f2 ?x) (?p :r/f2 ?r) ([?x 1] math-sum ?r)",
+        "(?p :a/f2 ?x) (?p :a/any ?x) (?p :r/f2 ?r) ([?x 1] math-sum ?r)",
+        "(?p :r/f2 ?r) ([?x 1] math-sum ?r) (?p :a/any ?x) (?p :a/f2 ?x)",
     ] {
         let select = asking(body);
         assert!(
@@ -331,8 +331,8 @@ async fn it_computes_arithmetic_of_a_hole_beside_a_float() -> Result<()> {
         assert_eq!(found, set(&["x:1"]), "{select}");
     }
     for order in [
-        "({:of ?x :with 1} math-sum ?r) (?p :a/any ?x) (?p :a/f2 ?x)",
-        "(?p :a/f2 ?x) ({:of ?x :with 1} math-sum ?r) (?p :a/any ?x)",
+        "([?x 1] math-sum ?r) (?p :a/any ?x) (?p :a/f2 ?x)",
+        "(?p :a/f2 ?x) ([?x 1] math-sum ?r) (?p :a/any ?x)",
     ] {
         let mut notebook =
             notebook_with(&format!("(rule (deduce (?p :dst/any ?r)) {order})")).await?;
@@ -340,7 +340,7 @@ async fn it_computes_arithmetic_of_a_hole_beside_a_float() -> Result<()> {
         assert_eq!(rows, ["(x:1 :dst/any 1.5)"], "{order}: {rows:?}");
     }
     let mut notebook = notebook_with(
-        "(rule (deduce (?p :dst/any ?r)) (?p :a/any ?x) (?p :a/f2 ?x) ({:of ?x :with 1} math-sum ?r))",
+        "(rule (deduce (?p :dst/any ?r)) (?p :a/any ?x) (?p :a/f2 ?x) ([?x 1] math-sum ?r))",
     )
     .await?;
     let rows = answered(&mut notebook, "(select (?p :dst/any ?v))").await?;
@@ -375,23 +375,23 @@ async fn it_refuses_what_still_contradicts_at_the_check() -> Result<()> {
     let mut wrong = Vec::new();
     let cases: [(&str, &Expected); 5] = [
         (
-            "(?p :a/f2 ?x) (?p :a/i ?x) ({:of ?x :with 1} math-sum ?r)",
+            "(?p :a/f2 ?x) (?p :a/i ?x) ([?x 1] math-sum ?r)",
             &unsupported,
         ),
         (
-            "(?p :a/any ?x) (?p :a/f2 ?x) (?p :a/i ?x) ({:of ?x :with 1} math-sum ?r)",
+            "(?p :a/any ?x) (?p :a/f2 ?x) (?p :a/i ?x) ([?x 1] math-sum ?r)",
             &unsupported,
         ),
         (
-            "(?p :a/any ?x) (?p :a/f2 ?y) (?p :a/i ?x) (?x = ?y) ({:of ?x :with 1} math-sum ?r)",
+            "(?p :a/any ?x) (?p :a/f2 ?y) (?p :a/i ?x) (?x = ?y) ([?x 1] math-sum ?r)",
             &unsupported,
         ),
         (
-            "(?p :a/any ?x) (?p :a/i ?x) ({:of ?x :with 0.5} math-sum ?r)",
+            "(?p :a/any ?x) (?p :a/i ?x) ([?x 0.5] math-sum ?r)",
             &mistyped,
         ),
         (
-            "(?p :a/any ?x) (?p :r/i ?r) ({:of ?x :with 1} math-sum ?r) (?p :a/f2 ?x)",
+            "(?p :a/any ?x) (?p :r/i ?r) ([?x 1] math-sum ?r) (?p :a/f2 ?x)",
             &unsupported,
         ),
     ];
@@ -416,7 +416,7 @@ async fn it_refuses_what_still_contradicts_at_the_check() -> Result<()> {
     let submitted = notebook
         .submit(
             "(rule (deduce (?p :dst/any ?r)) (?p :a/f2 ?x) (?p :a/i ?x) \
-             ({:of ?x :with 1} math-sum ?r))",
+             ([?x 1] math-sum ?r))",
         )
         .await;
     assert!(
@@ -559,7 +559,7 @@ async fn quarantined(notebook: &Notebook) -> Result<Vec<dialog_query::Entity>> {
 #[dialog_common::test]
 async fn it_answers_a_peers_rule_of_a_narrowed_hole() -> Result<()> {
     let local = "(rule (deduce (?p :dst/any ?r)) (?p :a/f2 ?x) (?p :r/f2 ?x) \
-                 ({:of ?x :with 1} math-sum ?r))";
+                 ([?x 1] math-sum ?r))";
     let narrowed = stored_as_a_peer(local, &[("xyz.r/f2", "xyz.a/any")])?;
     let mut notebook = notebook(&[
         ("xyz.a/any", "x:1", Value::Float(0.5)),
@@ -683,7 +683,7 @@ async fn it_refuses_a_number_tied_to_a_hole_it_cannot_read_through() -> Result<(
 }
 
 /// A hole only arithmetic's result reads stays refused, as before:
-/// `(?p :a/f2 ?a) ({:of ?a :with 1} math-sum ?w) (?q :a/any ?w)` is
+/// `(?p :a/f2 ?a) ([?a 1] math-sum ?w) (?q :a/any ?w)` is
 /// `Unsupported`, by one variable and through `=`. Dialog-DB reads the
 /// hole through the result's type where the formula must hold, and
 /// compares exactly where it must not (`unless`, `!=`, #1073), so a
@@ -691,8 +691,8 @@ async fn it_refuses_a_number_tied_to_a_hole_it_cannot_read_through() -> Result<(
 #[dialog_common::test]
 fn it_refuses_a_hole_only_arithmetic_narrows() {
     for select in [
-        "(select {:p ?p :a ?a} (?p :a/f2 ?a) ({:of ?a :with 1} math-sum ?w) (?q :a/any ?w))",
-        "(select {:p ?p :a ?a} (?p :a/f2 ?a) ({:of ?a :with 1} math-sum ?w) (?q :a/any ?v) (?v = ?w))",
+        "(select {:p ?p :a ?a} (?p :a/f2 ?a) ([?a 1] math-sum ?w) (?q :a/any ?w))",
+        "(select {:p ?p :a ?a} (?p :a/f2 ?a) ([?a 1] math-sum ?w) (?q :a/any ?v) (?v = ?w))",
     ] {
         let refused = refusals(select);
         assert!(
@@ -818,8 +818,8 @@ fn it_refuses_a_number_tied_to_a_hole_a_whole_number_type_narrows() {
 fn it_refuses_arithmetic_of_a_hole_unless_reads_too() {
     let mut wrong = Vec::new();
     for body in [
-        "(?p :a/any ?x) (?p :a/f2 ?x) (unless (?p :a/any ?x)) ({:of ?x :with 1} math-sum ?r)",
-        "(?p :a/f2 ?x) (?p :a/any ?x) (unless (?p :a/any ?x)) ({:of ?x :with 1} math-sum ?r)",
+        "(?p :a/any ?x) (?p :a/f2 ?x) (unless (?p :a/any ?x)) ([?x 1] math-sum ?r)",
+        "(?p :a/f2 ?x) (?p :a/any ?x) (unless (?p :a/any ?x)) ([?x 1] math-sum ?r)",
     ] {
         for document in [
             asking(body),
@@ -889,7 +889,7 @@ async fn it_meets_a_tied_number_through_a_float_hole_in_every_form() -> Result<(
 #[dialog_common::test]
 fn it_keeps_a_hole_behind_a_concepts_field_unnarrowed() {
     let sum = "(concept :c/u :the demo.c/u :as {:x any}) (rule (deduce (?p :c/u {:x ?x})) (?p :a/any ?x)) \
-               (select {:p ?p :v ?v} (?p :c/u {:x ?v}) (?p :a/i ?v) ({:of ?v :with 1} math-sum ?r))";
+               (select {:p ?p :v ?v} (?p :c/u {:x ?v}) (?p :a/i ?v) ([?v 1] math-sum ?r))";
     let refused = refusals(sum);
     assert!(
         matches!(refused.as_slice(), [Error::Unsupported(_)]),
@@ -996,16 +996,12 @@ fn it_refuses_arithmetic_of_a_hole_a_number_type_narrows() {
     let mut wrong = Vec::new();
     for relation in [":a/i", ":a/n"] {
         for body in [
-            format!(
-                "(?p :a/any ?x) (?p {relation} ?x) ({{:of ?x :with 1}} math-sum ?v) (?v = 0.1)"
-            ),
-            format!(
-                "(?p {relation} ?x) (?p :a/any ?x) ({{:of ?x :with 1}} math-sum ?v) (?v = 1.5)"
-            ),
-            format!("(?p :a/any ?x) (?p {relation} ?x) ({{:of ?x :with 1}} math-sum ?v)"),
-            format!("(?p {relation} ?x) (?p :a/any ?x) ({{:of ?x :with 1}} math-sum ?v)"),
-            format!("(?p :a/any ?x) (?p {relation} ?y) (?x = ?y) ({{:of ?x :with 1}} math-sum ?v)"),
-            format!("(?p {relation} ?y) (?p :a/any ?x) (?y = ?x) ({{:of ?x :with 1}} math-sum ?v)"),
+            format!("(?p :a/any ?x) (?p {relation} ?x) ([?x 1] math-sum ?v) (?v = 0.1)"),
+            format!("(?p {relation} ?x) (?p :a/any ?x) ([?x 1] math-sum ?v) (?v = 1.5)"),
+            format!("(?p :a/any ?x) (?p {relation} ?x) ([?x 1] math-sum ?v)"),
+            format!("(?p {relation} ?x) (?p :a/any ?x) ([?x 1] math-sum ?v)"),
+            format!("(?p :a/any ?x) (?p {relation} ?y) (?x = ?y) ([?x 1] math-sum ?v)"),
+            format!("(?p {relation} ?y) (?p :a/any ?x) (?y = ?x) ([?x 1] math-sum ?v)"),
         ] {
             for document in [
                 asking(&body),

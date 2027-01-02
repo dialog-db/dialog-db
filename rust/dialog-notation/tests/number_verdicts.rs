@@ -123,19 +123,11 @@ async fn it_answers_a_number_alike_in_every_form() -> Result<()> {
         (&["(?p :a/n ?x)", "(?x = 1e2)"], &["x:2"]),
         (&["(?p :a/i ?x)", "(?x = 1e30)"], &[]),
         (
-            &[
-                "(?p :a/i ?x)",
-                "({:of ?x :with 1} math-sum ?y)",
-                "(?y = 4.0)",
-            ],
+            &["(?p :a/i ?x)", "([?x 1] math-sum ?y)", "(?y = 4.0)"],
             &["x:1"],
         ),
         (
-            &[
-                "(?p :a/n ?x)",
-                "({:of ?x :by 2} math-quotient ?y)",
-                "(?y = 1.5)",
-            ],
+            &["(?p :a/n ?x)", "([?x 2] math-quotient ?y)", "(?y = 1.5)"],
             &["x:1"],
         ),
         // The whole number written with a point is the one a formula makes.
@@ -177,108 +169,78 @@ async fn it_answers_a_number_alike_in_every_form() -> Result<()> {
         (&["(?p :a/t ?x)", "(?x float-parse 2)"], &["x:2"]),
         // The size an operand is read as is not the size of what is made.
         (
-            &[
-                "(?p :a/n8 ?x)",
-                "({:of ?x :with 1} math-sum ?y)",
-                "(?y = 256)",
-            ],
+            &["(?p :a/n8 ?x)", "([?x 1] math-sum ?y)", "(?y = 256)"],
             &["x:1"],
         ),
-        (
-            &["(?p :a/n8 ?x)", "({:of ?x :with 1} math-sum 256)"],
-            &["x:1"],
-        ),
+        (&["(?p :a/n8 ?x)", "([?x 1] math-sum 256)"], &["x:1"]),
         (
             &[
                 "(?p :a/n8 ?x)",
-                "(unless ({:of ?x :with 1} math-sum ?y))",
+                "(unless ([?x 1] math-sum ?y))",
                 "(?y = 256)",
             ],
             &["x:2"],
         ),
         (
-            &["(?p :a/n8 ?x)", "(unless ({:of ?x :with 1} math-sum 256))"],
+            &["(?p :a/n8 ?x)", "(unless ([?x 1] math-sum 256))"],
             &["x:2"],
         ),
+        (
+            &["(?p :a/n8 ?x)", "([?x 2] math-product ?y)", "(?y = 400)"],
+            &["x:2"],
+        ),
+        (&["(?p :a/n8 ?x)", "([?x 2] math-product 400)"], &["x:2"]),
         (
             &[
                 "(?p :a/n8 ?x)",
-                "({:of ?x :times 2} math-product ?y)",
-                "(?y = 400)",
-            ],
-            &["x:2"],
-        ),
-        (
-            &["(?p :a/n8 ?x)", "({:of ?x :times 2} math-product 400)"],
-            &["x:2"],
-        ),
-        (
-            &[
-                "(?p :a/n8 ?x)",
-                "(unless ({:of ?x :times 2} math-product ?y))",
+                "(unless ([?x 2] math-product ?y))",
                 "(?y = 400)",
             ],
             &["x:1"],
         ),
         (
-            &[
-                "(?p :a/n8 ?x)",
-                "(unless ({:of ?x :times 2} math-product 400))",
-            ],
+            &["(?p :a/n8 ?x)", "(unless ([?x 2] math-product 400))"],
             &["x:1"],
         ),
+        (
+            &["(?p :a/i8 ?x)", "([?x 1] math-sum ?y)", "(?y = 128)"],
+            &["x:1"],
+        ),
+        (&["(?p :a/i8 ?x)", "([?x 1] math-sum 128)"], &["x:1"]),
         (
             &[
                 "(?p :a/i8 ?x)",
-                "({:of ?x :with 1} math-sum ?y)",
-                "(?y = 128)",
-            ],
-            &["x:1"],
-        ),
-        (
-            &["(?p :a/i8 ?x)", "({:of ?x :with 1} math-sum 128)"],
-            &["x:1"],
-        ),
-        (
-            &[
-                "(?p :a/i8 ?x)",
-                "(unless ({:of ?x :with 1} math-sum ?y))",
+                "(unless ([?x 1] math-sum ?y))",
                 "(?y = 128)",
             ],
             &["x:2"],
         ),
         (
-            &["(?p :a/i8 ?x)", "(unless ({:of ?x :with 1} math-sum 128))"],
+            &["(?p :a/i8 ?x)", "(unless ([?x 1] math-sum 128))"],
             &["x:2"],
         ),
         (
             &[
                 "(?p :a/i8 ?x)",
-                "({:of ?x :subtract 1} math-difference ?y)",
+                "([?x 1] math-difference ?y)",
                 "(?y = -129)",
             ],
             &["x:2"],
         ),
         (
-            &[
-                "(?p :a/i8 ?x)",
-                "({:of ?x :subtract 1} math-difference -129)",
-            ],
+            &["(?p :a/i8 ?x)", "([?x 1] math-difference -129)"],
             &["x:2"],
         ),
         (
             &[
                 "(?p :a/i8 ?x)",
-                "(unless ({:of ?x :subtract 1} math-difference ?y))",
+                "(unless ([?x 1] math-difference ?y))",
                 "(?y = -129)",
             ],
             &["x:1"],
         ),
         (
-            &[
-                "(?p :a/i8 ?x)",
-                "(unless ({:of ?x :subtract 1} math-difference -129))",
-            ],
+            &["(?p :a/i8 ?x)", "(unless ([?x 1] math-difference -129))"],
             &["x:1"],
         ),
         (
@@ -305,52 +267,32 @@ async fn it_answers_a_number_alike_in_every_form() -> Result<()> {
 async fn it_refuses_a_value_no_formula_makes_in_every_form() -> Result<()> {
     let cases: &[(&[&str], &str)] = &[
         (
-            &[
-                "(?p :a/i ?x)",
-                "({:of ?x :with 1} math-sum ?y)",
-                "(?y = 3.5)",
-            ],
+            &["(?p :a/i ?x)", "([?x 1] math-sum ?y)", "(?y = 3.5)"],
             "3.5 is no integer",
         ),
         (
             &[
                 "(?p :a/i ?x)",
-                "({:of ?x :with 1} math-sum ?y)",
+                "([?x 1] math-sum ?y)",
                 "(?z = ?y)",
                 "(?z = 3.5)",
             ],
             "3.5 is no integer",
         ),
         (
-            &[
-                "(?p :a/n ?x)",
-                "({:of ?x :with 1} math-sum ?y)",
-                "(?y = -3)",
-            ],
+            &["(?p :a/n ?x)", "([?x 1] math-sum ?y)", "(?y = -3)"],
             "-3 is no natural",
         ),
         (
-            &[
-                "(?p :a/n8 ?x)",
-                "({:of ?x :with 1} math-sum ?y)",
-                "(?y = -1)",
-            ],
+            &["(?p :a/n8 ?x)", "([?x 1] math-sum ?y)", "(?y = -1)"],
             "-1 is no natural",
         ),
         (
-            &[
-                "(?p :a/n8 ?x)",
-                "({:of ?x :with 1} math-sum ?y)",
-                "(?y = 1.5)",
-            ],
+            &["(?p :a/n8 ?x)", "([?x 1] math-sum ?y)", "(?y = 1.5)"],
             "1.5 is no natural",
         ),
         (
-            &[
-                "(?p :a/i8 ?x)",
-                "({:of ?x :with 1} math-sum ?y)",
-                "(?y = 1.5)",
-            ],
+            &["(?p :a/i8 ?x)", "([?x 1] math-sum ?y)", "(?y = 1.5)"],
             "1.5 is no integer",
         ),
         (
@@ -358,7 +300,7 @@ async fn it_refuses_a_value_no_formula_makes_in_every_form() -> Result<()> {
             "2.5 is no integer",
         ),
         (
-            &["(?p :a/i ?x)", "({:of ?x :with 1} math-sum \"a\")"],
+            &["(?p :a/i ?x)", "([?x 1] math-sum \"a\")"],
             "`\"a\"` is none",
         ),
         (
@@ -412,7 +354,7 @@ async fn it_refuses_a_value_no_formula_makes_in_every_form() -> Result<()> {
         (
             &[
                 "(?p :a/i ?x)",
-                "(unless ({:of ?x :with 1} math-sum ?y))",
+                "(unless ([?x 1] math-sum ?y))",
                 "(?y = \"a\")",
             ],
             "`\"a\"` is none",
@@ -420,7 +362,7 @@ async fn it_refuses_a_value_no_formula_makes_in_every_form() -> Result<()> {
         (
             &[
                 "(?p :a/i ?x)",
-                "(unless ({:of ?x :with 1} math-sum ?y))",
+                "(unless ([?x 1] math-sum ?y))",
                 "(?y = 3.5)",
             ],
             "3.5 is no integer",
@@ -522,14 +464,14 @@ async fn it_makes_of_a_sized_number_what_it_makes_of_the_number() -> Result<()> 
             };
             let facts = sized(&word, &most.to_string(), &least.to_string());
             let mut whole: Vec<(&str, i128, i128)> = vec![
-                ("{:of ?x :with 1} math-sum", most + 1, least + 1),
-                ("{:of ?x :times 2} math-product", most * 2, least * 2),
-                ("{:of ?x :subtract 1} math-difference", most - 1, least - 1),
-                ("{:of ?x :by 7} math-modulo", most % 7, least % 7),
+                ("[?x 1] math-sum", most + 1, least + 1),
+                ("[?x 2] math-product", most * 2, least * 2),
+                ("[?x 1] math-difference", most - 1, least - 1),
+                ("[?x 7] math-modulo", most % 7, least % 7),
             ];
             if signed {
-                whole.push(("{:of ?x :with -1} math-sum", most - 1, least - 1));
-                whole.push(("{:of ?x :times -2} math-product", most * -2, least * -2));
+                whole.push(("[?x -1] math-sum", most - 1, least - 1));
+                whole.push(("[?x -2] math-product", most * -2, least * -2));
             }
             for (formula, first, second) in whole {
                 for made in BTreeSet::from([first, second]) {
@@ -545,7 +487,7 @@ async fn it_makes_of_a_sized_number_what_it_makes_of_the_number() -> Result<()> 
                     }
                 }
             }
-            let quotient = "{:of ?x :by 2} math-quotient";
+            let quotient = "[?x 2] math-quotient";
             for (row, of) in [("x:1", most), ("x:2", least)] {
                 let made = format!("{:?}", of as f64 / 2.0);
                 makes(&facts, quotient, &made, &[row]).await?;
@@ -632,7 +574,7 @@ async fn it_gives_one_verdict_when_constant_ties_made_value_also_read_by_another
         };
         let premises = [
             "(?p :z/op ?r)",
-            "({:of ?r :with 1} math-sum ?k)",
+            "([?r 1] math-sum ?k)",
             "(?q :z/raw ?k)",
             tie,
         ];
@@ -724,8 +666,7 @@ async fn it_gives_one_verdict_when_constant_ties_made_value_also_read_by_another
                      (concept :o/i :the app.o/i :as any)
                      (concept :o/c :the app.o/c :as {:x any})";
         let seed_rows = "(assert (x:1 :z/op 127)) (assert (x:2 :z/op 128))";
-        let body =
-            "(?p :z/op ?r) ({:of ?r :with 1} math-sum ?k) (?q :z/raw ?k) (?k = ?j) (?j = 128)";
+        let body = "(?p :z/op ?r) ([?r 1] math-sum ?k) (?q :z/raw ?k) (?k = ?j) (?j = 128)";
         for (form, ask) in [
             (asking(body), None),
             (
@@ -776,11 +717,7 @@ async fn it_gives_one_verdict_when_constant_ties_made_value_also_read_by_another
                  (concept :o/a :the app.o/a :as any)
                  (concept :o/i :the app.o/i :as any)
                  (concept :o/c :the app.o/c :as {:x any})";
-    let without = [
-        "(?p :z/op ?r)",
-        "({:of ?r :with 1} math-sum ?k)",
-        "(?q :z/raw ?k)",
-    ];
+    let without = ["(?p :z/op ?r)", "([?r 1] math-sum ?k)", "(?q :z/raw ?k)"];
     for (form, _, _) in five_forms(&without) {
         let mut notebook = Notebook::open().await?;
         notebook.submit(setup).await?;
@@ -800,7 +737,7 @@ async fn it_gives_one_verdict_when_constant_ties_made_value_also_read_by_another
     ] {
         let bad = [
             "(?p :z/op ?r)",
-            "({:of ?r :with 1} math-sum ?k)",
+            "([?r 1] math-sum ?k)",
             "(?q :z/raw ?k)",
             bad_tie,
         ];
@@ -846,8 +783,7 @@ async fn it_gives_one_verdict_when_constant_ties_made_value_also_read_by_another
                 ),
             ]
         };
-        let same_val =
-            "(?p :z/op ?r) ({:of ?r :with 1} math-sum ?k) (?q :z/raw ?k) (?k = 128) (?k = 128.0)";
+        let same_val = "(?p :z/op ?r) ([?r 1] math-sum ?k) (?q :z/raw ?k) (?k = 128) (?k = 128.0)";
         for (form, ask) in five_of(same_val) {
             let mut notebook = Notebook::open().await?;
             notebook.submit(setup).await?;
@@ -872,8 +808,8 @@ async fn it_gives_one_verdict_when_constant_ties_made_value_also_read_by_another
             }
         }
         for bad_pair in [
-            "(?p :z/op ?r) ({:of ?r :with 1} math-sum ?k) (?q :z/raw ?k) (?k = 128) (?k = 200)",
-            "(?p :z/op ?r) ({:of ?r :with 1} math-sum ?k) (?q :z/raw ?k) (?k = 128) (?k = 128.5)",
+            "(?p :z/op ?r) ([?r 1] math-sum ?k) (?q :z/raw ?k) (?k = 128) (?k = 200)",
+            "(?p :z/op ?r) ([?r 1] math-sum ?k) (?q :z/raw ?k) (?k = 128) (?k = 128.5)",
         ] {
             for (form, _) in five_of(bad_pair) {
                 let mut notebook = Notebook::open().await?;
@@ -967,7 +903,7 @@ async fn it_gives_one_verdict_when_constant_ties_made_value_also_read_by_another
         let formula = if op_type == "float" {
             "(?r math-floor ?k)"
         } else {
-            "({:of ?r :with 1} math-sum ?k)"
+            "([?r 1] math-sum ?k)"
         };
         let body = format!("(?p :z/op ?r) {formula} (?q :z/raw ?k) (?k = {tied})");
         let want: BTreeSet<String> = if expect_hit {

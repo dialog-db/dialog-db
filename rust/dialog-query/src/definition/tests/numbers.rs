@@ -55,7 +55,7 @@ const PLACES: [(&str, &str); 17] = [
     ),
     (
         "an operand",
-        "(deduce {:when #{(:memory dialog/claim-one {:the :a/b :of ?0 :is ?1}) ({:of ?1 :with 424242} dialog/math-sum ?2)} :assert #{(_ dialog/claim-one {:the :c/d :of ?0 :is ?2})}})",
+        "(deduce {:when #{(:memory dialog/claim-one {:the :a/b :of ?0 :is ?1}) ([?1 424242] dialog/math-sum ?2)} :assert #{(_ dialog/claim-one {:the :c/d :of ?0 :is ?2})}})",
     ),
     (
         "what a formula gives",
