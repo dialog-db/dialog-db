@@ -1084,7 +1084,7 @@ Why: the value says nothing of the row, so what has it is the same for each.
 
 ### `#{?a ?b}` in a condition reads a set of two
 
-[#NNNN](https://github.com/dialog-db/dialog-db/pull/NNNN)
+[#2890](https://github.com/dialog-db/dialog-db/pull/2890)
 
 A set in a condition is met by a set of as many members as are written, each of
 them one of those: `(?s :item/tags #{?x})` by a set of one, and `#{"new" ?x}` by a
