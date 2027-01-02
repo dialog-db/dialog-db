@@ -410,7 +410,7 @@ async fn it_refuses_the_older_words_and_names() -> Result<()> {
         let refusal = refused(&case, TITLES).await?;
         assert!(
             matches!(&refusal, Error::Refused(why)
-                if why.ends_with("`:the` is an attribute, a dotted domain and a name, `:demo.grocery/done`")),
+                if why.ends_with("`:the` is an attribute, a dotted domain and a name, `demo.grocery/done`")),
             "{case}: {refusal:?}"
         );
     }

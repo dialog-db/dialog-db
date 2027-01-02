@@ -117,14 +117,30 @@ impl<'a> Parts<'a> {
                  conditions do, and what `(assert …)` or `(retract …)` writes stays. Write two \
                  rules, one with each"
             ))),
-            (true, true) => Err(Error::Refused(format!(
-                "{form} concludes nothing: beside its conditions a rule has what it concludes while \
+            (true, true) => Err(Error::Refused(match misspelled(&parts.conditions) {
+                Some((word, near)) => format!(
+                    "a rule concludes or writes something, and nothing defines `{word}`: did you \
+                     mean `{near}`?"
+                ),
+                None => format!(
+                    "{form} concludes nothing: beside its conditions a rule has what it concludes while \
                  they hold, `(deduce (?item :grocery/urgent true))`, or what it writes when they \
                  come to hold, `(assert …)` or `(retract …)`"
-            ))),
+                ),
+            })),
             _ => Ok(parts),
         }
     }
+}
+
+/// The word among `conditions` that may be a slip for one that concludes or
+/// writes, and that one.
+fn misspelled<'a>(conditions: &[(Path, &'a Syntax)]) -> Option<(&'a str, &'static str)> {
+    conditions.iter().find_map(|(_, part)| {
+        let word = part.applies()?;
+        let near = crate::meant::near(word, [DEDUCE, "assert", "retract"].into_iter())?;
+        Some((word, near))
+    })
 }
 
 /// The one head of `(deduce HEAD)`.

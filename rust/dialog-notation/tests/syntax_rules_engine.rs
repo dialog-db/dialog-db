@@ -2310,7 +2310,8 @@ async fn a_text_that_uses_a_form_it_does_not_define_is_unknown() -> Result<()> {
         refusals[0].refusal
     );
     let span = refusals[0].span.context("said where it is written")?;
-    assert_eq!(span.text(&text), Some("(app/nothing 1)"));
+    assert_eq!(span.text(&text), Some("app/nothing"));
+    assert_eq!(refusals[0].message, "nothing defines `app/nothing`");
     // The text is refused whole.
     assert!(checked.steps().is_empty());
 

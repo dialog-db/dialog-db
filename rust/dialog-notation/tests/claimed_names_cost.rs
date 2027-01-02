@@ -3,11 +3,14 @@
 //! claims every name it uses, and otherwise as many round trips one after
 //! another for many names as for one.
 
+use std::time::Duration;
+
 use anyhow::{Context as _, Result};
 use dialog_common::helpers::entropy;
+use dialog_common::time::Instant;
 use dialog_effects::credential::prelude::*;
 use dialog_effects::storage::{Directory, Location};
-use dialog_notation::{Analyzer, apply, check, check_on};
+use dialog_notation::{Analyzer, Checked, apply, check, check_on};
 use dialog_peer::helpers::{Seed, test_session_with_peer, unique_name};
 use dialog_remote_fs::{FsAddress, simulation};
 use dialog_repository::helpers::Counting;
@@ -46,7 +49,13 @@ fn select(at: usize) -> String {
 
 /// What checking `text` costs a replica that pulled a branch of [`HELD`]
 /// claims and holds none of its tree, and how many claims it took.
-async fn cost(text: &str) -> Result<(Cost, usize)> {
+async fn checked(text: &str) -> Result<(Cost, Checked)> {
+    checked_after(None, text).await
+}
+
+/// [`checked`] of `text`, by a replica that has checked `first` where there is
+/// one, and then loses the network: what it asks for never comes.
+async fn checked_after(first: Option<&str>, text: &str) -> Result<(Cost, Checked)> {
     let seed = Seed::new(1484);
     let _entropy: entropy::Seeded = seed.entropy();
     let (operator, profile) = seed.session_with_peer().await;
@@ -135,14 +144,36 @@ async fn cost(text: &str) -> Result<(Cost, usize)> {
         .context("the replica adopts the head")?;
 
     let analyzer = Analyzer::new()?;
+    if let Some(first) = first {
+        check_on(&analyzer, &branch, first, &env).await?;
+        #[cfg(not(target_arch = "wasm32"))]
+        simulation::configure(Some(
+            simulation::NetworkShape::parse("latency=3600s").map_err(anyhow::Error::msg)?,
+        ));
+    }
     env.reset();
-    let checked = check_on(&analyzer, &branch, text, &env).await?;
+    let started = Instant::now();
+    let checked = check_on(&analyzer, &branch, text, &env).await;
+    #[cfg(not(target_arch = "wasm32"))]
+    simulation::configure(None);
+    let checked = checked?;
+    let took = started.elapsed();
+    if first.is_some() {
+        anyhow::ensure!(took < Duration::from_secs(5), "it waited for {took:?}");
+    }
     let cost = Cost {
         read: env.block_reads(),
         fetched: env.count("Hydrate"),
         serial: env.longest_serial_fetch_run(),
         together: env.peak_forks_in_flight(),
     };
+    Ok((cost, checked))
+}
+
+/// What [`checked`] costs, and how many names it took, of a text that is
+/// accepted.
+async fn cost(text: &str) -> Result<(Cost, usize)> {
+    let (cost, checked) = checked(text).await?;
     assert_eq!(checked.refusals().next(), None);
     Ok((cost, checked.taken().len()))
 }
@@ -177,5 +208,49 @@ async fn it_asks_for_every_name_together() -> Result<()> {
         many.fetched <= one.fetched + 15 * 2,
         "a further name is two fetches, down to the claim: {many:?} against {one:?}"
     );
+    Ok(())
+}
+
+/// A text refused for a name nothing declares reads the names the database
+/// holds, all at once, to ask which is meant. An accepted one reads none of
+/// them: the tests above hold what it costs.
+#[dialog_common::test]
+async fn it_reads_every_name_for_a_refused_one() -> Result<()> {
+    let _alone = simulation::counting().await;
+    let (one, _) = cost(&select(7)).await?;
+    let (refused, checked) = checked("(select (?t :k7/size ?x))").await?;
+    assert_eq!(checked.refusals().count(), 1);
+    assert!(
+        refused.fetched > one.fetched,
+        "the names are asked for: {refused:?} against {one:?}"
+    );
+    assert!(
+        refused.serial <= one.serial && refused.fetched <= one.fetched + 4,
+        "the names are fetched side by side: {refused:?} against {one:?}"
+    );
+    Ok(())
+}
+
+/// A replica that holds what the check needs, and not the names, says a
+/// refusal where the network never answers: without a suggestion, and within
+/// five seconds. Native only, where the simulated network can be made to hang.
+/// In a browser the same race is run against the platform's timer, and
+/// `undeclared_names::it_asks_whether_a_stored_name_is_meant` runs its other
+/// side there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_refuses_without_a_suggestion_where_the_network_hangs() -> Result<()> {
+    let _alone = simulation::counting().await;
+    let text = "(select (?t :k7/size ?x))";
+    let (cost, checked) = checked_after(Some(&select(7)), text).await?;
+    let said: Vec<_> = checked.refusals().map(|it| it.message.as_str()).collect();
+    assert_eq!(
+        said,
+        [
+            ":k7/size is a relation no concept declares: declare it, `(concept :k7/size :the \
+             domain.name/size :as text)`"
+        ]
+    );
+    assert!(cost.fetched > 0, "the names were asked for: {cost:?}");
     Ok(())
 }
