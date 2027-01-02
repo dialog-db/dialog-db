@@ -334,8 +334,9 @@ What this changes for you:
   twelve that are not, 2,000 things take 7 where they took 42.
 - A view that names one thing and reads lists of it, each of which holds rows of
   many others, looks up its own rows, as it did: a page of a title and three
-  lists is drawn first after 3 waves of one block each. Where the first read
-  finds more than 16 rows, the choice between a merge and lookups is weighed.
+  lists is drawn first after 3 waves of one block each. So does one that names
+  more things, up to 256, where a list holds more than 20 times as many rows:
+  24 things with five lists of 12,000 rows take 2 waves and 17 fetches.
 - Two reads of one thing alone take the waves they did. Where few of the things
   have the second, that is more than with something computed beside them: 7
   waves for 2,000 things of which 40 do, against 4.
