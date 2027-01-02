@@ -1,6 +1,7 @@
 //! A name with no star is written with one value, in a rule that writes as in
 //! one that deduces: a rule that gives several, through a star among its
-//! conditions or by two constants, is refused where it is written.
+//! conditions, by several entities that meet them or by two constants, is
+//! refused where it is written.
 
 #![allow(deprecated)]
 
@@ -27,6 +28,7 @@ const CLAIMS: &str = r#"
 (concept :me/is :the demo.me/is :as entity)
 (concept :o/t :the demo.o/t :as text)
 (concept :o/n :the demo.o/n :as integer)
+(concept :o/may :the demo.o/may :as {:t (option text)})
 (concept :o/by :the demo.o/by :as entity)
 (concept :o/at :the demo.o.at :as {text text})
 (concept :c/go :the demo.c/go :as {:p entity})
@@ -60,13 +62,53 @@ fn refusal(rule: &str) -> Result<Option<(Error, String)>> {
     Ok(refused.flatten())
 }
 
+/// A program that moves what 0.5 ran says it as a text. A rule of it that
+/// writes several is taken, told of, and writes what it did; a person's text that
+/// says the same is refused.
+#[dialog_common::test]
+async fn it_takes_a_rule_that_is_moved_and_says_so() -> Result<()> {
+    let rule = "(induce {:when #{(_ :c/go! {:p ?p}) (?f :p/friend ?p) (?f :p/name ?t)}
+                         :assert #{(?p :o/t ?t)}})";
+    let refused = refusal(rule)?;
+    assert!(
+        matches!(&refused, Some((Error::SeveralWritten(name, ..), _)) if name == ":o/t"),
+        "{refused:?}"
+    );
+    let analyzer = Analyzer::new()?
+        .with_policies(dialog_html::policies())
+        .for_migration();
+    let mut notebook = Notebook::open_analyzed(analyzer).await?;
+    notebook.submit(CLAIMS).await?;
+    notebook.submit(DATA).await?;
+    notebook
+        .submit("(assert (p:2 :p/friend p:1)) (assert (p:3 :p/name \"Cyd\" :p/friend p:1))")
+        .await?;
+    let (_, said) = notebook.submit(rule).await?;
+    assert!(
+        matches!(said.as_slice(), [said] if said.refusal.is_none()
+            && said.message.contains("write (?p :o/t* ?t)")),
+        "{said:?}"
+    );
+    notebook.submit("(:c/go! {:p p:1})").await?;
+    let held = values(&mut notebook, "(select (p:1 :o/t* ?t))").await?;
+    assert_eq!(held.len(), 2, "{held:?}");
+    // What can't be stored at all is refused as before.
+    let two = "(rule (_ :c/go! {:p ?p}) (assert (?p :o/t \"a\" :o/t \"b\")))";
+    let refused = notebook.check(two);
+    assert!(
+        (refused.refusals()).any(|said| matches!(said.refusal, Some(Error::TwoWritten(..)))),
+        "two constants"
+    );
+    Ok(())
+}
+
 async fn values(notebook: &mut Notebook, select: &str) -> Result<Vec<String>> {
     let (rows, _) = notebook.submit(select).await?;
     Ok(rows)
 }
 
 /// What a starred condition gives is several, whether it is written as it is,
-/// worked out, or found by.
+/// worked out, or found by, and so is what each of several entities gives.
 #[dialog_common::test]
 fn it_refuses_a_value_a_star_gives_several_of() -> Result<()> {
     for (rule, name, starred, hole, part) in [
@@ -128,6 +170,44 @@ fn it_refuses_a_value_a_star_gives_several_of() -> Result<()> {
             "t",
             "{:t ?t}",
         ),
+        // One that may be missing is as many as one that is there.
+        (
+            "(rule (?p :p/name _) (?p :p/tag* (option ?t)) (assert (?p :o/may {:t (option ?t)})))",
+            ":o/may",
+            ":o/may*",
+            "t",
+            "{:t (option ?t)}",
+        ),
+        // Several people may have one friend, so each of them gives a name,
+        // whether a command names the friend or the stored facts do.
+        (
+            "(rule (_ :c/go! {:p ?f}) (?p :p/friend ?f) (?p :p/name ?n) (assert (?f :o/t ?n)))",
+            ":o/t",
+            ":o/t*",
+            "n",
+            "?n",
+        ),
+        (
+            "(rule (?p :p/friend ?f) (?p :p/name ?n) (assert (?f :o/t ?n)))",
+            ":o/t",
+            ":o/t*",
+            "n",
+            "?n",
+        ),
+        (
+            "(rule (_ :c/go! {:p ?f}) (?p :p/friend ?f) (assert (?f :o/by ?p)))",
+            ":o/by",
+            ":o/by*",
+            "p",
+            "?p",
+        ),
+        (
+            "(rule (_ :c/go! {:p ?f}) (?p :p/friend ?f) (?p :p/name ?n) (assert (?f :c/told! {:t ?n})))",
+            ":c/told!",
+            ":c/told*!",
+            "n",
+            "{:t ?n}",
+        ),
         (
             "(induce {:when #{(_ :c/go! {:p ?p}) (?p :p/tag* ?t)} :assert #{(?p :o/t ?t)}})",
             ":o/t",
@@ -138,9 +218,9 @@ fn it_refuses_a_value_a_star_gives_several_of() -> Result<()> {
     ] {
         let refused = refusal(rule)?;
         assert!(
-            matches!(&refused, Some((error @ Error::SeveralWritten(one, of), at))
+            matches!(&refused, Some((error @ Error::SeveralWritten(one, of, _), at))
                 if one == name && of == hole && at == part
-                        && error.to_string().contains(&format!("write {starred} to keep"))),
+                        && error.to_string().contains(&format!(" {starred} {at}"))),
             "{rule}: {refused:?}"
         );
         // Written as the message says, it is taken.
@@ -189,8 +269,8 @@ fn it_refuses_two_constants_written_as_one_value() -> Result<()> {
 }
 
 /// What is one value in every run is taken, and leaves one: what the command
-/// brings, what is read of what it names, who is asking, a neighbour found by
-/// what it stands next to, and one a starred condition only asks about.
+/// brings, what is read of what it names, who is asking, one that a rule picks
+/// of several, and one a starred condition only asks about.
 #[dialog_common::test]
 async fn it_takes_a_rule_that_writes_one_value() -> Result<()> {
     for (rule, sent, left) in [
@@ -214,8 +294,16 @@ async fn it_takes_a_rule_that_writes_one_value() -> Result<()> {
             "(:c/go! {:p p:1})",
             "(p:1 :o/by* p:2)",
         ),
+        // `?me` says what `_` does: nothing else names it.
         (
-            "(rule (_ :c/go! {:p ?p}) (?above :p/below ?p) (?above :p/name ?n) (assert (?p :o/t ?n)))",
+            "(rule (_ :c/go! {:p ?p}) (?me :me/is ?who :in :session) (assert (?p :o/by ?who)))",
+            "(:c/go! {:p p:1})",
+            "(p:1 :o/by* p:2)",
+        ),
+        (
+            "(concept :p/first :the demo.p/first :as text)
+             (rule (deduce (?p :p/first (min ?n))) (?above :p/below ?p) (?above :p/name ?n))
+             (rule (_ :c/go! {:p ?p}) (?p :p/first ?n) (assert (?p :o/t ?n)))",
             "(:c/go! {:p p:2})",
             "(p:2 :o/t* \"Ada\")",
         ),
@@ -254,6 +342,10 @@ async fn it_takes_a_rule_that_writes_one_value() -> Result<()> {
             held.extend(values(&mut notebook, &format!("(select (?p :o/{name}* ?v))")).await?);
         }
         assert_eq!(held, [left], "{rule}");
+        let told = "(concept :rule/warning :the dialog.rule/warning :as text)
+                    (select (?r :rule/warning* ?why))";
+        let told = values(&mut notebook, told).await?;
+        assert_eq!(told, Vec::<String>::new(), "{rule}");
     }
     Ok(())
 }
@@ -294,44 +386,65 @@ async fn it_takes_one_value_each_of_several_entities() -> Result<()> {
 
 /// A rule of an older build that a replica holds, one that writes several
 /// values under a plain name, stands and does what it did: the space opens,
-/// the rule runs, nothing is set aside, and what else is there answers.
+/// the rule runs, nothing is set aside, what else is there answers, and
+/// `dialog.rule/warning` tells of it.
 #[dialog_common::test]
 async fn it_runs_a_stored_rule_that_writes_several() -> Result<()> {
-    let stored = "(induce {:when #{(:channel claim-one {:the :demo.c/go :of _ :is {:p ?p}})
-                                   (:memory claim-many {:the :demo.p/tag :of ?p :is (text ?t)})}
-                           :assert #{(:memory claim-one {:the :demo.o/t :of ?p :is ?t})}
-                           :on :demo.c/go})";
-    let form = dialog_notation::parse(stored)?;
-    let form = form.first().context("a form")?;
-    let definition = Definition::read(form).map_err(|(_, error)| error)?;
-    let mut notebook = Notebook::open().await?;
-    notebook.submit(CLAIMS).await?;
-    notebook.submit(DATA).await?;
-    let mut transaction = notebook.branch.transaction();
-    for step in compile(&definition)?.steps {
-        if let Step::Induce(rule) = step {
-            transaction = transaction.assert(rule.rule);
+    for when in [
+        "(:memory claim-many {:the :demo.p/tag :of ?p :is (text ?t)})",
+        // The name of each who has p:1 for a friend.
+        "(:memory claim-one {:the :demo.p/friend :of ?f :is (entity ?p)})
+         (:memory claim-one {:the :demo.p/name :of ?f :is (text ?t)})",
+    ] {
+        let stored = format!(
+            "(induce {{:when #{{(:channel claim-one {{:the :demo.c/go :of _ :is {{:p ?p}}}}) {when}}}
+                      :assert #{{(:memory claim-one {{:the :demo.o/t :of ?p :is ?t}})}}
+                      :on :demo.c/go}})"
+        );
+        let form = dialog_notation::parse(&stored)?;
+        let form = form.first().context("a form")?;
+        let definition = Definition::read(form).map_err(|(_, error)| error)?;
+        let mut notebook = Notebook::open().await?;
+        notebook.submit(CLAIMS).await?;
+        notebook.submit(DATA).await?;
+        notebook
+            .submit("(assert (p:2 :p/friend p:1)) (assert (p:3 :p/name \"Cyd\" :p/friend p:1))")
+            .await?;
+        let mut transaction = notebook.branch.transaction();
+        for step in compile(&definition)?.steps {
+            if let Step::Induce(rule) = step {
+                transaction = transaction.assert(rule.rule);
+            }
         }
-    }
-    transaction
-        .commit()
-        .publish()
-        .perform(&notebook.operator)
-        .await?;
+        transaction
+            .commit()
+            .publish()
+            .perform(&notebook.operator)
+            .await?;
 
-    // A program that knows the names and has yet to read the rule.
-    notebook.reopen(&[CLAIMS])?;
-    let (_, said) = notebook.submit("(:c/go! {:p p:1})").await?;
-    assert!(said.is_empty(), "{said:?}");
-    let shown = values(&mut notebook, "(select (p:1 :o/t ?t))").await?;
-    assert_eq!(shown.len(), 1, "a plain read shows one: {shown:?}");
-    assert_eq!(
-        values(&mut notebook, "(select (p:1 :p/name ?n))").await?,
-        ["(p:1 :p/name \"Ada\")"]
-    );
-    let aside = "(concept :rule/quarantined :the dialog.rule/quarantined :as entity)
-                 (select (?r :rule/quarantined* ?v))";
-    assert_eq!(values(&mut notebook, aside).await?, Vec::<String>::new());
+        // A program that knows the names and has yet to read the rule.
+        notebook.reopen(&[CLAIMS])?;
+        let (_, said) = notebook.submit("(:c/go! {:p p:1})").await?;
+        assert!(said.is_empty(), "{said:?}");
+        let shown = values(&mut notebook, "(select (p:1 :o/t ?t))").await?;
+        assert_eq!(shown.len(), 1, "a plain read shows one: {shown:?}");
+        let held = values(&mut notebook, "(select (p:1 :o/t* ?t))").await?;
+        assert_eq!(held.len(), 2, "it writes what it did: {held:?}");
+        assert_eq!(
+            values(&mut notebook, "(select (p:1 :p/name ?n))").await?,
+            ["(p:1 :p/name \"Ada\")"]
+        );
+        let aside = "(concept :rule/quarantined :the dialog.rule/quarantined :as entity)
+                     (select (?r :rule/quarantined* ?v))";
+        assert_eq!(values(&mut notebook, aside).await?, Vec::<String>::new());
+        let told = "(concept :rule/warning :the dialog.rule/warning :as text)
+                    (select (?r :rule/warning* ?why))";
+        let told = values(&mut notebook, told).await?;
+        assert!(
+            matches!(told.as_slice(), [why] if why.contains("several-written: demo.o/t is written as one value")),
+            "{told:?}"
+        );
+    }
     Ok(())
 }
 

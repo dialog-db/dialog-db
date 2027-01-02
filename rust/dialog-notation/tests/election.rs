@@ -725,6 +725,12 @@ async fn the_remedies_an_undetermined_head_names_are_accepted_and_run() -> Resul
         ] {
             assert!(message.contains(named), "{head}: names {named}: {message}");
         }
+        // A rule keeps each of them under a star, as the message says.
+        assert!(message.contains("with a star"), "{head}: {message}");
+        if !markup {
+            let every = head.replace(" {:best", "* {:best");
+            assert_eq!(refusal(&format!("{SCORES}\n{every}"))?, None, "{every}");
+        }
         // The spread the message names for the place ?x stands in is
         // accepted there.
         let (spread, elsewhere) = match markup {

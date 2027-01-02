@@ -1492,7 +1492,8 @@ Why: a retraction must never be lost, whatever rules conclude.
 
 ### Breaking: a rule writes a name with no star with one value
 
-[#2744](https://github.com/dialog-db/dialog-db/pull/2744).
+[#2744](https://github.com/dialog-db/dialog-db/pull/2744) and
+[#2880](https://github.com/dialog-db/dialog-db/pull/2880).
 
 A name with no star says one value and a name with one says every value. A
 `deduce` was held to that and a rule that writes was not:
@@ -1515,8 +1516,38 @@ What this changes for you:
   or in one. They were refused by the engine, in its own terms.
 - A command sent to an entity is held to the same, `(assert (?p :c/told! {:t ?t}))`:
   of several to one entity the last alone holds. `:c/told*!` sends each.
-- What is read without a star is taken for one, also of any entity,
-  `(_ :grocery/user ?who :in :session)`, and of one found by its value.
+- A value counts as several too where several entities may give it, with no star
+  written. Each person of a team has a name, so this is refused, as it is in a
+  `deduce`:
+
+  ```clj
+  (rule (_ :team/greet! ?team)
+    (?person :person/team ?team)
+    (?person :person/name ?name)
+    (assert (?team :team/member ?name)))
+  ```
+
+  Write `:team/member*`, or let a rule that deduces pick one, `(max ?name)`, and
+  read that. A rule that finds a neighbour backwards,
+  `(?over :layer/below {:layer ?layer})`, is refused alike: deduce the neighbour,
+  `(?layer :layer/above {:at (min ?at) :layer ?over})`, and read it forwards.
+- What is read without a star of any entity, `(_ :grocery/user ?who :in :session)`,
+  is taken for one, though nothing checks that one entity alone has it. A `deduce`
+  doesn't take it for one.
+- The refusal shows the line to write with its star, and the rule that picks one
+  (`Error::SeveralWritten` holds both, as `Instead`). The refusals of a `deduce`
+  open with the same words and name the star too.
+- A `deduce` under a plain name that shows a typed or an optional value of a
+  starred relation, `(integer ?n)` or `(option ?n)`, is refused as one that shows
+  `?n` is.
+- New: `dialog.rule/warning` says `several-written` of a rule that is stored
+  already, was moved from 0.5 or came from a peer, where it writes this way.
+  `InductiveRule::several_written` tells it in Rust.
+- New: `Analyzer::for_migration`, for a program that says an older release's rules
+  again as texts. Under it such a rule is taken with a warning. A program that
+  checks such texts has to ask for it, or the rules are refused. It relaxes this
+  refusal and no other. Such a rule shown as text later is a text the check refuses;
+  the warning says the line it takes, with the star.
 - A stored macro keeps the rule it writes as it was typed. One that writes such a
   rule is refused where it is used, with the same message, until it is written
   again.
@@ -1526,8 +1557,9 @@ Why: the values beyond the last were left in people's data, and nothing said so.
 #### Compatibility and migration
 
 - Nothing is stored differently and nothing is rewritten. A rule of this shape
-  that a replica holds, from an older build or a peer, stays in force and writes
-  what it did. It is refused only when its text is applied again.
+  that a replica holds, from 0.5, an older build or a peer, stays in force and
+  writes what it did, and is told of by `dialog.rule/warning`. `Branch::migrate`
+  moves one of 0.5 as any rule. It is refused only when its text is applied again.
 
 ### Breaking: an `assert` that names no entity says where its fact goes
 

@@ -374,6 +374,8 @@ mod session_retraction_tests;
 #[cfg(test)]
 mod set_aside_tests;
 #[cfg(test)]
+mod several_written_tests;
+#[cfg(test)]
 mod source_map_tests;
 #[cfg(test)]
 mod storable_rule_tests;

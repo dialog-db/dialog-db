@@ -704,6 +704,13 @@ async fn the_remedies_an_undetermined_entry_names_are_accepted_and_run() -> Resu
     // with what that answers of `n:1`.
     let remedies = [
         (
+            "(rule (deduce (?p :k/s {?k ?t})) (?p :k/m* {?k ?t}))",
+            "the collection with a star",
+            "",
+            "(rule (deduce (?p :k/s* {?k ?t})) (?p :k/m* {?k ?t}))",
+            r#"(n:1 :k/s {"w" 6})"#,
+        ),
+        (
             "(rule (deduce (?p :k/s {?k ?t})) (?p :k/which ?k) (?p :k/n* ?t))",
             "a relation named with no `*`",
             "",
