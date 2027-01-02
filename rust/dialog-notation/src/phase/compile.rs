@@ -713,10 +713,8 @@ pub(crate) struct Several {
 }
 
 /// What `definition` asserts several values of under a name for one, judged as a
-/// deduction's head is ([`singular`]), with two things given beside the subject:
-///
-/// - what a command brings: each command is one, and the rule fires for each;
-/// - what is read of any entity, with a plain name ([`shape::of_any`]).
+/// deduction's head is ([`singular`]), with what a command brings given beside the
+/// subject: each command is one, and the rule fires for each.
 pub(crate) fn several(definition: &Definition) -> Result<Several, Error> {
     let mut several = Several::default();
     let mut asserted: Vec<(usize, &Fact)> = Vec::new();
@@ -737,14 +735,6 @@ pub(crate) fn several(definition: &Definition) -> Result<Several, Error> {
         return Ok(several);
     }
     let premises = read(definition)?;
-    let mut beside = Vec::new();
-    for fact in definition.assert.iter().chain(&definition.retract) {
-        fact.form().variables(&mut beside);
-    }
-    for premise in definition.unless.iter().flatten() {
-        premise.form().variables(&mut beside);
-    }
-    let anyone = shape::of_any(&premises, &beside);
     let commands: Vec<&Syntax> = (definition.when.iter())
         .filter_map(|premise| match premise {
             Premise::Fact(fact) if super::resolve::is_channel(&fact.layer) => Some(fact),
@@ -754,7 +744,6 @@ pub(crate) fn several(definition: &Definition) -> Result<Several, Error> {
         .collect();
     for (at, fact) in asserted {
         let mut given = commands.clone();
-        given.extend(anyone.iter().copied());
         given.extend([&fact.of, &fact.layer]);
         if let The::Entry { key, .. } = &fact.the {
             given.push(key);
