@@ -1328,6 +1328,34 @@ What this changes for you:
 
 Why: the value says nothing of the row, so what has it is the same for each.
 
+
+
+### `#{?a ?b}` in a condition reads a set of two
+
+[#2890](https://github.com/dialog-db/dialog-db/pull/2890)
+
+A set in a condition is met by a set of as many members as are written, each of
+them one of those: `(?s :item/tags #{?x})` by a set of one, and `#{"new" ?x}` by a
+set of two with `"new"` in it. A set has no order, so `#{?a ?b}` answers twice for
+`#{1 2}`. `...` still takes the members that are left, `#{"new" ... ?rest}`.
+
+What this changes for you:
+
+- A variable, and a tuple, a record or a set with one in it, may stand in a set
+  with no `...`, in a fact, in what a formula gives and in what equals a value that
+  was read. It was refused, `Error::SetPattern`.
+- A member written twice is one: `#{?x ?x}` reads what `#{?x}` does.
+- Still refused is one such member beside `...`, `#{?x ... ?rest}`, where nothing
+  says which member it is, and one under `unless`.
+- `collection-length` is new: `(?tags collection-length ?n)` is how many members a
+  set has, or items a tuple. A record has none.
+
+It is stored as the conditions it stands for, `(?s :item/tags #{... ?rest})`,
+`(?rest collection-length 1)` and `(?rest collection-member ?x)`.
+
+Why: a tuple `[?a ?b]` and a record `{:a ?a}` are taken apart the way they are
+written, and a set was the one collection that was not.
+
 ### A set after `...` gives its members to a tuple, and to another set
 
 [#2889](https://github.com/dialog-db/dialog-db/pull/2889)

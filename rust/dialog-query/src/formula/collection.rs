@@ -55,6 +55,37 @@ impl Member {
     }
 }
 
+/// How many members the set `of` has, or how many items the tuple or the list.
+/// A value twice in a list is two of its items. What has no members as
+/// [`Member`] gives them, a map among it, has no length and gives no row.
+#[derive(Debug, Clone, Formula)]
+pub struct Length {
+    /// The list or the set.
+    pub of: Value,
+    /// How many it holds.
+    #[output]
+    pub is: u32,
+}
+
+impl Length {
+    /// The one length of a collection that has one.
+    pub fn compute(input: Input<Self>) -> Vec<Self> {
+        let Value::Composite(collection) = &input.of else {
+            return Vec::new();
+        };
+        if collection.is_map() {
+            return Vec::new();
+        }
+        let length = u32::try_from(collection.items().count());
+        (length.into_iter())
+            .map(|is| Length {
+                of: input.of.clone(),
+                is,
+            })
+            .collect()
+    }
+}
+
 /// The items of the list `first`, then those of the list `second`: one
 /// list, as `text-concatenate` makes one text of two. No row where either
 /// is no list.
@@ -232,6 +263,29 @@ mod tests {
         let found = members(set, Term::var("member")).await?;
         assert_eq!(found.len(), 2);
         assert!(found.contains(&text("a")) && found.contains(&text("b")));
+        Ok(())
+    }
+
+    #[dialog_common::test]
+    fn it_counts_the_members_of_a_set_and_the_items_of_a_list() -> anyhow::Result<()> {
+        let none = Vec::<Value>::new;
+        for (of, length) in [
+            (
+                Value::from(Composite::set([text("b"), text("a")])?),
+                Some(2),
+            ),
+            (Value::from(Composite::set(none())?), Some(0)),
+            (
+                Value::from(Composite::tuple([text("a"), text("a")])?),
+                Some(2),
+            ),
+            (Value::from(Composite::map([(text("k"), text("v"))])?), None),
+            (text("abc"), None),
+        ] {
+            let found = Length::compute(LengthInput { of: of.clone() });
+            let found: Vec<u32> = found.into_iter().map(|length| length.is).collect();
+            assert_eq!(found, Vec::from_iter(length), "{of:?}");
+        }
         Ok(())
     }
 
