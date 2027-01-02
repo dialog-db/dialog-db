@@ -602,11 +602,17 @@ impl Claims {
         };
         let fact = |fact: &Fact, role| Member {
             word: None,
-            written: self.fact(fact, role, types).map(|mut said| {
+            written: self.fact(fact, role, types).and_then(|mut said| {
                 if matches!(role, Role::Read) && any(&said.layer) {
+                    // A starred read `:in _` is stored with `_` for its layer.
+                    // One stored with a variable, by an older build, is
+                    // another rule, which the primitive form alone says.
+                    if matches!(fact.selector, Pick::Many) {
+                        return None;
+                    }
                     said.layer = Syntax::Blank;
                 }
-                Written::Fact(Box::new(said))
+                Some(Written::Fact(Box::new(said)))
             }),
             primitive: Some(fact.form()),
             together: Vec::new(),

@@ -564,6 +564,11 @@ many members in several layers doesn't multiply them.
   0.5 or an earlier build of 0.6 stored with `_` for its layer goes on electing
   one value among all layers, and is shown in the primitive form above, which is
   saved as the same rule.
+- A starred read `:in ?layer` whose `?layer` nothing else names is stored as the
+  starred `:in _` always was, so that text has another name than an earlier build
+  of 0.6 gave it, and a list over it holds an item once where it held it once for
+  each layer. A rule stored before keeps its name and its answers, and is shown
+  in its primitive form, `(?layer claim-many {…})`.
 - A text that says `:in _` of a plain read is another rule now than the one it
   was stored as. Saved again it stands beside the old one, which goes on
   answering until it is uninstalled.
