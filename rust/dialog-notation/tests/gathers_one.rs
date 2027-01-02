@@ -332,12 +332,15 @@ async fn it_takes_a_gather_of_many_things() -> Result<()> {
 #[dialog_common::test]
 async fn it_takes_a_spread_of_one() -> Result<()> {
     let mut notebook = notebook().await?;
-    notebook
-        .submit(
-            "(view/html (?p :post/page [:div [:h1 ?title] ... (distinct [:b ?t])])
-               (?p :post/title ?title) (?p :post/tag ?t))",
-        )
-        .await?;
+    for text in [
+        "(view/html (?p :post/page [:div [:h1 ?title] ... (distinct [:b ?t])])
+           (?p :post/title ?title) (?p :post/tag ?t))",
+        // A value among others, as a page holds another view that may be missing.
+        "(rule (deduce (?p :post/all [:tags ?title ... (distinct ?t)]))
+           (?p :post/title ?title) (?p :post/tag ?t))",
+    ] {
+        notebook.submit(text).await?;
+    }
     assert_eq!(notebook.submit(WARNING).await?.0, Vec::<String>::new());
     Ok(())
 }

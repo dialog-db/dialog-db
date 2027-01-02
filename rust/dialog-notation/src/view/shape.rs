@@ -4251,9 +4251,8 @@ fn gathers_in(tree: &Syntax, shown: &BTreeSet<String>, into: &mut Vec<Gathered>)
         return;
     }
     if let Some((row, key)) = spread::parts(tree) {
-        // `[... (distinct ?tag)]` and `(list ?tag :by ?at)` gather as a set does.
-        // Rows that are built, `... (distinct [:li ?tag])`, are how a page shows a
-        // line only where a value is.
+        // `[... (distinct ?tag)]` and `(list ?tag :by ?at)` are all gathered and
+        // nothing else, as a set is.
         if let Syntax::Variable(_) = row {
             let mut names = names(row);
             names.extend(key.map(str::to_string));
@@ -4278,7 +4277,17 @@ fn gathers_in(tree: &Syntax, shown: &BTreeSet<String>, into: &mut Vec<Gathered>)
         Syntax::Map(entries) => entries
             .iter()
             .for_each(|(_, value)| gathers_in(value, shown, into)),
-        Syntax::Tuple(items) => items.iter().for_each(|item| gathers_in(item, shown, into)),
+        Syntax::Tuple(items) => {
+            // Among others, `[:main [:h1 ?title] ... (distinct ?list)]`, a repeat of
+            // one is how a part is there or not.
+            let alone = items.len() == 1;
+            let part = |item: &&Syntax| {
+                let bare = |(row, _): (&Syntax, _)| matches!(row, Syntax::Variable(_));
+                alone || !spread::parts(item).is_some_and(bare)
+            };
+            let parts = items.iter().filter(part);
+            parts.for_each(|item| gathers_in(item, shown, into));
+        }
         _ => {}
     }
 }

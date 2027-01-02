@@ -1812,10 +1812,11 @@ What this changes for you:
   `(?post :post/tag* ?tag)`.
 - What gathers over many things stays as it is, whatever names it reads them by:
   `(select [(count ?tag)] (?post :post/tag ?tag))` counts the tags of all posts.
-  So does a page's `... (distinct [:li ?tag])`, which draws a line where there is a
-  value. A tuple of the bare values, `[... (distinct ?tag)]`, is refused like the set.
+  So does a repeat among others, `[:ul ... (distinct [:li ?tag])]`, which draws a
+  line where there is a value. A tuple that is the gathered values alone,
+  `[... (distinct ?tag)]`, is refused as the set is.
 - A rule that is stored already, or that a peer wrote, goes on answering what it
-  did. `dialog.rule/warning` says `gathers-one` of it.
+  did. `dialog.rule/warning` says `gathers-one` of it, but not of a list.
   `Analyzer::for_migration` takes it with a warning.
 - New API: `dialog_notation::Error::GathersOne`, `dialog_query::rule::warning::Warning::GathersOne`
   and `DeductiveRule::gathers_one`.

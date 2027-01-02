@@ -55,7 +55,8 @@ impl From<SeveralWritten> for Warning {
 }
 
 /// A gather of a rule that has one value to gather for each thing it concludes:
-/// the count, the set, the list, the greatest or the least of one.
+/// the count, the set, the greatest or the least of one. A list is not told of:
+/// one of no more than a value is how a page holds a part that may be missing.
 #[derive(Clone, Debug, PartialEq)]
 pub struct GathersOne {
     /// How it gathers.
@@ -160,24 +161,16 @@ impl DeductiveRule {
                     Aggregator::Count
                         | Aggregator::CountDistinct
                         | Aggregator::Distinct
-                        | Aggregator::List
                         | Aggregator::Max
                         | Aggregator::Min
                 )
             })
             .filter_map(|entry| {
                 let name = entry.input.name()?;
-                let of = (self.analysis().premises()).find_map(|read| super::reads(read, name));
-                let mut one = group.contains(name) && !anywhere.contains(name);
-                if entry.aggregator == Aggregator::List {
-                    // Rows a rule builds, an element of a page say, are how it
-                    // shows something only where a value is.
-                    let by = entry.by.as_ref().and_then(Term::name);
-                    one &= of.is_some() && by.is_none_or(|by| group.contains(by));
-                }
-                one.then_some(GathersOne {
+                let one = group.contains(name) && !anywhere.contains(name);
+                one.then(|| GathersOne {
                     by: entry.aggregator,
-                    of,
+                    of: (self.analysis().premises()).find_map(|read| super::reads(read, name)),
                 })
             })
             .collect()
