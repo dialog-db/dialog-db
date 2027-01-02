@@ -208,6 +208,32 @@ Only a program that uses the Rust API meets these:
 - A premise read as a whole number or a decimal, `uint` with `decimal`, gives a
   stored 1.5 as 1 ([#1844](https://github.com/dialog-db/dialog-db/issues/1844)).
 
+### A page composed of views is checked with half the work at a program's start
+
+[#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM).
+
+Before a page is drawn, the check compiles every view it places, each after
+those inside it. A view composed of many did the same work several times: the
+queries of each level were compiled into rules nobody asked, every inner view was
+laid out as if it were drawn alone, rules that were equal were written out to be
+compared, and the engine and the notation each compiled a stored rule for
+themselves. Each of these is done once now, or not at all.
+
+What this changes for you:
+
+- A page composed of views shows sooner after a start. In Tonk, all of whose
+  hub is one such page, the list of 13 spaces shows 0.32 s sooner (1,986 ms for
+  2,307), and the settings 0.23 s (1,906 for 2,138). Nested displays show the
+  list after 1,671 and the settings after 1,714, and finish the settings no
+  sooner. Pages of nested displays take as long as before.
+- `Branch::rule_of(entity, body)` is new: the rule that a stored definition is,
+  compiled once for its caller and for the reads of the branch.
+- Nothing else: the same answers and refusals, the same fetches, and no stored
+  form changes.
+
+Why: a page composed of views should not cost more than the same page made of
+nested displays, or nobody can compose one.
+
 ### A page that is opened again reads none of its stored rules anew
 
 [#2858](https://github.com/dialog-db/dialog-db/pull/2858), for [#2856](https://github.com/dialog-db/dialog-db/issues/2856).
@@ -357,8 +383,9 @@ What this changes for you:
   twelve that are not, 2,000 things take 7 where they took 42.
 - A view that names one thing and reads lists of it, each of which holds rows of
   many others, looks up its own rows, as it did: a page of a title and three
-  lists is drawn first after 3 waves of one block each. Where the first read
-  finds more than 16 rows, the choice between a merge and lookups is weighed.
+  lists is drawn first after 3 waves of one block each. So does one that names
+  more things, up to 256, where a list holds more than 20 times as many rows:
+  24 things with five lists of 12,000 rows take 2 waves and 17 fetches.
 - Two reads of one thing alone take the waves they did. Where few of the things
   have the second, that is more than with something computed beside them: 7
   waves for 2,000 things of which 40 do, against 4.
