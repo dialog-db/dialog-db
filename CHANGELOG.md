@@ -1109,7 +1109,7 @@ written, and a set was the one collection that was not.
 
 ### A set after `...` gives its members to a tuple, and to another set
 
-[#NNNN](https://github.com/dialog-db/dialog-db/pull/NNNN)
+[#2889](https://github.com/dialog-db/dialog-db/pull/2889)
 
 `...` takes one collection, and a set is one wherever it comes from. So
 `[9 ... ?set]`, where a condition read `?set`, is `9` and then the members of the
