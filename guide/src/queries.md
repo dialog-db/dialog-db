@@ -112,17 +112,18 @@ A star asks for every value:
 
 `(select (item:2 :grocery/tag ?tag))`, without the star, gives one of the two, the last written.
 
-Between one and all, a `select` can pick by rank. `(max ?x)` in the place of the value takes the greatest of an entity's values and `(min ?x)` the least:
+Between one and all, a `select` can pick by rank. `(max ?x)` in what it answers takes the greatest of the values its conditions find and `(min ?x)` the least:
 
 ```clj
-(select (item:2 :grocery/tag* (max ?tag)))
+(select {:tag (max ?tag)}
+  (item:2 :grocery/tag* ?tag))
 ```
 
 ```clj
-(item:2 :grocery/tag* "breakfast")
+{:tag "breakfast"}
 ```
 
-The relation keeps every fact, and the read says which one it wants. [When Both Change Something](./converging.md#how-many) uses this for an amount two people both have a say in.
+The relation keeps every fact, and the `select` says which value it wants. [When Both Change Something](./converging.md#how-many) uses this for an amount two people both have a say in.
 
 A number is compared the way the relation's type reads it (see [Facts](./facts.md#numbers)). A question for a quantity of `2` through a relation whose concept says `natural` also finds a stored `2.5`, because that is what a reader of the relation sees there.
 

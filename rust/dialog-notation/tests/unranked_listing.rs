@@ -55,7 +55,6 @@ fn checked(document: &str) -> Result<(Vec<Error>, bool)> {
 fn it_refuses_the_greatest_of_a_listings_cases() -> Result<()> {
     for word in ["max", "min"] {
         for form in [
-            "(select (?t :t/level* (max ?p)))",
             "(select {:t ?t :p ?p} (?t :o/any* ?p) (?t :t/level* ?p-each) (?p = (max ?p-each)))",
             "(select {:t ?t :any (max ?p)} (?t :t/level* ?p))",
             "(rule (deduce (?t :o/any* ?p)) (?t :t/level* ?p-each) (?p = (max ?p-each)))",
@@ -87,7 +86,7 @@ fn it_refuses_the_greatest_of_a_listings_cases() -> Result<()> {
             assert!(!kept, "{form}");
         }
     }
-    let (refused, _) = checked("(select (?t :t/level* (max ?p)))")?;
+    let (refused, _) = checked("(select {:t ?t :p (max ?p)} (?t :t/level* ?p))")?;
     let said = refused[0].to_string();
     assert!(said.contains("#[:low :mid :high]"), "{said}");
     assert!(said.contains("{:rank (max ?rank) :state ?p}"), "{said}");
@@ -101,8 +100,8 @@ async fn it_refuses_the_greatest_case_of_a_stored_claim() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     notebook.submit(CLAIMS).await?;
     for (select, listed) in [
-        ("(select (?t :t/level* (max ?p)))", true),
-        ("(select (?t :t/size* (max ?n)))", false),
+        ("(select {:t ?t :p (max ?p)} (?t :t/level* ?p))", true),
+        ("(select {:t ?t :n (max ?n)} (?t :t/size* ?n))", false),
     ] {
         let fresh = Analyzer::new()?;
         let checked = check_on(&fresh, &notebook.branch, select, &notebook.operator).await?;
@@ -123,9 +122,9 @@ async fn it_refuses_the_greatest_case_of_a_stored_claim() -> Result<()> {
 #[dialog_common::test]
 fn it_takes_the_greatest_of_what_has_an_order() -> Result<()> {
     for form in [
-        "(select (?t :t/size* (max ?n)))",
-        "(select (?t :t/any* (max ?e)))",
-        "(select (?t :t/only* (max ?p)))",
+        "(select {:t ?t :n (max ?n)} (?t :t/size* ?n))",
+        "(select {:t ?t :e (max ?e)} (?t :t/any* ?e))",
+        "(select {:t ?t :p (max ?p)} (?t :t/only* ?p))",
         "(select (?t :t/level* ?p))",
         "(select {:t ?t :p ?p} (?t :t/level* ?p) (?t :t/size* ?n-each) (?n = (max ?n-each)))",
         "(rule (deduce (?t :o/pick {:v (max ?n)})) (?t :t/size* ?n) (?t :t/level* ?p))",

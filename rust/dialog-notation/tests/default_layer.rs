@@ -382,12 +382,12 @@ async fn it_folds_what_the_primary_holds_where_a_direct_read_names_no_layer() ->
         .await?;
     for (select, expected) in [
         (
-            "(select (?t :todo/tag* (distinct ?g)))",
-            r#"(todo:1 :todo/tag* #{"mtag"})"#,
+            "(select {:t ?t :g (distinct ?g)} (?t :todo/tag* _) (?t :todo/tag* ?g))",
+            r#"{:t todo:1 :g #{"mtag"}}"#,
         ),
         (
-            "(select (?t :todo/tag* (count ?n)))",
-            "(todo:1 :todo/tag* 1)",
+            "(select {:t ?t :n (count ?g)} (?t :todo/tag* _) (?t :todo/tag* ?g))",
+            "{:t todo:1 :n 1}",
         ),
     ] {
         let rows = notebook.submit(&format!("{tags} {select}")).await?.0;

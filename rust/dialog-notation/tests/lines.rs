@@ -67,8 +67,8 @@ async fn it_derives_a_domain_through_a_line() -> Result<()> {
     Ok(())
 }
 
-/// An elector on a deduced relation's value is written in the read's
-/// term, `(max ?n)` and `(min ?n)`.
+/// The greatest and the least of a deduced relation's values are gathered as
+/// those of a stored one are.
 #[dialog_common::test]
 async fn it_elects_a_derived_attributes_value_as_a_line_does() -> Result<()> {
     let mut notebook = Notebook::open().await?;
@@ -85,12 +85,20 @@ async fn it_elects_a_derived_attributes_value_as_a_line_does() -> Result<()> {
         )
         .await?;
     assert_eq!(
-        report(&mut notebook, "(select (?l :list/size* (max ?n)))").await?,
-        vec!["(list:home :list/size* 7)"]
+        report(
+            &mut notebook,
+            "(select {:l ?l :n ?n} (?l :list/size* ?each) (?n = (max ?each)))"
+        )
+        .await?,
+        vec!["{:l list:home :n 7}"]
     );
     assert_eq!(
-        report(&mut notebook, "(select (?l :list/size* (min ?n)))").await?,
-        vec!["(list:home :list/size* 3)"]
+        report(
+            &mut notebook,
+            "(select {:l ?l :n ?n} (?l :list/size* ?each) (?n = (min ?each)))"
+        )
+        .await?,
+        vec!["{:l list:home :n 3}"]
     );
     Ok(())
 }
@@ -143,8 +151,12 @@ async fn it_elects_a_derived_attributes_cases_by_their_listing() -> Result<()> {
         )
         .await?;
     assert_eq!(
-        report(&mut notebook, "(select (?l :list/state* (max ?s)))").await?,
-        vec!["(list:home :list/state* :done)"]
+        report(
+            &mut notebook,
+            "(select {:l ?l :s ?s} (?l :list/state* ?each) (?s = (max ?each)))"
+        )
+        .await?,
+        vec!["{:l list:home :s :done}"]
     );
     Ok(())
 }

@@ -208,6 +208,29 @@ Only a program that uses the Rust API meets these:
 - A premise read as a whole number or a decimal, `uint` with `decimal`, gives a
   stored 1.5 as 1 ([#1844](https://github.com/dialog-db/dialog-db/issues/1844)).
 
+### A count, a set, a `max` or a `min` stands in no fact that is read
+
+[#PR](https://github.com/dialog-db/dialog-db/pull/PR)
+
+`(select (item:2 :grocery/tag* (max ?tag)))` answered the greatest tag, and
+`count` there answered a fact nobody stored, `(item:2 :grocery/tag* 2)`. A rule
+refused the same words unless the fact said two things, where `max` was taken.
+They mean one thing everywhere now: they gather in what a rule concludes or a
+`select` answers, and after `=`.
+
+What this changes for you:
+
+- A fact that is read with `(count ?n)`, `(distinct ?n)`, `(max ?n)` or
+  `(min ?n)` in it is refused, `Error::GatherInFact`, in a `select`, a rule and a
+  view. The message shows what to write in its place:
+  `(select {:tag (max ?tag)} (item:2 :grocery/tag* ?tag))`, or among the
+  conditions of a rule `(?p :post/tag* ?each) (?last = (max ?each))`.
+- The answer of such a `select` is a record, and no longer a fact.
+
+Nothing stored changes, and a stored rule runs as it did.
+
+Why: a fact says a value, and what is gathered is a value of no fact.
+
 ### A large rule is prepared in time that grows with its size
 
 [#2862](https://github.com/dialog-db/dialog-db/pull/2862)

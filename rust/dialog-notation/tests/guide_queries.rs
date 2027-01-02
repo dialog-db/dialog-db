@@ -167,8 +167,12 @@ async fn it_reads_one_value_every_value_or_the_greatest() -> Result<()> {
         [r#"(item:2 :grocery/tag "baking")"#]
     );
     assert_eq!(
-        run(&mut notebook, "(select (item:2 :grocery/tag* (max ?tag)))").await?,
-        [r#"(item:2 :grocery/tag* "breakfast")"#]
+        run(
+            &mut notebook,
+            "(select {:tag (max ?tag)} (item:2 :grocery/tag* ?tag))"
+        )
+        .await?,
+        [r#"{:tag "breakfast"}"#]
     );
     Ok(())
 }

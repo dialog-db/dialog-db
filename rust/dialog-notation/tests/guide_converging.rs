@@ -183,19 +183,19 @@ async fn it_keeps_both_amounts_and_picks_the_greatest() -> Result<()> {
         both(
             &mut bob,
             &mut alice,
-            "(select (item:3 :grocery/want* (max ?n)))"
+            "(select {:want (max ?n)} (item:3 :grocery/want* ?n))"
         )
         .await?,
-        ["(item:3 :grocery/want* 3)"]
+        ["{:want 3}"]
     );
     assert_eq!(
         both(
             &mut bob,
             &mut alice,
-            "(select (item:3 :grocery/want* (min ?n)))"
+            "(select {:want (min ?n)} (item:3 :grocery/want* ?n))"
         )
         .await?,
-        ["(item:3 :grocery/want* 2)"]
+        ["{:want 2}"]
     );
     assert_eq!(
         both(&mut bob, &mut alice, "(select (item:3 :grocery/amount ?n))").await?,
