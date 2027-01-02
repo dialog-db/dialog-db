@@ -296,7 +296,7 @@ async fn it_answers_selects_of_one_fold_side_by_side() -> Result<()> {
     let one =
         "(query (deduce (my:row :my/row* {:t ?t :m (max ?v)})) (?t :c/v* ?v) (?t :c/name ?n))";
     let alone = notebook.submit(one).await?.0;
-    assert_eq!(alone, ["{:t c:1 :m 5}", "{:t c:2 :m 7}"]);
+    assert_eq!(alone, ["{:m 5 :t c:1}", "{:m 7 :t c:2}"]);
     for (form, premises) in [(
         "(query (deduce (my:row :my/row* {:t ?t :m (max ?v)})) %)",
         &["(?t :c/v* ?v)", "(?t :c/name ?n)"],
@@ -315,10 +315,10 @@ async fn it_answers_selects_of_one_fold_side_by_side() -> Result<()> {
     assert_eq!(
         both,
         [
-            "{:s c:1 :m 5}",
-            "{:s c:2 :m 7}",
-            "{:t c:1 :m 5}",
-            "{:t c:2 :m 7}"
+            "{:m 5 :s c:1}",
+            "{:m 7 :s c:2}",
+            "{:m 5 :t c:1}",
+            "{:m 7 :t c:2}"
         ],
         "each select is answered"
     );
@@ -338,7 +338,7 @@ async fn it_answers_each_select_of_two_names() -> Result<()> {
         (
             "(query (deduce (my:row :my/row* {:t ?t :m (max ?v)})) (?t :c/v* ?v))",
             "(query (deduce (my:row :my/row* {:t ?t :again (max ?v)})) (?t :c/v* ?v))",
-            vec!["{:t c:1 :m 5}", "{:t c:2 :m 7}"],
+            vec!["{:m 5 :t c:1}", "{:m 7 :t c:2}"],
         ),
         (
             "(?t :out/m ?v)",
@@ -402,15 +402,15 @@ async fn it_keeps_subscriptions_of_one_fold_side_by_side() -> Result<()> {
     let mut first = live.standing(&one)?;
     let mut second = live.standing(&two)?;
     let mut third = live.standing(&least)?;
-    let greatest = ["{:t c:1 :m 5}", "{:t c:2 :m 7}"];
+    let greatest = ["{:m 5 :t c:1}", "{:m 7 :t c:2}"];
     assert_eq!(polled(&mut first, &env).await?, greatest);
     assert_eq!(polled(&mut second, &env).await?, greatest);
     assert_eq!(
         polled(&mut third, &env).await?,
-        ["{:t c:1 :m 3}", "{:t c:2 :m 7}"]
+        ["{:m 3 :t c:1}", "{:m 7 :t c:2}"]
     );
     notebook.submit("(assert (c:2 :c/v* 9))").await?;
-    let greatest = ["{:t c:1 :m 5}", "{:t c:2 :m 9}"];
+    let greatest = ["{:m 5 :t c:1}", "{:m 9 :t c:2}"];
     assert_eq!(polled(&mut first, &env).await?, greatest);
     assert_eq!(polled(&mut second, &env).await?, greatest);
     drop(first);
@@ -418,11 +418,11 @@ async fn it_keeps_subscriptions_of_one_fold_side_by_side() -> Result<()> {
     notebook.submit("(assert (c:1 :c/v* 11))").await?;
     assert_eq!(
         polled(&mut second, &env).await?,
-        ["{:t c:1 :m 11}", "{:t c:2 :m 9}"]
+        ["{:m 11 :t c:1}", "{:m 9 :t c:2}"]
     );
     assert_eq!(
         polled(&mut third, &env).await?,
-        ["{:t c:1 :m 1}", "{:t c:2 :m 7}"]
+        ["{:m 1 :t c:1}", "{:m 7 :t c:2}"]
     );
     Ok(())
 }

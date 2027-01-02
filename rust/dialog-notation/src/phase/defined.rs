@@ -676,6 +676,9 @@ fn is_mark(value: &Value) -> bool {
 }
 
 fn unsaid(node: &Syntax) -> Error {
+    if let Syntax::Reference(name) = node {
+        return Error::Unquoted(name.clone());
+    }
     Error::Refused(format!("{node} has no place in a definition"))
 }
 

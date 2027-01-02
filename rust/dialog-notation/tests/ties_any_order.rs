@@ -935,7 +935,7 @@ fn it_gives_one_verdict_of_a_number_read_as_two_types() -> Result<()> {
     assert_eq!(said.len(), 1, "{said:#?}");
     assert!(
         said.iter()
-            .all(|said| said.contains("([?a 1] math-sum ?b) reads 1.5 as integer")),
+            .all(|said| said.contains("([?a 1] math-sum 1.5) reads 1.5 as integer")),
         "{said:?}"
     );
 
@@ -990,7 +990,7 @@ fn it_names_a_variable_called_as_a_column_is() -> Result<()> {
     assert_eq!(said.len(), 1, "{said:#?}");
     assert!(
         said.iter()
-            .all(|said| said.contains("([?c0 1] math-sum ?c3) reads 1.5 as integer")),
+            .all(|said| said.contains("([?c0 1] math-sum 1.5) reads 1.5 as integer")),
         "{said:?}"
     );
     Ok(())

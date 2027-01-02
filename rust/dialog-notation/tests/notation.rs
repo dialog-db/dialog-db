@@ -454,7 +454,7 @@ async fn it_compares_with_equality_and_inequality() -> Result<()> {
                (unless (?l = ?r)))"
         )
         .await?,
-        vec![r#"{:p pair:2 :l "a"}"#]
+        vec![r#"{:l "a" :p pair:2}"#]
     );
     Ok(())
 }
@@ -2190,7 +2190,7 @@ async fn it_joins_the_reads_a_concept_holds_and_negates_them_as_one() -> Result<
                    (unless (?p :person/author* _)))"
         )
         .await?,
-        vec![r#"{:p person:bob :n "Bob"}"#]
+        vec![r#"{:n "Bob" :p person:bob}"#]
     );
     // What must not hold may stand anywhere among the premises: before
     // the read it excludes from, it is the same rule.
@@ -2202,7 +2202,7 @@ async fn it_joins_the_reads_a_concept_holds_and_negates_them_as_one() -> Result<
                (?p :person/name* ?n))"
         )
         .await?,
-        vec![r#"{:p person:bob :n "Bob"}"#]
+        vec![r#"{:n "Bob" :p person:bob}"#]
     );
     Ok(())
 }
@@ -2278,7 +2278,7 @@ async fn it_says_where_a_warning_and_a_refusal_are() -> Result<()> {
         .await
         .expect_err("the compiler has no counterpart for it");
     assert!(
-        refused.to_string().contains("line 3, column 32"),
+        refused.to_string().contains("line 3, column 58"),
         "{refused:#}"
     );
     assert!(matches!(
@@ -3101,7 +3101,7 @@ async fn it_reads_the_tree_syntax_read_gives_as_the_quoted_form() -> Result<()> 
                  ({:text "(?t :todo/title \"x\")"} syntax-read {:tree ?f :at ?a}))"#
         )
         .await?,
-        vec!["{:n note:1 :a 0}"]
+        vec!["{:a 0 :n note:1}"]
     );
     Ok(())
 }
@@ -4259,15 +4259,15 @@ async fn it_folds_a_selects_rows_by_a_max_in_its_head() -> Result<()> {
     for (select, answers) in [
         (
             "(query (deduce (my:row :my/row* {:t ?t :m (max ?v)})) (?t :c/v* ?v))",
-            vec!["{:t c:1 :m 3}", "{:t c:2 :m 7}"],
+            vec!["{:m 3 :t c:1}", "{:m 7 :t c:2}"],
         ),
         (
             "(query (deduce (my:row :my/row* {:t ?t :m (min ?v)})) (?t :c/v* ?v))",
-            vec!["{:t c:1 :m -5}", "{:t c:2 :m 7}"],
+            vec!["{:m -5 :t c:1}", "{:m 7 :t c:2}"],
         ),
         (
             "(query (deduce (my:row :my/row* {:t ?t :m (max ?v)})) (?t :c/v* ?v) (?t :c/name _))",
-            vec!["{:t c:1 :m 3}"],
+            vec!["{:m 3 :t c:1}"],
         ),
         (
             "(query (deduce (my:row :my/row* {:m (max ?v)})) (c:1 :c/v* ?v))",
@@ -4276,11 +4276,11 @@ async fn it_folds_a_selects_rows_by_a_max_in_its_head() -> Result<()> {
         // The author's own `?s`, a name the lowering's templates use too.
         (
             "(query (deduce (my:row :my/row* {:t ?t :m (max ?s)})) (?t :c/v* ?s))",
-            vec!["{:t c:1 :m 3}", "{:t c:2 :m 7}"],
+            vec!["{:m 3 :t c:1}", "{:m 7 :t c:2}"],
         ),
         (
             "(query (deduce (my:row :my/row* {:o ?o :m (max ?v)})) (?o :c/v* ?v))",
-            vec!["{:o c:1 :m 3}", "{:o c:2 :m 7}"],
+            vec!["{:m 3 :o c:1}", "{:m 7 :o c:2}"],
         ),
         // A comparison makes nothing: the head elects what the rows read.
         (
@@ -4295,7 +4295,7 @@ async fn it_folds_a_selects_rows_by_a_max_in_its_head() -> Result<()> {
         // A value a formula makes is a value a premise binds.
         (
             "(query (deduce (my:row :my/row* {:t ?t :m (max ?n)})) (?t :c/v* ?x) ([?x 1] math-sum ?n))",
-            vec!["{:t c:1 :m 4}", "{:t c:2 :m 8}"],
+            vec!["{:m 4 :t c:1}", "{:m 8 :t c:2}"],
         ),
         (
             "(?t :c/v* (max ?v))",
@@ -4306,7 +4306,7 @@ async fn it_folds_a_selects_rows_by_a_max_in_its_head() -> Result<()> {
         (
             "(query (deduce (my:row :my/row* {:t ?t :m (max ?v)})) (?t :c/v* ?v))
              (query (deduce (my:row :my/row* {:t ?t :m (max ?v)})) (?t :c/v* ?v))",
-            vec!["{:t c:1 :m 3}", "{:t c:2 :m 7}"],
+            vec!["{:m 3 :t c:1}", "{:m 7 :t c:2}"],
         ),
         // A concept over a declared claim reads as the claim says: its
         // read folds, whichever document defines it.
@@ -4315,7 +4315,7 @@ async fn it_folds_a_selects_rows_by_a_max_in_its_head() -> Result<()> {
              (rule (deduce (?x :k/d {:a ?n})) (?x :c/name ?n))
              (concept :out/t :the xyz.out/t :as text)
              (query (deduce (my:row :my/row* {:t ?t :m (max ?v)})) (?t :k/d {:a ?v}))",
-            vec![r#"{:t c:1 :m "one"}"#, r#"{:t c:3 :m "three"}"#],
+            vec![r#"{:m "one" :t c:1}"#, r#"{:m "three" :t c:3}"#],
         ),
         // A formula reading `?v` leaves the rows as they are.
         (
@@ -4325,7 +4325,7 @@ async fn it_folds_a_selects_rows_by_a_max_in_its_head() -> Result<()> {
         // A head has no type of its own: a value read of `any` is shown.
         (
             "(query (deduce (my:row :my/row* {:t ?t :m (max ?v)})) (?t :c/a ?v))",
-            vec![r#"{:t c:1 :m "txt"}"#, "{:t c:2 :m 4}"],
+            vec![r#"{:m "txt" :t c:1}"#, "{:m 4 :t c:2}"],
         ),
     ] {
         assert_eq!(report(&mut notebook, select).await?, answers, "{select}");
@@ -4347,7 +4347,7 @@ async fn it_folds_a_selects_rows_by_a_max_in_its_head() -> Result<()> {
         .ok_or_else(|| anyhow::anyhow!("the write moved the select"))?;
     let mut answers: Vec<String> = answers.iter().map(row::value).collect();
     answers.sort();
-    assert_eq!(answers, ["{:t c:1 :m 3}", "{:t c:2 :m 9}"]);
+    assert_eq!(answers, ["{:m 3 :t c:1}", "{:m 9 :t c:2}"]);
     Ok(())
 }
 
@@ -4439,7 +4439,7 @@ async fn it_folds_what_a_claimed_concept_concludes() -> Result<()> {
     for (select, answered) in [
         (
             "(query (deduce (my:row :my/row* {:t ?t :m (max ?v)})) (?t :k/w* ?v))",
-            "{:t c:1 :m 3}",
+            "{:m 3 :t c:1}",
         ),
         (
             "(query (deduce (my:row :my/row* {:t ?t :z (max ?v)})) (?t :c/v* ?v))",
@@ -4484,14 +4484,14 @@ async fn it_folds_a_selects_head_in_the_layer_its_premises_read() -> Result<()> 
             "(query (deduce (my:row :my/row* {:t ?t :m (max ?v)})) (?t :c/v* ?v))"
         )
         .await?,
-        vec!["{:t c:1 :m 3}"],
+        vec!["{:m 3 :t c:1}"],
         "the head fold folds what the premises read"
     );
     let session =
         "(query (deduce (my:row :my/row* {:t ?t :m (max ?v)})) (?t :c/v* ?v :in :session))";
     assert_eq!(
         report(&mut notebook, session).await?,
-        vec!["{:t c:1 :m 100}", "{:t c:2 :m 9}"],
+        vec!["{:m 100 :t c:1}", "{:m 9 :t c:2}"],
         "one whose premise names a layer folds what is in it"
     );
     Ok(())
@@ -4535,7 +4535,7 @@ async fn it_folds_a_selects_head_by_a_claim_a_rule_about_syntax_declares() -> Re
             .await?;
             assert_eq!(
                 folded.map_err(|error| anyhow::anyhow!("{other}, split {split}: {error}"))?,
-                vec!["{:t c:1 :c 1}", "{:t c:2 :c 2}"],
+                vec!["{:c 1 :t c:1}", "{:c 2 :t c:2}"],
                 "{other}, split {split}"
             );
         }
@@ -4563,7 +4563,7 @@ async fn it_folds_a_selects_head_by_a_claim_a_rule_about_syntax_declares() -> Re
             };
             assert_eq!(
                 rows,
-                ["{:t c:1 :c 1}", "{:t c:2 :c 2}"],
+                ["{:c 1 :t c:1}", "{:c 2 :t c:2}"],
                 "{other}, split {split}"
             );
         }
@@ -4620,7 +4620,7 @@ async fn it_folds_a_selects_head_past_a_peers_fact_of_its_fold() -> Result<()> {
     notebook.branch.refresh(&notebook.operator).await?;
     assert_eq!(
         report(&mut notebook, select).await?,
-        vec!["{:t c:1 :m 3}", "{:t c:2 :m 7}"],
+        vec!["{:m 3 :t c:1}", "{:m 7 :t c:2}"],
         "the peer's fact under {attribute} is no row of the fold"
     );
     assert_eq!(

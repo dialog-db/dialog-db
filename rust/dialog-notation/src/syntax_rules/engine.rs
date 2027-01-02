@@ -2868,9 +2868,10 @@ impl Rules {
             .expect("a site is a part of its form")
             .clone();
         named_apart(&mut made, || walk.tag(written, &place, count))?;
-        // A select is compiled as it is written, a fact of several relations
-        // whole, and no set stands in one for its facts.
-        if walk.forms[within].applies() == Some(ASK)
+        // A fact asked for by itself is compiled as it is written, one of
+        // several relations whole, and no set stands for its facts: also where
+        // the whole form is a macro's use, which asks what it comes to.
+        if (path.is_empty() || walk.forms[within].applies() == Some(ASK))
             && let Some(fact) = phase::read::one_fact(&made)
         {
             made = fact;

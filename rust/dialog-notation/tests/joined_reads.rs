@@ -157,18 +157,18 @@ fn it_refuses_one_value_read_as_two_types_no_value_is_at_the_check() -> Result<(
     Ok(())
 }
 
-/// Two reads of one value in one fact of several relations are named as
-/// that fact's. (A rule's premises are one relation each by the time it
-/// is checked, so there each relation is named as its own premise.)
+/// Two reads of one value in one fact of several relations are each named as a
+/// fact of their own: a query's premises, as a rule's, are one relation each by
+/// the time they are checked.
 #[dialog_common::test]
-fn it_names_two_reads_of_one_fact_as_its_own() -> Result<()> {
+fn it_names_two_reads_of_one_fact_as_two() -> Result<()> {
     let refused = refusals(
         "(query (deduce (my:row :my/row* {:p ?p :x ?x})) (?p :a/n ?x :a/t ?x) (?q :a/b ?b))",
     )?;
     assert!(
         matches!(
             refused.as_slice(),
-            [Error::Refused(why)] if why.contains("reads ?x as text and as natural")
+            [Error::Refused(why)] if why.contains("(?p :a/t ?x) reads ?x as text, and (?p :a/n ?x) reads it as natural")
         ),
         "{refused:?}"
     );
@@ -405,7 +405,7 @@ async fn it_reports_the_record_its_first_read_takes_apart_beside_other_premises(
         // subject's too.
         (
             "(query (deduce (my:row :my/row* {:p ?p :k ?k})) (?p :a/rec {:k ?k}) (?q :a/rec {:k ?k}))",
-            vec!["{:p z:1 :k 1}".to_string(), "{:p z:2 :k 1}".to_string()],
+            vec!["{:k 1 :p z:1}".to_string(), "{:k 1 :p z:2}".to_string()],
         ),
         // The other order, which answered before.
         (
@@ -562,7 +562,7 @@ fn it_says_what_each_side_of_a_comparison_is() -> Result<()> {
         (
             "(?p :a/t ?x) (?y = 3) (?x < ?y)",
             "?x is a text",
-            "?y is a number",
+            "3 is a number",
         ),
         (
             "(?p :a/t ?x) ({:of ?x} text-length ?y) (?x < ?y)",

@@ -38,6 +38,16 @@ const CLAIMS: &str = r#"
 /// document writes it no more than the case.
 const BESIDE: &str = r#"(assert (todo:9 :todo/title "beside"))"#;
 
+/// Whether `refusal` says that `form`, as it stands or as a premise, is nothing
+/// the notation has.
+fn is_none(refusal: &Error, form: &str) -> bool {
+    match refusal {
+        Error::Unknown(said) => said == form,
+        Error::Refused(why) => why.starts_with(&format!("{form} is no fact, formula")),
+        _ => false,
+    }
+}
+
 /// The first refusal of `case`, checked after `CLAIMS`, and submitted to
 /// a branch holding `CLAIMS` beside `BESIDE`; `written`, a select of
 /// what the case would write were it accepted, answers nothing after,
@@ -89,7 +99,7 @@ async fn it_refuses_the_older_concept_head_and_its_reads_and_writes() -> Result<
     ] {
         let refusal = refused(case, TITLES).await?;
         assert!(
-            matches!(&refusal, Error::Unknown(form) if form == unknown),
+            is_none(&refusal, unknown),
             "{case}: {refusal:?}"
         );
     }
@@ -141,7 +151,7 @@ async fn it_refuses_the_labelled_attribute_line() -> Result<()> {
     ] {
         let refusal = refused(case, TITLES).await?;
         assert!(
-            matches!(&refusal, Error::Unknown(form) if form == unknown),
+            is_none(&refusal, unknown),
             "{case}: {refusal:?}"
         );
     }
@@ -258,7 +268,7 @@ async fn it_refuses_prefix_formulas_and_unequal() -> Result<()> {
         );
         let refusal = refused(&case, TITLES).await?;
         assert!(
-            matches!(&refusal, Error::Unknown(form) if form == formula),
+            is_none(&refusal, formula),
             "{case}: {refusal:?}"
         );
     }
@@ -300,7 +310,7 @@ async fn it_refuses_the_labelled_position() -> Result<()> {
     )
     .await?;
     assert!(
-        matches!(&refusal, Error::Unknown(form) if form == formula),
+        is_none(&refusal, formula),
         "{refusal:?}"
     );
     Ok(())
@@ -316,7 +326,7 @@ async fn it_refuses_id() -> Result<()> {
     )
     .await?;
     assert!(
-        matches!(&refusal, Error::Unknown(form) if form == formula),
+        is_none(&refusal, formula),
         "{refusal:?}"
     );
     Ok(())
@@ -372,7 +382,7 @@ async fn it_refuses_a_labelled_supplied_formula() -> Result<()> {
     )
     .await?;
     assert!(
-        matches!(&refusal, Error::Unknown(form) if form == "(syntax-read {:at 0 :text ?s :tree ?f})"),
+        is_none(&refusal, "(syntax-read {:at 0 :text ?s :tree ?f})"),
         "{refusal:?}"
     );
     let checked = check(

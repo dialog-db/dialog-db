@@ -138,8 +138,8 @@ async fn a_question_with_two_expansions_asks_both() -> Result<()> {
     let answers: Vec<String> = answers.into_iter().flatten().collect();
     let expected = [
         "(t:1 :todo/done true)",
-        "(t:3 :todo/done true)",
         "(t:2 :todo/dropped true)",
+        "(t:3 :todo/done true)",
         "(t:3 :todo/dropped true)",
     ];
     assert_eq!(answers, expected);
@@ -199,11 +199,11 @@ async fn each_expansion_reads_through_its_own_type() -> Result<()> {
     for (ask, rows) in [
         (
             "(query (deduce (my:row :my/row* {:t ?t :n ?n})) (?t :todo/exact ?n) (app/sized ?t ?n))",
-            ["{:t t:1 :n 4.3}", "{:t t:2 :n 5}"],
+            ["{:n 4.3 :t t:1}", "{:n 5 :t t:2}"],
         ),
         (
             "(query (deduce (my:row :my/row* {:t ?t :n ?n})) (?t :todo/size ?n) (app/sized ?t ?n))",
-            ["{:t t:1 :n 4}", "{:t t:2 :n 5}"],
+            ["{:n 4 :t t:1}", "{:n 5 :t t:2}"],
         ),
     ] {
         assert_eq!(asked(ask).await?.0, [rows], "{ask}");
@@ -217,19 +217,19 @@ async fn the_rows_of_a_wider_pattern_are_given_once() -> Result<()> {
     for (ask, rows) in [
         (
             "(query (deduce (my:row :my/row* {:t ?t :x ?x :n ?n})) (?t :todo/title ?x :todo/size ?n) (app/over ?t))",
-            [r#"{:t t:1 :x "one" :n 4}"#, r#"{:t t:2 :x "two" :n 5}"#].as_slice(),
+            [r#"{:n 4 :t t:1 :x "one"}"#, r#"{:n 5 :t t:2 :x "two"}"#].as_slice(),
         ),
         (
             "(query (deduce (my:row :my/row* {:t ?t :g ?g})) (?t :todo/tag* ?g) (app/over ?t))",
             &[
-                r#"{:t t:1 :g "a"}"#,
-                r#"{:t t:1 :g "b"}"#,
-                r#"{:t t:2 :g "a"}"#,
+                r#"{:g "a" :t t:1}"#,
+                r#"{:g "b" :t t:1}"#,
+                r#"{:g "a" :t t:2}"#,
             ],
         ),
         (
             "(query (deduce (my:row :my/row* {:t ?t :n ?n})) (?t :todo/title _) (?t :todo/tag* ?g) (?n = (count ?g)) (?n < 9) (app/over ?t))",
-            &["{:t t:1 :n 2}", "{:t t:2 :n 1}", "{:t t:3 :n 0}"],
+            &["{:n 2 :t t:1}", "{:n 1 :t t:2}", "{:n 0 :t t:3}"],
         ),
     ] {
         assert_eq!(asked(ask).await?.0, [rows], "{ask}");
@@ -278,7 +278,7 @@ async fn a_pattern_takes_one_form() -> Result<()> {
     for (ask, why) in [
         (
             "(?t :todo/title (app/over ?t))",
-            "it is what the select answers",
+            "it is what is asked",
         ),
         (
             "(query (deduce (my:row :my/row* {:t ?t :most (max ?n)})) (?t :todo/size ?n) (app/over ?t))",

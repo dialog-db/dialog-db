@@ -94,7 +94,7 @@ impl<'a, E: Writer> Program<'a, E> {
         let checked = self.checked(text).await?;
         let mut rows = Vec::new();
         for form in answer(self.branch, &checked, self.env).await.forms {
-            rows.extend(form.answered?.iter().map(said));
+            rows.extend(form.answered?.iter().map(|row| row::value(said(row))));
         }
         rows.sort();
         Ok(rows)
@@ -521,7 +521,7 @@ async fn answers<E: Writer>(branch: &Branch, env: &E, case: &Case) -> Result<()>
         }
         for (standing, held) in &mut kept {
             if let Some(rows) = standing.poll(env).await? {
-                *held = rows.iter().map(said).collect::<Vec<_>>();
+                *held = rows.iter().map(row::value).collect::<Vec<_>>();
                 held.sort();
             }
             assert_eq!(*held, expected, "live: {rule} {write}");
@@ -565,13 +565,13 @@ async fn it_writes_nothing_where_the_one_value_is_missing() -> Result<()> {
         (
             "(assert (?i :item/copy %note))",
             "written",
-            r#"{:i i:1 :c "oat" :n "oat"}"#,
+            r#"{:c "oat" :i i:1 :n "oat"}"#,
         ),
         ("(retract (?i :item/note %note))", "retracted", "{:i i:1}"),
         (
             "(retract (?i :item/note %note)) (assert (?i :item/copy %note))",
             "written",
-            r#"{:i i:1 :c "oat"}"#,
+            r#"{:c "oat" :i i:1}"#,
         ),
     ] {
         let plain = format!("{GO} {})", filled(writes, false));
@@ -621,7 +621,7 @@ async fn it_runs_beside_the_rule_an_older_release_stored() -> Result<()> {
     let text = "(rule (_ :item/go! {:item ?i}) (?i :item/note (option ?note)) \
                 (assert (?i :item/copy (option ?note))) (retract (?i :item/note (option ?note))))";
     let asked = "(query (deduce (my:row :my/row* {:i ?i :c (option ?c) :n (option ?n)})) (?i :item/copy (option ?c) :item/note (option ?n)) (?i :item/name _))";
-    let done = [r#"{:i i:1 :c "oat"}"#, "{:i i:2}"];
+    let done = [r#"{:c "oat" :i i:1}"#, "{:i i:2}"];
     let old = compiled(text)?.into_iter().find_map(|step| match step {
         Step::Induce(rule) => Some(rule),
         _ => None,

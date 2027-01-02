@@ -238,7 +238,7 @@ fn it_counts_the_forms_that_have_keyword_pairs() -> Result<()> {
     // `(list ?x :by ?at)`: eight.
     assert_eq!(
         (tops, top_paired, all, paired, worded, twice),
-        (411, 198, 1492, 747, 210, 0)
+        (411, 200, 1490, 747, 210, 0)
     );
     Ok(())
 }

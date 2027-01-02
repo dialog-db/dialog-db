@@ -217,7 +217,9 @@ pub(super) fn check(value: &Syntax, premises: &[Syntax], relations: &Relations) 
 /// or a spread of rows, `... {?at ?x}`.
 fn gathers(tree: &Syntax) -> Option<&Syntax> {
     let gathers = |word: &str| GATHERS.contains(&word);
-    if crate::pattern::rest_of(tree).is_some() || tree.applies().is_some_and(gathers) {
+    // What a variable after the dots holds is there already.
+    let rows = |run: &Syntax| !matches!(run, Syntax::Variable(_));
+    if crate::pattern::rest_of(tree).is_some_and(rows) || tree.applies().is_some_and(gathers) {
         return Some(tree);
     }
     parts(tree).into_iter().find_map(self::gathers)
@@ -378,10 +380,26 @@ fn fill(head: &Syntax, held: &BTreeMap<String, Syntax>) -> Option<Syntax> {
         Syntax::Tuple(items) => {
             let mut filled = Vec::with_capacity(items.len());
             for item in items {
-                filled.extend(fill(item, held));
+                match crate::pattern::rest_of(item) {
+                    Some(run) => filled.extend(run_of(run, held)),
+                    None => filled.extend(fill(item, held)),
+                }
             }
             Some(Syntax::Tuple(filled))
         }
         other => Some(other.clone()),
+    }
+}
+
+/// What stands in place of `... run` in a head: the items of the tuple, or the
+/// members of the set, that `run` is.
+fn run_of(run: &Syntax, held: &BTreeMap<String, Syntax>) -> Vec<Syntax> {
+    match fill(run, held) {
+        Some(Syntax::Tuple(items)) => items,
+        Some(set) => {
+            let members = super::members(&set).unwrap_or_default();
+            members.into_iter().cloned().collect()
+        }
+        None => Vec::new(),
     }
 }

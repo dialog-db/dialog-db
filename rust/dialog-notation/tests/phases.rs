@@ -730,9 +730,9 @@ fn it_resolves_the_toggle_to_its_primitive_form_and_its_uses() -> Result<()> {
     assert_eq!(
         uses,
         [
-            "{:name :grocery/toggle! :refers concept:‹› :produced [:when 0]}",
-            "{:name :grocery/item :refers concept:‹› :produced [:when 1]}",
-            "{:name :grocery/done :refers concept:‹› :produced [:assert 0]}",
+            "{:name :grocery/toggle! :produced [:when 0] :refers concept:‹›}",
+            "{:name :grocery/item :produced [:when 1] :refers concept:‹›}",
+            "{:name :grocery/done :produced [:assert 0] :refers concept:‹›}",
         ]
     );
 

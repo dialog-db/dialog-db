@@ -20,6 +20,9 @@ use dialog_repository::helpers::arrive;
 mod asking;
 use asking::asking;
 
+#[path = "support/row.rs"]
+mod row;
+
 #[path = "support/session.rs"]
 mod session;
 use session::Notebook;
@@ -31,8 +34,8 @@ use spellings::orders;
 /// The subject of each row, `(x:1 :a/n 3)`'s `x:1`.
 fn subjects(rows: &[String]) -> BTreeSet<String> {
     rows.iter()
-        .filter_map(|row| row.trim_start_matches(['(', '[']).split(' ').next())
-        .map(str::to_string)
+        .map(row::value)
+        .filter_map(|row| row.trim_start_matches(['(', '[']).split(' ').next().map(str::to_string))
         .collect()
 }
 

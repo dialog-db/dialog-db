@@ -519,7 +519,7 @@ async fn it_takes_off_the_overlay_what_it_laid_when_the_last_holder_goes() -> Re
     drop(concept);
 
     let pairs = notebook.select(PAIRS)?;
-    assert!(pairs.rule.is_some(), "a select of two reads has a rule");
+    assert!(!pairs.rules().is_empty(), "a query of two reads has a rule");
     let first = live.standing(&pairs)?;
     let laid = overlay.len();
     assert!(laid > before, "a standing select lays its rule");
@@ -617,8 +617,8 @@ async fn it_keeps_a_rule_two_lives_hold_until_both_let_go() -> Result<()> {
 
 /// Laying a rule is all or nothing: a write that fails part way, after
 /// the rule and before its marks or its holder, leaves nothing laid on
-/// the overlay, and laying again afterwards works. One rule takes four
-/// writes: the rule, that it is laid, what it derives and its holder.
+/// the overlay, and laying again afterwards works. One rule takes three
+/// writes: the rule, that it is laid and its holder.
 #[dialog_common::test]
 async fn it_leaves_nothing_laid_when_laying_fails_part_way() -> Result<()> {
     let mut notebook = tasks().await?;
@@ -645,7 +645,7 @@ async fn it_leaves_nothing_laid_when_laying_fails_part_way() -> Result<()> {
             "after {writes} writes, nothing is left laid"
         );
     }
-    assert_eq!(failed_at, 3, "the fourth write is the last of the rule's");
+    assert_eq!(failed_at, 2, "the third write is the last of the rule's");
     let kept = live.standing(&pairs)?;
     assert!(overlay.len() > before);
     drop(kept);
@@ -666,9 +666,10 @@ async fn it_takes_off_a_rule_an_embedder_asserted_after_it_was_laid() -> Result<
     let live = Live::new(notebook.branch.clone());
     let pairs = notebook.select(PAIRS)?;
     let rule = pairs
-        .rule
-        .clone()
-        .ok_or_else(|| anyhow::anyhow!("a select with a rule"))?;
+        .rules()
+        .last()
+        .cloned()
+        .ok_or_else(|| anyhow::anyhow!("a query with a rule"))?;
     // Asserted after: taken off with the last holder.
     let kept = live.standing(&pairs)?;
     overlay.assert(rule.clone())?;
@@ -687,17 +688,15 @@ async fn it_takes_off_a_rule_an_embedder_asserted_after_it_was_laid() -> Result<
     Ok(())
 }
 
-/// Two selects kept on one branch whose report relations are named
+/// Two facts asked of one branch and kept, whose report relations are named
 /// alike, after two sites, are refused where the second is laid: the two
 /// would answer as one. Names are shortened until two sites meet.
 #[dialog_common::test]
 async fn it_refuses_a_report_two_sites_would_derive_alike() -> Result<()> {
     let mut notebook = tasks().await?;
     dialog_notation::name_sites_with(0);
-    let pairs = notebook.select(PAIRS);
-    let other = notebook.select(
-        "(query (deduce (my:row :my/row* {:t ?t :title ?title})) (?t :task/title ?title) (?t :task/tag* \"errand\"))",
-    );
+    let pairs = notebook.select("(?t :task/title ?title :task/tag* ?g)");
+    let other = notebook.select("(?t :task/title ?title :task/tag* \"errand\")");
     dialog_notation::name_sites_with(12);
     let (pairs, other) = (pairs?, other?);
     let live = Live::new(notebook.branch.clone());

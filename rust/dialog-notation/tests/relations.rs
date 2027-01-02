@@ -200,7 +200,7 @@ fn it_refuses_a_relation_no_claim_declares_where_it_is_written() -> Result<()> {
     let lines: Vec<&str> = text.lines().collect();
     assert_eq!(
         &lines[span.start.line as usize][span.start.column as usize..],
-        ":grocery/price ?p))"
+        ":grocery/price ?p)"
     );
     // Nor is it known from an earlier document unless it was claimed.
     assert!(matches!(

@@ -221,7 +221,7 @@ async fn it_reports_a_subject_without_the_value_that_may_be_missing() -> Result<
     for (text, expected) in [
         (
             "(query (deduce (my:row :my/row* {:p ?p :n (option ?n)})) (?p :app/nick (option ?n)) (?p :app/name _))",
-            vec!["{:p person:ada}", r#"{:p person:bob :n "B"}"#],
+            vec![r#"{:n "B" :p person:bob}"#, "{:p person:ada}"],
         ),
         ("(person:ada :app/nick (option ?n))", vec!["(person:ada)"]),
     ] {
