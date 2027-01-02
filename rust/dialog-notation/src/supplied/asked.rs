@@ -497,12 +497,9 @@ pub(crate) fn part(item: &Syntax, worded: bool) -> Result<Vec<Syntax>, Error> {
                 .collect()),
         };
     }
-    // `(unless A B)` is stored as an `unless` of each.
+    // No rule is written with several in one, so a pattern is not either.
     if matches!(operator, Syntax::Reference(word) if word == "unless") && items.len() > 1 {
-        let each = items
-            .iter()
-            .map(|held| part(&apply("unless", vec![held.clone()]), false));
-        return Ok(each.collect::<Result<Vec<_>, _>>()?.concat());
+        crate::phase::negated::one(item)?;
     }
     match items {
         [Syntax::Reference(name), fact] if Selector::of(short(name)).is_some() => {

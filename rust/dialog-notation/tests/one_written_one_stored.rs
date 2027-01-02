@@ -793,13 +793,15 @@ const CASES: &[Case] = &[
     ),
     case(
         "unless",
-        "two facts under one `unless` or one each",
+        "two facts that must not be there, in either order",
         &[
-            (V, &[B, "(unless (?t :c/s _) (?t :c/flag true))"]),
-            (V, &[B, "(unless (?t :c/flag true) (?t :c/s _))"]),
             (
                 V,
                 &[B, "(unless (?t :c/s _))", "(unless (?t :c/flag true))"],
+            ),
+            (
+                V,
+                &[B, "(unless (?t :c/flag true))", "(unless (?t :c/s _))"],
             ),
         ],
     ),
@@ -937,7 +939,7 @@ const TWO: &[(&str, &str, &str)] = &[
     (
         "not both, or neither",
         "(rule (deduce (?t :o/v ?b)) (?t :c/b ?b) (unless (?t :c/s _ :c/flag true)))",
-        "(rule (deduce (?t :o/v ?b)) (?t :c/b ?b) (unless (?t :c/s _) (?t :c/flag true)))",
+        "(rule (deduce (?t :o/v ?b)) (?t :c/b ?b) (unless (?t :c/s _)) (unless (?t :c/flag true)))",
     ),
     (
         "the memory layer, or any",
