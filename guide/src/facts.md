@@ -120,6 +120,8 @@ A variable in the form is the value it is bound to. Where a form is read, a vari
 
 A form is a list: `` `(1 2) `` is the list of `1` and `2`, and `[1 2]` is a tuple, another value. A name in a form, such as `shop/buy`, is a symbol, and needs no quote of its own there.
 
+A record and a tuple are values without a backtick, so one before them says nothing of its own. Under `any` or a record type, `` `{:name "Eggs"} `` finds what `{:name "Eggs"}` finds: every record with that name, whatever else it holds. The record alone, with nothing beside the name, is `(?item :shop/info ?all) (?all = {:name "Eggs"})`. A record inside the parentheses of a form is a part of the form and is matched whole, unless it says `... _`.
+
 After a quote, `'(shop/buy ?item)`, a variable stands for itself. An answer shows a form this way: `(note:1 :shop/request '(shop/buy item:2 2))`.
 
 ### Numbers
