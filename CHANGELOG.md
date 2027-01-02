@@ -340,6 +340,29 @@ an answer by the alphabet is nobody's.
   goes on doing so until it is applied again.
 - A rule that ranks no choice is stored as it was, under its name.
 
+### A count, a set, a `max` or a `min` stands in no fact that is read
+
+[#2892](https://github.com/dialog-db/dialog-db/pull/2892)
+
+`(select (item:2 :grocery/tag* (max ?tag)))` answered the greatest tag, and
+`count` there answered a fact nobody stored, `(item:2 :grocery/tag* 2)`. A rule
+refused the same words unless the fact said two things, where `max` was taken.
+They mean one thing everywhere now: they gather in what a rule concludes or a
+`select` answers, and after `=`.
+
+What this changes for you:
+
+- `(count ?n)`, `(distinct ?n)`, `(max ?n)` and `(min ?n)` in a fact that is
+  read are refused like any other word nobody knows there, in a `select` of one
+  fact and in a fact that says several things too. Write
+  `(select {:tag (max ?tag)} (item:2 :grocery/tag* ?tag))`, or among the
+  conditions of a rule `(?p :post/tag* ?each) (?last = (max ?each))`.
+- The answer of such a `select` is a record, and no longer a fact.
+
+Nothing stored changes, and a stored rule runs as it did.
+
+Why: a fact says a value, and what is gathered is a value of no fact.
+
 ### A view shows a `max` or a `min` of what several conditions find
 
 [#2877](https://github.com/dialog-db/dialog-db/pull/2877), for [#2876](https://github.com/dialog-db/dialog-db/issues/2876) and [#2874](https://github.com/dialog-db/dialog-db/issues/2874).
@@ -1556,6 +1579,7 @@ What this changes for you:
 Why: a variable after `...` was one collection in one place and each of several
 values in another, and a record with one entry was a list after `...` and a
 record elsewhere. The word says which it is.
+
 
 ### A macro used with a key it does not take says which key, and how to take it
 
