@@ -258,7 +258,7 @@ Why: a page composed of views should not cost more than the same page made of
 nested displays, or nobody can compose one.
 ### Breaking: a formula of two values takes a list, or names what each is
 
-[#FORMULAS](https://github.com/dialog-db/dialog-db/pull/FORMULAS).
+[#2881](https://github.com/dialog-db/dialog-db/pull/2881).
 
 The two values of a formula had other names in each: `:with`, `:subtract`,
 `:times`, `:by`, `:left :right`, `:first :second`, `:fallback`. Where the order
@@ -27958,7 +27958,7 @@ and names the rule.
   form. A migration may write such a value again, and then stores one fact more,
   `dialog.migration/written-again`, which says so to the other devices. An
   earlier build of 0.6 reads both as any other.
-- **The two values of a formula** (#FORMULAS) are stored as they are written,
+- **The two values of a formula** (#2881) are stored as they are written,
   `([?0 ?1] dialog/math-sum ?2)`. No release has stored a rule by the names
   before. A rule 0.5 stored is moved to the new spelling with the others and
   answers the same. A rule that a build of 0.6 before its release stored by the
