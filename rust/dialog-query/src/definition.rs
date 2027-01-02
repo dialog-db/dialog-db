@@ -197,16 +197,18 @@ pub enum Definition {
 
 impl PartialEq for Definition {
     fn eq(&self, other: &Self) -> bool {
-        match (self.write(), other.write()) {
-            (Ok(one), Ok(other)) => one == other,
-            // One that has no value is compared as it is held.
-            (Err(_), Err(_)) => match (self, other) {
-                (Definition::Deduce(one), Definition::Deduce(other)) => one == other,
-                (Definition::Induce(one), Definition::Induce(other)) => one == other,
+        let held_alike = match (self, other) {
+            (Definition::Deduce(one), Definition::Deduce(other)) => one == other,
+            (Definition::Induce(one), Definition::Induce(other)) => one == other,
+            _ => return false,
+        };
+        // Two held alike are written alike, and to write one takes far longer
+        // than to compare it. One that has no value is compared as it is held.
+        held_alike
+            || match (self.write(), other.write()) {
+                (Ok(one), Ok(other)) => one == other,
                 _ => false,
-            },
-            _ => false,
-        }
+            }
     }
 }
 

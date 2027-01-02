@@ -3540,14 +3540,14 @@ impl ConceptQuery {
     /// Whether `range` bounds the key of one of this read's collection
     /// fields.
     pub(crate) fn compares_key_with(&self, range: &RelativeBound) -> bool {
-        self.predicate.with().iter().any(|(name, field)| {
-            matches!(field.the(), The::Collection { .. })
-                && self
-                    .terms
-                    .get(&The::key_operand(name))
-                    .and_then(|key| key.name())
-                    .is_some_and(|key| key == range.key)
-        })
+        self.range_keys().any(|key| key == range.key)
+    }
+
+    /// The variables that hold the keys of this read's collection fields.
+    pub(crate) fn range_keys(&self) -> impl Iterator<Item = &str> {
+        let collections = (self.predicate.with().iter())
+            .filter(|(_, field)| matches!(field.the(), The::Collection { .. }));
+        collections.filter_map(|(name, _)| self.terms.get(&The::key_operand(name))?.name())
     }
 
     /// Whether a comparison of the surrounding rule with a constant ranges the
