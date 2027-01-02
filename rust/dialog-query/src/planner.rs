@@ -19,6 +19,7 @@ use order::{Costs, Order, Ordered, Taken};
 pub use plan::*;
 pub(crate) use plan::{apply_types, field_kind};
 
+use crate::Value;
 use crate::attribute::query::AttributeQuery;
 use crate::attribute::query::all::pushes_interval;
 use crate::concept::query::ConceptQuery;
@@ -701,10 +702,17 @@ fn reached(
 ///
 /// `?a = #{9 ... ?rest}` leaves the members of `?a` but the `9`. Whether
 /// `?rest` holds the `9` too, `?a` does not say, and `?b = #{8 ... ?rest}` may:
-/// it leaves a `9` that `?b` holds. So `?rest` is every member one of them
-/// leaves, the least set there is for them all, and each is then the set its
-/// parts are of that, or there is none. A set whose other side nothing else
+/// it leaves a `9` that `?b` holds. So whichever is taken apart first gives
+/// `?rest` with the `9` and without it ([`Equality::holding`]), and each of the
+/// others fits one of the two at most. That is a lookup of `?b` for each, where
+/// `?b` need not be compared with every `?a`. A constant all of them hold is in
+/// no `?rest`, which is the least there is. A set whose other side nothing else
 /// gives is made of it.
+///
+/// Each constant doubles the rows, and a member that is a variable is none to
+/// tell so. With more than [`HELD`] constants, or such a member, `?rest` is every
+/// member one of the sets leaves instead, and each is then the set its parts
+/// are of that, or there is none.
 fn share(premises: &mut Vec<Premise>, scope: &Environment) -> HashSet<String> {
     let mut added = HashSet::new();
     let mut runs = Vec::new();
@@ -735,6 +743,24 @@ fn share(premises: &mut Vec<Premise>, scope: &Environment) -> HashSet<String> {
                 Some((at, equality.clone(), equality.gives(&run, &env)))
             })
             .collect();
+        let giving: Vec<&(usize, Equality, bool)> =
+            holding.iter().filter(|(.., gives)| *gives).collect();
+        if giving.len() > 1
+            && let Some(held) = beside(&run, giving.iter().map(|(_, equality, _)| equality))
+        {
+            for ((at, equality, _), constants) in giving.into_iter().zip(held) {
+                let mut equality = equality.clone();
+                equality.holding(&run, constants);
+                premises[*at] = assert(equality);
+            }
+            for (at, equality, _) in holding.iter().filter(|(.., gives)| !gives) {
+                if let Some(made) = equality.making(&known) {
+                    premises[*at] = assert(made);
+                    premises.extend(equality.beside_sets().map(assert));
+                }
+            }
+            continue;
+        }
         let mut left: Vec<Term<Any>> = Vec::new();
         let mut taken = Vec::new();
         for (at, equality, _) in holding.iter().filter(|(.., gives)| *gives) {
@@ -776,6 +802,28 @@ fn share(premises: &mut Vec<Premise>, scope: &Environment) -> HashSet<String> {
         added.extend(names);
     }
     added
+}
+
+/// How many constants of a set [`share`] gives its rest with and without.
+const HELD: usize = 4;
+
+/// For each of `sets`, which take members into `run`, the constants written in
+/// it that `run` may hold too: those that another of them doesn't write. `None`
+/// where that isn't known, or where there are more than [`HELD`].
+fn beside<'a>(run: &str, sets: impl Iterator<Item = &'a Equality>) -> Option<Vec<Vec<Value>>> {
+    let written: Vec<Vec<Value>> = sets.map(|set| set.beside_run(run)).collect::<Option<_>>()?;
+    let holds = |set: &Vec<Value>, constant: &Value| {
+        let key = constant.identity_key();
+        set.iter().any(|other| other.identity_key() == key)
+    };
+    let held = written.iter().map(|set| {
+        let constants = set
+            .iter()
+            .filter(|constant| written.iter().any(|other| !holds(other, constant)));
+        constants.cloned().collect::<Vec<_>>()
+    });
+    let held: Vec<Vec<Value>> = held.collect();
+    held.iter().all(|set| set.len() <= HELD).then_some(held)
 }
 
 /// The equality `premise` is, where it must hold.

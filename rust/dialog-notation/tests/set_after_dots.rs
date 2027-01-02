@@ -299,6 +299,53 @@ async fn it_finds_a_tuple_in_a_set_that_is_read_too() -> Result<()> {
     Ok(())
 }
 
+/// A set in a fact under `unless` leaves out the same rows however many there
+/// are: a few are asked one by one, and many of the whole relation.
+#[dialog_common::test]
+async fn it_leaves_out_what_a_set_under_unless_finds_among_many() -> Result<()> {
+    for many in [0, 40] {
+        let mut notebook = open().await?;
+        let facts = r#"
+            (concept :l/part :the demo.l/part :as any)
+            (concept :l/all :the demo.l/all :as any)
+            (concept :l/in :the demo.l/in :as any)
+            (assert (l:1 :l/part ["b" "a" "b"])) (assert (l:2 :l/part #{"b" "a"}))
+            (assert (l:3 :l/part #{"b" 9})) (assert (l:4 :l/part ["c"])) (assert (l:5 :l/part "a"))
+            (assert (l:6 :l/part #{})) (assert (l:7 :l/part [])) (assert (l:8 :l/part [2]))
+            (assert (u:1 :l/all #{9 "a" "b"})) (assert (u:2 :l/all #{9 "b"})) (assert (u:3 :l/all #{9}))
+            (assert (u:4 :l/all #{9 2.0}))
+            (assert (u:1 :l/in {:to l:1 :of #{9 "a" "b"}})) (assert (u:2 :l/in {:to l:4 :of #{9 "b"}}))"#;
+        answers(&mut notebook, facts).await?;
+        for at in 0..many {
+            let fact = format!(r#"(assert (m:{at} :l/part ["m" {at}]))"#);
+            answers(&mut notebook, &fact).await?;
+        }
+        for (select, found) in [
+            (
+                "(select [?l] (?l :l/part ?part) (unless (_ :l/all #{9 ... ?part})))",
+                vec!["[l:4]", "[l:5]"],
+            ),
+            (
+                "(select [?l] (?l :l/part ?part) (unless (u:3 :l/all #{9 ... ?part})))",
+                vec!["[l:1]", "[l:2]", "[l:3]", "[l:4]", "[l:5]", "[l:8]"],
+            ),
+            (
+                "(select [?l] (?l :l/part ?part) (unless (_ :l/in {:to ?l :of #{9 ... ?part}})))",
+                vec![
+                    "[l:2]", "[l:3]", "[l:4]", "[l:5]", "[l:6]", "[l:7]", "[l:8]",
+                ],
+            ),
+        ] {
+            let rows = answers(&mut notebook, select).await?;
+            let (more, rows): (Vec<_>, Vec<_>) =
+                rows.into_iter().partition(|row| row.starts_with("[m:"));
+            assert_eq!(more.len(), many, "{select}");
+            assert_eq!(rows, found, "{select} beside {many}");
+        }
+    }
+    Ok(())
+}
+
 /// A rule that writes finds the tuple too, where the command that runs it
 /// names what is read and where it brings one of the two.
 #[dialog_common::test]

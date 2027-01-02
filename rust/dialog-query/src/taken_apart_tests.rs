@@ -483,11 +483,20 @@ async fn it_finds_every_set_that_shares_its_rest_with_another() -> anyhow::Resul
     let (operator, profile) = test_session_with_peer().await;
     let repo = test_repo(&operator, &profile).await;
     let branch = repo.branch("main").open().perform(&operator).await?;
+    let many: Vec<Value> = [nine()]
+        .into_iter()
+        .chain((20..25).map(Value::UnsignedInt))
+        .collect();
+    let larger: Vec<Value> = every.iter().map(|rest| with(&many, rest)).collect();
     let both: Vec<Value> = sets
         .iter()
+        .chain(&larger)
         .flat_map(|one| sets.iter().map(|other| tuple([one.clone(), other.clone()])))
         .collect();
-    store(&branch, &operator, [&sets, &both]).await?;
+    // What is no pair stands beside the pairs, where no pattern of a pair meets
+    // it.
+    let beside: Vec<Value> = both.iter().chain(&larger).cloned().collect();
+    store(&branch, &operator, [&sets, &beside]).await?;
     let source = TestEnv::new(&branch, &operator, RuleRegistry::new());
 
     for (first, second) in [
@@ -495,6 +504,8 @@ async fn it_finds_every_set_that_shares_its_rest_with_another() -> anyhow::Resul
         (vec![nine()], vec![nine()]),
         (vec![nine()], vec![]),
         (vec![nine(), eight()], vec![eight(), text("a")]),
+        // So many that the rest is not given with and without each.
+        (many.clone(), vec![eight()]),
     ] {
         let case = format!("{first:?} {second:?}");
         let (mut pairs, mut whole) = (BTreeSet::new(), BTreeSet::new());
@@ -503,8 +514,12 @@ async fn it_finds_every_set_that_shares_its_rest_with_another() -> anyhow::Resul
             pairs.insert(row(&[&one, &other]));
             whole.insert(row(&[&tuple([one, other])]));
         }
+        let of = match first.len() > 2 {
+            true => "part/is",
+            false => "all/is",
+        };
         let premises = [
-            read("all/is", "one"),
+            read(of, "one"),
             read("all/is", "other"),
             equal("one", rest_of(&first)),
             equal("other", rest_of(&second)),
@@ -523,8 +538,12 @@ async fn it_finds_every_set_that_shares_its_rest_with_another() -> anyhow::Resul
             assert_eq!(rows, whole, "{case} in one");
         }
         // With one of them read, the other is made of what it leaves.
+        let of = match first.len() > 2 {
+            true => "part/is",
+            false => "all/is",
+        };
         let premises = [
-            read("all/is", "one"),
+            read(of, "one"),
             equal("one", rest_of(&first)),
             equal("other", rest_of(&second)),
         ];
@@ -540,6 +559,28 @@ async fn it_finds_every_set_that_shares_its_rest_with_another() -> anyhow::Resul
     }
 
     // Three of them.
+    let premises = [
+        read("all/is", "one"),
+        read("all/is", "other"),
+        read("all/is", "third"),
+        equal("one", rest_of(&[text("a"), nine()])),
+        equal("other", rest_of(&[nine()])),
+        equal("third", rest_of(&[eight(), nine()])),
+    ];
+    let of = |constants: &[Value], rest: &Vec<Value>| with(constants, rest);
+    let threes: BTreeSet<String> = every
+        .iter()
+        .map(|rest| {
+            let one = of(&[text("a"), nine()], rest);
+            let third = of(&[eight(), nine()], rest);
+            row(&[&one, &of(&[nine()], rest), &third])
+        })
+        .collect();
+    for order in orders(&premises) {
+        let rows = found(&source, order, &["one", "other", "third"]).await?;
+        assert_eq!(rows, threes, "three");
+    }
+    // Two of them in one value, and a third.
     let premises = [
         read("all/is", "one"),
         read("part/is", "pair"),

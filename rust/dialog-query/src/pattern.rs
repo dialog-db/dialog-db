@@ -734,6 +734,38 @@ impl Pattern {
         })
     }
 
+    /// The constants written beside `run` in the one set of this pattern that
+    /// takes members into it and nothing else. `None` where there is no such
+    /// set or a second one, and where one of its members is no constant.
+    pub(crate) fn beside_run(&self, run: &str) -> Option<Vec<Value>> {
+        let mut found: Vec<Option<Vec<Value>>> = Vec::new();
+        self.replaced_sets(&mut |set| {
+            let runs = set.gathered()?;
+            if runs.contains(&run) {
+                let ones = set.ones().map(Pattern::as_value);
+                found.push((runs.len() == 1).then(|| ones.collect()).flatten());
+            }
+            None
+        });
+        match found.as_mut_slice() {
+            [beside] => beside.take(),
+            _ => None,
+        }
+    }
+
+    /// This pattern with what `named` gives in the place of each set that is
+    /// only built ([`SetPattern::is_built`]) and holds a variable.
+    pub(crate) fn naming_built_sets(
+        &self,
+        named: &mut impl FnMut(Pattern) -> Term<Any>,
+    ) -> Pattern {
+        self.replaced_sets(&mut |set| {
+            let whole = Pattern::Set(set.clone());
+            let built = set.is_built() && !whole.is_constant();
+            built.then(|| Pattern::Term(named(whole)))
+        })
+    }
+
     /// This pattern with each set that takes members into variables any value.
     pub(crate) fn without_gathered_sets(&self) -> Pattern {
         self.replaced_sets(&mut |set| set.gathered().map(|_| Pattern::Term(Term::blank())))
