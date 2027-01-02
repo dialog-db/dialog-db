@@ -5,6 +5,9 @@
 //! volatile provider and, natively, on the filesystem one; in the browser a
 //! peer is kept in IndexedDB, and the volatile case covers the web.
 
+#[path = "support/row.rs"]
+mod row;
+
 use std::collections::BTreeSet;
 
 use anyhow::{Context, Result};
@@ -488,7 +491,7 @@ async fn it_keeps_a_standing_read_of_a_member_by_its_type() -> Result<()> {
     ] {
         notebook.submit(write).await?;
         if let Some(rows) = kept.poll(&notebook.operator).await? {
-            held = rows.iter().map(ToString::to_string).collect();
+            held = rows.iter().map(row::value).collect();
         }
         let wanted: Vec<_> = wanted
             .into_iter()

@@ -10,6 +10,9 @@
 
 #![allow(deprecated)]
 
+#[path = "support/row.rs"]
+mod row;
+
 use anyhow::Result;
 use dialog_corpus::{Composite, Value};
 use dialog_notation::compiler::check;
@@ -87,7 +90,7 @@ impl Notebook {
         let mut all = Vec::new();
         for form in self.apply(select).await?.answers.forms {
             let rows = form.answered?;
-            all.extend(rows.iter().map(ToString::to_string));
+            all.extend(rows.iter().map(row::value));
         }
         all.sort();
         Ok(all)

@@ -5,6 +5,9 @@
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
+#[path = "support/row.rs"]
+mod row;
+
 use anyhow::Result;
 use dialog_html::{HtmlMount, StringHost};
 use dialog_notation::compiler::check;
@@ -133,7 +136,7 @@ impl Stood {
 
     async fn answers(&mut self, notebook: &Notebook) -> Result<Vec<String>> {
         if let Some(answers) = self.standing.poll(&notebook.operator).await? {
-            self.answers = answers.iter().map(ToString::to_string).collect();
+            self.answers = answers.iter().map(row::value).collect();
             self.answers.sort();
         }
         Ok(self.answers.clone())

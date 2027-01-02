@@ -383,11 +383,11 @@ async fn it_refuses_a_read_of_a_view_in_a_layer() -> Result<()> {
         ("(?t :c/wide* {:v ?v} :in :memory)", 2),
         ("(?t :c/wide* {:v ?v} :in ?l)", 2),
         (
-            "(query (deduce (my:row :my/row* {:t ?t :v ?v})) (?t :n/name ?v) (unless (?t :c/wide* {:v ?v} :in :session)))",
+            "(query (deduce (my:row :my/row* {:t ?t :v ?v})) (?t :n/name ?v) (?wide = {:v ?v}) (unless (?t :c/wide* ?wide :in :session)))",
             2,
         ),
         (
-            "(query (deduce (my:row :my/row* {:t ?t :v ?v})) (?t :n/name ?v) (unless (?t :c/wide* {:v ?v} :in :memory)))",
+            "(query (deduce (my:row :my/row* {:t ?t :v ?v})) (?t :n/name ?v) (?wide = {:v ?v}) (unless (?t :c/wide* ?wide :in :memory)))",
             0,
         ),
     ] {

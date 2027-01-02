@@ -9,6 +9,9 @@
 //! of the key by a relation of its name. What a rule concludes for an entry
 //! is no fact of that relation, so only where no rule concludes one.
 
+#[path = "support/row.rs"]
+mod row;
+
 use std::collections::BTreeMap;
 
 use anyhow::{Context as _, Result, ensure};
@@ -118,7 +121,7 @@ async fn rows(
     let answered = form
         .answered
         .map_err(|error| anyhow::anyhow!("{read}: {error:?}"))?;
-    let mut rows: Vec<String> = answered.iter().map(|row| row.to_string()).collect();
+    let mut rows: Vec<String> = answered.iter().map(row::value).collect();
     rows.sort();
     Ok(rows)
 }

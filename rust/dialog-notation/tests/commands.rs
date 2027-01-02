@@ -13,6 +13,9 @@
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
+#[path = "support/row.rs"]
+mod row;
+
 use anyhow::Result;
 use dialog_notation::compiler::check;
 use dialog_notation::phase::{self, Core, Definition, Relations};
@@ -1515,7 +1518,7 @@ async fn it_routes_a_received_command_into_a_named_channel_for_its_tick() -> Res
         let answers = dialog_notation::answer(&stack, &read, &notebook.operator).await;
         let mut found = Vec::new();
         for form in answers.forms {
-            found.extend(form.answered?.iter().map(ToString::to_string));
+            found.extend(form.answered?.iter().map(row::value));
         }
         rows.push(found);
     }
@@ -1620,7 +1623,7 @@ async fn it_routes_an_assert_of_a_command_into_a_named_channel() -> Result<()> {
         let answers = dialog_notation::answer(&stack, &read, &notebook.operator).await;
         let mut found = Vec::new();
         for form in answers.forms {
-            found.extend(form.answered?.iter().map(ToString::to_string));
+            found.extend(form.answered?.iter().map(row::value));
         }
         rows.push(found);
     }
@@ -1693,7 +1696,7 @@ async fn routed(routes: &str, reads: &[&str]) -> Result<Vec<Vec<String>>> {
         let answers = dialog_notation::answer(&stack, &read, &notebook.operator).await;
         let mut found = Vec::new();
         for form in answers.forms {
-            found.extend(form.answered?.iter().map(ToString::to_string));
+            found.extend(form.answered?.iter().map(row::value));
         }
         rows.push(found);
     }

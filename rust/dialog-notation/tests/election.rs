@@ -11,6 +11,9 @@
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
+#[path = "support/row.rs"]
+mod row;
+
 use anyhow::{Context, Result, bail};
 use dialog_corpus::Changes;
 use dialog_notation::compiler::check;
@@ -145,7 +148,7 @@ impl Replica {
         let answers = dialog_notation::answer(&self.stack, &checked, &self.operator).await;
         for form in answers.forms {
             let answered = form.answered?;
-            rows.extend(answered.iter().map(ToString::to_string));
+            rows.extend(answered.iter().map(row::value));
         }
         rows.sort();
         let warned = answers.diagnostics.into_iter();
@@ -1440,7 +1443,7 @@ impl Kept {
     /// answers as the one before it.
     async fn poll(&mut self, replica: &Replica) -> Result<&[String]> {
         if let Some(rows) = self.standing.poll(&replica.operator).await? {
-            self.held = rows.iter().map(ToString::to_string).collect();
+            self.held = rows.iter().map(row::value).collect();
             self.held.sort();
         }
         Ok(&self.held)
@@ -1898,7 +1901,7 @@ async fn a_heads_fold_of_members_of_every_layer_folds_across_them() -> Result<()
                 );
             }
             let rows = watched.poll(&replica.operator).await?;
-            let rows: Vec<String> = rows.iter().flatten().map(ToString::to_string).collect();
+            let rows: Vec<String> = rows.iter().flatten().map(row::value).collect();
             assert_eq!(
                 rows,
                 [row("twice", "t:2", "m", across[1])],
@@ -2345,7 +2348,7 @@ async fn a_rule_without_end_fails_no_read_of_its_relation_in_a_layer() -> Result
         let climb = format!("(?t :todo/climb* {select}");
         let concept = climb.replace(":todo/climb* ?n", ":todo/placed* {:at ?n}");
         let mut reads: Vec<(String, Vec<String>)> =
-            vec![(climb, rows.iter().map(|row| row.to_string()).collect())];
+            vec![(climb, rows.iter().map(row::value).collect())];
         if warns {
             reads.push((concept, vec![placed(two)]));
         }
@@ -2579,7 +2582,7 @@ async fn a_fold_read_in_a_premise_is_kept_current_under_subscription() -> Result
     let mut standing = Live::over(replica.stack.clone()).standing(query)?;
     let mut answered: Vec<String> = Vec::new();
     if let Some(rows) = standing.poll(&replica.operator).await? {
-        answered = rows.iter().map(ToString::to_string).collect();
+        answered = rows.iter().map(row::value).collect();
     }
     let steps = [
         (
@@ -2601,7 +2604,7 @@ async fn a_fold_read_in_a_premise_is_kept_current_under_subscription() -> Result
         assert_eq!(page.value(), value, "{write}");
         // A poll that moved nothing answers as the one before it.
         if let Some(rows) = standing.poll(&replica.operator).await? {
-            answered = rows.iter().map(ToString::to_string).collect();
+            answered = rows.iter().map(row::value).collect();
         }
         answered.sort();
         assert_eq!(

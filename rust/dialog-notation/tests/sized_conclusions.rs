@@ -14,6 +14,9 @@
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
+#[path = "support/row.rs"]
+mod row;
+
 use anyhow::Result;
 use dialog_notation::live::Live;
 use dialog_query::rule::{DeduceDescriptor, InduceDescriptor};
@@ -269,7 +272,7 @@ async fn it_reads_each_number_of_a_recursion_through_its_type() -> Result<()> {
                 .collect();
             expected.sort();
             if let Some(answers) = standing.poll(&notebook.operator).await? {
-                held = answers.iter().map(ToString::to_string).collect();
+                held = answers.iter().map(row::value).collect();
                 held.sort();
             }
             assert_eq!(

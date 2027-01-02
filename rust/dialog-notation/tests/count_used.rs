@@ -7,6 +7,9 @@
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
+#[path = "support/row.rs"]
+mod row;
+
 use anyhow::{Context as _, Result};
 use dialog_notation::compiler::check;
 use dialog_notation::live::Live;
@@ -74,7 +77,7 @@ async fn answers(rules: &str, select: &str) -> Result<[Vec<String>; 3]> {
             notebook.submit(step).await?;
         }
         if let Some(rows) = standing.poll(&notebook.operator).await? {
-            followed = rows.iter().map(ToString::to_string).collect();
+            followed = rows.iter().map(row::value).collect();
             followed.sort();
         }
         *found = notebook.submit(select).await?.0;

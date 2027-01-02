@@ -5,6 +5,9 @@
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
+#[path = "support/row.rs"]
+mod row;
+
 use anyhow::{Context, Result, bail};
 use dialog_notation::apply::Writer;
 use dialog_notation::live::{Live, Standing};
@@ -88,7 +91,7 @@ impl<E: Writer> Replica<E> {
             .await
             .forms
         {
-            rows.extend(form.answered?.iter().map(ToString::to_string));
+            rows.extend(form.answered?.iter().map(row::value));
         }
         rows.sort();
         Ok(rows)
@@ -158,7 +161,7 @@ async fn it_concludes_from_what_may_be_missing_in_every_layer() -> Result<()> {
                         replica.write(write).await?;
                     }
                     if let Some(rows) = standing.poll(&replica.operator).await? {
-                        held = rows.iter().map(ToString::to_string).collect::<Vec<_>>();
+                        held = rows.iter().map(row::value).collect::<Vec<_>>();
                         held.sort();
                     }
                     assert_eq!(replica.rows(select).await?, expected, "{rule} {write:?}");
@@ -236,7 +239,7 @@ async fn it_answers_live_what_the_query_answers_anew() -> Result<()> {
                 replica.write(&write).await?;
                 for (select, (standing, held)) in selects.iter().zip(&mut kept) {
                     if let Some(rows) = standing.poll(&replica.operator).await? {
-                        *held = rows.iter().map(ToString::to_string).collect::<Vec<_>>();
+                        *held = rows.iter().map(row::value).collect::<Vec<_>>();
                         held.sort();
                     }
                     let anew = replica.rows(select).await?;
@@ -308,7 +311,7 @@ async fn it_answers_a_select_of_what_may_be_missing_in_every_layer() -> Result<(
                         replica.write(write).await?;
                     }
                     if let Some(rows) = standing.poll(&replica.operator).await? {
-                        held = rows.iter().map(ToString::to_string).collect::<Vec<_>>();
+                        held = rows.iter().map(row::value).collect::<Vec<_>>();
                         held.sort();
                     }
                     let expected = [found.clone(), second.clone()];

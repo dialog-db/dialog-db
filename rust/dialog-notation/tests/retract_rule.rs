@@ -11,6 +11,9 @@
 //! smallest form that takes a rule's entity, provisional until the
 //! maintainer picks one.
 
+#[path = "support/row.rs"]
+mod row;
+
 use anyhow::Result;
 use dialog_corpus::{Cardinality, Changes, Entity, Update as _, Value};
 use dialog_html::{HtmlMount, StringHost};
@@ -70,7 +73,7 @@ async fn submit<E: Writer>(
     let mut rows = Vec::new();
     for form in applied.answers.forms {
         if let Ok(answered) = form.answered {
-            rows.extend(answered.iter().map(ToString::to_string));
+            rows.extend(answered.iter().map(row::value));
         }
     }
     rows.sort();

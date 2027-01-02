@@ -2,6 +2,9 @@
 //! nothing else, as a rule's condition does (#2348): once the turn is over
 //! it finds nothing, whatever the other layers hold.
 
+#[path = "support/row.rs"]
+mod row;
+
 use anyhow::Result;
 use dialog_notation::Analyzer;
 use dialog_notation::compiler::check;
@@ -114,7 +117,7 @@ async fn it_selects_from_the_channel_alone_on_a_stack() -> Result<()> {
             let document = check(&analyzer, &select.replace("LAYER", layer));
             let mut rows = Vec::new();
             for form in dialog_notation::answer(&stack, &document, env).await.forms {
-                rows.extend(form.answered?.iter().map(|row| row.to_string()));
+                rows.extend(form.answered?.iter().map(row::value));
             }
             let expected: Vec<&str> = row.into_iter().collect();
             assert_eq!(rows, expected, "{layer} {select}");

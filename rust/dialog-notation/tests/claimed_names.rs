@@ -6,6 +6,9 @@
 //! [`arrive`](dialog_repository::helpers::arrive), the path a peer's data
 //! takes, which refuses nothing.
 
+#[path = "support/row.rs"]
+mod row;
+
 use std::io::Cursor;
 
 use anyhow::{Result, anyhow};
@@ -58,7 +61,7 @@ impl<E: Writer> Desk<'_, E> {
         let mut rows = Vec::new();
         for form in applied.answers.forms {
             let answered = form.answered.map_err(|error| anyhow!("{error}"))?;
-            rows.extend(answered.iter().map(ToString::to_string));
+            rows.extend(answered.iter().map(row::value));
         }
         rows.sort();
         Ok(rows)
@@ -293,7 +296,7 @@ async fn a_second_claim<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
     };
     let mut standing = Live::new(desk.branch.clone()).standing(&**query)?;
     let shown = |rows: Option<Vec<Syntax>>| -> Vec<String> {
-        let mut rows: Vec<_> = rows.iter().flatten().map(ToString::to_string).collect();
+        let mut rows: Vec<_> = rows.iter().flatten().map(row::value).collect();
         rows.sort();
         rows
     };

@@ -4,6 +4,9 @@
 //! takes its markup. Every other view a branch holds is answered whole, and a
 //! warning says why it is not drawn.
 
+#[path = "support/row.rs"]
+mod row;
+
 use std::future::poll_fn;
 use std::pin::pin;
 use std::sync::Arc;
@@ -161,7 +164,7 @@ impl<'a, E: Writer> Program<'a, E> {
         let said = said.collect();
         let mut rows = Vec::new();
         for form in answer(self.branch, &checked, self.env).await.forms {
-            rows.extend(form.answered?.iter().map(ToString::to_string));
+            rows.extend(form.answered?.iter().map(row::value));
         }
         rows.sort();
         Ok((rows, drawn, said))
@@ -2706,7 +2709,7 @@ impl<'a, E: Writer> Asking<'a, E> {
         }
         let mut rows = Vec::new();
         for form in answer(self.branch, &checked, self.env).await.forms {
-            rows.extend(form.answered?.iter().map(ToString::to_string));
+            rows.extend(form.answered?.iter().map(row::value));
         }
         rows.sort();
         Ok(rows)
@@ -2836,7 +2839,7 @@ async fn it_asks_by_a_claim_of_another_type_written_after_the_view() -> Result<(
             let checked = program.check(asked).await?;
             let mut rows = Vec::new();
             for form in answer(&branch, &checked, &env).await.forms {
-                rows.extend(form.answered?.iter().map(ToString::to_string));
+                rows.extend(form.answered?.iter().map(row::value));
             }
             let shows = if own { "Milk" } else { "Page" };
             assert!(
@@ -2915,7 +2918,7 @@ impl Page {
             Shown::Unchanged => Did::Nothing,
             Shown::Rows(rows) => {
                 self.drawn = None;
-                self.rows = rows.iter().map(ToString::to_string).collect();
+                self.rows = rows.iter().map(row::value).collect();
                 Did::Told
             }
             Shown::Drawn { places, frame } => {
@@ -3515,7 +3518,7 @@ fn listed(rows: &[Syntax]) -> Result<Vec<String>> {
         bail!("one page: {rows:?}");
     };
     let rows = list(row).with_context(|| format!("a list: {row}"))?;
-    Ok(rows.iter().map(ToString::to_string).collect())
+    Ok(rows.iter().map(row::value).collect())
 }
 
 /// What an element shows tells no row apart while the element is left out: a
@@ -3712,7 +3715,7 @@ async fn it_draws_a_view_changed_deep_inside_a_kept_one() -> Result<()> {
                 assert!(checked.steps().iter().any(subscribed));
                 let mut rows = Vec::new();
                 for form in answer(branch, &checked, env).await.forms {
-                    rows.extend(form.answered?.iter().map(ToString::to_string));
+                    rows.extend(form.answered?.iter().map(row::value));
                 }
                 assert_eq!(&rows, shown, "{item:?}, after {last:?}");
             }

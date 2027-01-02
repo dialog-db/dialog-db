@@ -8,6 +8,9 @@
 //! filesystem one (`.claude/rules/authority-tests.md`); in the browser a
 //! peer is kept in IndexedDB, and the volatile case covers the web.
 
+#[path = "support/row.rs"]
+mod row;
+
 use anyhow::{Result, bail};
 use dialog_notation::apply::Writer;
 use dialog_notation::compiler::{check, check_forms};
@@ -57,7 +60,7 @@ impl<E: Writer> Replica<E> {
         let applied = apply(&mut self.analyzer, &self.branch, &checked, &self.operator).await?;
         let mut forms = Vec::new();
         for form in applied.answers.forms {
-            let mut rows: Vec<String> = form.answered?.iter().map(ToString::to_string).collect();
+            let mut rows: Vec<String> = form.answered?.iter().map(row::value).collect();
             rows.sort();
             forms.push(rows);
         }
@@ -74,7 +77,7 @@ impl<E: Writer> Replica<E> {
         let applied = apply(&mut analyzer, &self.branch, &checked, &self.operator).await?;
         let mut rows = Vec::new();
         for form in applied.answers.forms {
-            rows.extend(form.answered?.iter().map(ToString::to_string));
+            rows.extend(form.answered?.iter().map(row::value));
         }
         rows.sort();
         Ok(rows)
@@ -351,7 +354,7 @@ async fn polled<E: dialog_notation::live::Reader>(
     answered: &mut Vec<String>,
 ) -> Result<Vec<String>> {
     if let Some(rows) = standing.poll(operator).await? {
-        *answered = rows.iter().map(ToString::to_string).collect();
+        *answered = rows.iter().map(row::value).collect();
         answered.sort();
     }
     Ok(answered.clone())
@@ -374,7 +377,7 @@ where
     let mut rows = Vec::new();
     let mut left = Vec::new();
     for form in answers.forms {
-        rows.extend(form.answered?.iter().map(ToString::to_string));
+        rows.extend(form.answered?.iter().map(row::value));
         left.extend(form.left_out);
     }
     rows.sort();

@@ -367,14 +367,30 @@ async fn it_reads_the_conditions_of_a_record_side_by_side() -> Result<()> {
         let [alone, _] = cost(&site, 1, "(?x :m/k7* ?v)", each, ahead).await?;
         let [other, _] = cost(&site, 1, "(?x :m/k8* ?w)", each, ahead).await?;
         for (select, rows, more) in [
-            ("[?x ?v] (?x :m/e* {:k7 ?v}) (?x :m/e* {:k8 ?w})", 2, 0),
-            ("[?x ?v ?w] (?x :m/k7* ?v) (?x :m/k8* ?w)", 2, 0),
-            ("{:v ?v} (?x :m/k7* ?v) (?x :m/k8* ?w)", 1, 0),
-            ("{:n (count ?v)} (?x :m/k7* ?v) (?x :m/k8* ?w)", 1, 1),
+            (
+                "(query (deduce (my:row :my/row* [?x ?v])) (?x :m/e* {:k7 ?v}) (?x :m/e* {:k8 ?w}))",
+                2,
+                0,
+            ),
+            (
+                "(query (deduce (my:row :my/row* [?x ?v ?w])) (?x :m/k7* ?v) (?x :m/k8* ?w))",
+                2,
+                0,
+            ),
+            (
+                "(query (deduce (my:row :my/row* {:v ?v})) (?x :m/k7* ?v) (?x :m/k8* ?w))",
+                1,
+                0,
+            ),
+            (
+                "(query (deduce (my:row :my/row* {:n (count ?v)})) (?x :m/k7* ?v) (?x :m/k8* ?w))",
+                1,
+                1,
+            ),
             ("(?x :c/both* {:v ?v :w ?w})", 2, 1),
             ("(big:0 :c/many* ?n)", 1, 2),
         ] {
-            let [both, again] = cost_of(&site, 1, &format!("{select}"), rows, ahead).await?;
+            let [both, again] = cost_of(&site, 1, select, rows, ahead).await?;
             assert!(
                 both.trips <= alone.trips.max(other.trips) + more,
                 "{select}: {both:?}, alone {alone:?} and {other:?}"

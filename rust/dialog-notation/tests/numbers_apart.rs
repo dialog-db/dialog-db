@@ -5,6 +5,9 @@
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
+#[path = "support/row.rs"]
+mod row;
+
 use anyhow::{Context as _, Result};
 use dialog_notation::live::Live;
 use std::collections::BTreeMap;
@@ -367,7 +370,7 @@ async fn it_concludes_alike_however_it_is_asked() -> Result<()> {
             anew.sort();
             assert_eq!(anew, expected, "{head}: {body} after {step}");
             if let Some(answers) = standing.poll(&notebook.operator).await? {
-                held = answers.iter().map(ToString::to_string).collect();
+                held = answers.iter().map(row::value).collect();
                 held.sort();
             }
             assert_eq!(held, expected, "live, {head}: {body} after {step}");

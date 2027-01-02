@@ -2,6 +2,9 @@
 //! second that holds none of its blocks, which expands a form by it as the
 //! first does.
 
+#[path = "support/row.rs"]
+mod row;
+
 use anyhow::{Context as _, Result, bail};
 use dialog_corpus::{
     Cardinality, Changes, Composite, Entity, Relation, Selector, Statement as _, Update as _, Value,
@@ -2177,7 +2180,7 @@ async fn it_stores_a_form_that_is_one_fact_of_several_relations() -> Result<()> 
     let (_, applied) = run(&mut user, &branch, asks, &reader).await?;
     let rows = applied.answers.forms.into_iter().map(|form| form.answered);
     let rows: Vec<_> = rows.collect::<Result<Vec<_>, _>>()?.concat();
-    let rows: Vec<String> = rows.iter().map(ToString::to_string).collect();
+    let rows: Vec<String> = rows.iter().map(row::value).collect();
     assert!(
         matches!(rows.as_slice(), [one] if one.contains("person:1")),
         "{rows:?}"

@@ -6,6 +6,9 @@
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
+#[path = "support/row.rs"]
+mod row;
+
 use anyhow::Result;
 use dialog_notation::live::{Live, Standing};
 use dialog_repository::Download;
@@ -440,7 +443,7 @@ async fn it_keeps_reads_of_two_types_of_a_cycle_apart() -> Result<()> {
         notebook.submit(write).await?;
         for (select, standing, holds, rows) in &mut kept {
             if let Some(answers) = standing.poll(&notebook.operator).await? {
-                *rows = answers.iter().map(ToString::to_string).collect();
+                *rows = answers.iter().map(row::value).collect();
                 rows.sort();
             }
             let anew = notebook.submit(select).await?.0;

@@ -3,6 +3,9 @@
 //! answers that definition alone, and one that names none answers both,
 //! whichever came first and however each came.
 
+#[path = "support/row.rs"]
+mod row;
+
 use anyhow::{Result, anyhow};
 use dialog_corpus::Changes;
 use dialog_notation::apply::Writer;
@@ -106,7 +109,7 @@ impl<E: Writer> Desk<'_, E> {
         let mut rows = Vec::new();
         for form in applied.answers.forms {
             let answered = form.answered.map_err(|error| anyhow!("{text}: {error}"))?;
-            rows.extend(answered.iter().map(ToString::to_string));
+            rows.extend(answered.iter().map(row::value));
         }
         rows.sort();
         Ok(rows)

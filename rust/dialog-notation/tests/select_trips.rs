@@ -8,6 +8,9 @@
 #![cfg(not(target_arch = "wasm32"))]
 #![allow(deprecated)]
 
+#[path = "support/row.rs"]
+mod row;
+
 use std::fmt::Write as _;
 use std::ops::Range;
 
@@ -315,7 +318,7 @@ async fn costs_over(
             .forms
             .into_iter()
             .map(|form| form.answered.unwrap_or_default())
-            .map(|rows| rows.iter().map(ToString::to_string).collect())
+            .map(|rows| rows.iter().map(row::value).collect())
             .collect();
         costs.push(Cost {
             // In lockstep a round of requests is one millisecond.

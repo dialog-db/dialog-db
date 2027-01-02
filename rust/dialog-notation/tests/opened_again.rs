@@ -6,6 +6,9 @@
 //! What two devices wrote, neither knowing the other, is written by two
 //! authors who each check against a branch of their own ([`Space::apart`]).
 
+#[path = "support/row.rs"]
+mod row;
+
 use anyhow::{Result, anyhow, bail};
 use dialog_corpus::Entity;
 use dialog_html::{HtmlMount, StringHost};
@@ -63,7 +66,7 @@ impl<E: Writer> Space<'_, E> {
         let mut rows = Vec::new();
         for form in applied.answers.forms {
             let answered = form.answered.map_err(|error| anyhow!("{error}"))?;
-            rows.extend(answered.iter().map(ToString::to_string));
+            rows.extend(answered.iter().map(row::value));
         }
         rows.sort();
         Ok(rows)

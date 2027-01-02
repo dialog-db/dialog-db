@@ -2,6 +2,9 @@
 //! what the rule is stored as, on the device of its author as on any other
 //! (`design/views/differential-subscriptions.md`, §3.12).
 
+#[path = "support/row.rs"]
+mod row;
+
 use anyhow::{Context, Result, bail};
 use dialog_html::StringHost;
 use dialog_notation::compiler::check;
@@ -84,7 +87,7 @@ async fn rows<E: dialog_notation::live::Reader>(
     let mut said = Vec::new();
     for form in answer(stack, &checked, env).await.forms {
         let rows = form.answered?;
-        said.extend(rows.iter().map(ToString::to_string));
+        said.extend(rows.iter().map(row::value));
     }
     Ok(said)
 }
@@ -154,7 +157,7 @@ async fn it_reads_a_shaped_value_for_a_filter() -> Result<()> {
     let select = accepted(&analyzer, "(?b :board/busy ?v)")?;
     let mut said = Vec::new();
     for form in answer(&stack, &select, &env).await.forms {
-        said.extend(form.answered?.iter().map(ToString::to_string));
+        said.extend(form.answered?.iter().map(row::value));
     }
     assert_eq!(said, ["(b:1 :board/busy true)"]);
     Ok(())
@@ -600,7 +603,7 @@ async fn it_keeps_a_value_asserted_under_a_built_one_alike_everywhere() -> Resul
         author.branch.refresh(&author.operator).await?;
         for (who, standing) in ["author", "other"].into_iter().zip(&mut kept) {
             let rows = standing.poll(&author.operator).await?.unwrap_or_default();
-            let rows: Vec<String> = rows.iter().map(ToString::to_string).collect();
+            let rows: Vec<String> = rows.iter().map(row::value).collect();
             assert_eq!(
                 rows,
                 [format!("(s:1 :shop/out {held})")],
@@ -702,7 +705,7 @@ async fn it_collects_what_another_rule_collected_whoever_asks() -> Result<()> {
             };
             let mut standing = Live::new(author.branch.clone()).standing(&**query)?;
             let rows = standing.poll(&author.operator).await?.unwrap_or_default();
-            let rows: Vec<String> = rows.iter().map(ToString::to_string).collect();
+            let rows: Vec<String> = rows.iter().map(row::value).collect();
             assert_eq!(rows, expected, "{said}, kept");
         }
     }

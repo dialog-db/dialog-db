@@ -7,6 +7,9 @@
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
+#[path = "support/row.rs"]
+mod row;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Result, anyhow, ensure};
@@ -356,7 +359,7 @@ async fn it_answers_each_select_of_two_names() -> Result<()> {
             .collect();
         assert_eq!(notebook.submit(one).await?.0, rows, "{one}");
         assert_eq!(notebook.submit(other).await?.0, again, "{other}");
-        let mut each: Vec<String> = rows.iter().map(ToString::to_string).chain(again).collect();
+        let mut each: Vec<String> = rows.iter().map(row::value).chain(again).collect();
         each.sort();
         for text in [format!("{one} {other}"), format!("{other} {one}")] {
             assert_eq!(notebook.submit(&text).await?.0, each, "{text}");
@@ -374,7 +377,7 @@ async fn polled<E: dialog_notation::live::Reader>(
         .poll(env)
         .await?
         .ok_or_else(|| anyhow!("nothing moved"))?;
-    let mut answers: Vec<String> = answers.iter().map(ToString::to_string).collect();
+    let mut answers: Vec<String> = answers.iter().map(row::value).collect();
     answers.sort();
     Ok(answers)
 }

@@ -10,6 +10,9 @@
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
+#[path = "support/row.rs"]
+mod row;
+
 use anyhow::Result;
 use dialog_notation::compiler::check;
 use dialog_notation::live::Live;
@@ -184,7 +187,7 @@ async fn it_elects_the_first_case_that_holds_by_a_number() -> Result<()> {
         let expected = vec![format!("(s:1 :s/state :{shown})")];
         assert_eq!(notebook.submit(select).await?.0, expected, "{write}");
         if let Some(rows) = standing.poll(&notebook.operator).await? {
-            let rows: Vec<String> = rows.iter().map(ToString::to_string).collect();
+            let rows: Vec<String> = rows.iter().map(row::value).collect();
             assert_eq!(rows, expected, "live: {write}");
         }
     }

@@ -35,7 +35,7 @@ use dialog_query::concept::query::{ConceptRules, Exact, Installed, PlanCache};
 use dialog_query::definition::NamedDefinition;
 use dialog_query::definition::syntax::SyntaxRule;
 use dialog_query::error::EvaluationError;
-use dialog_query::notation::is_gathered;
+use dialog_query::notation::{is_gathered, is_queried};
 use dialog_query::planner::Conjunction;
 use dialog_query::query::{Application, Output};
 use dialog_query::recall::{BodyMemo, Memo};
@@ -3818,6 +3818,11 @@ impl<'a> QueryEnv<'a> {
         index: Index,
         key: &Entity,
     ) -> Result<Vec<Resolved>, EvaluationError> {
+        // None stored is looked for: a peer's that concludes what a query
+        // does is set aside, and reported under `dialog.rule/invalid`.
+        if derived_relation(key).is_some_and(is_queried) {
+            return Ok(Vec::new());
+        }
         if let Some(stored) = self.stored_rules(line) {
             let manifest = &self.format().await?.manifest;
             return Ok(self.rules_among(line, stored, index, key, manifest));
@@ -4485,6 +4490,7 @@ impl QueryEnv<'_> {
         let mut selectors = Vec::with_capacity(2);
         for name in [own, cover] {
             if is_gathered(name)
+                || is_queried(name)
                 || builtin_derived().contains(name)
                 || cache.derives(&key, name).is_some()
             {
@@ -4618,6 +4624,10 @@ impl QueryEnv<'_> {
         let selector = derives_selector(&on);
         if self.held_in_memory(&selector) {
             return Ok(true);
+        }
+        // What a query concludes is by the rules laid over it alone.
+        if is_queried(name) {
+            return Ok(false);
         }
         let answers = of_each(&self.sources, |line, source| {
             self.line_derives(line, source, &on, selector.clone())

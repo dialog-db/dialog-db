@@ -11,6 +11,9 @@
 
 #![allow(deprecated)]
 
+#[path = "support/row.rs"]
+mod row;
+
 use anyhow::Result;
 use dialog_corpus::Value;
 use dialog_notation::compiler::check;
@@ -4342,7 +4345,7 @@ async fn it_folds_a_selects_rows_by_a_max_in_its_head() -> Result<()> {
         .poll(&env)
         .await?
         .ok_or_else(|| anyhow::anyhow!("the write moved the select"))?;
-    let mut answers: Vec<String> = answers.iter().map(ToString::to_string).collect();
+    let mut answers: Vec<String> = answers.iter().map(row::value).collect();
     answers.sort();
     assert_eq!(answers, ["{:t c:1 :m 3}", "{:t c:2 :m 9}"]);
     Ok(())

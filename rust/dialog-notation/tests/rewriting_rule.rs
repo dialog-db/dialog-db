@@ -6,6 +6,9 @@
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
+#[path = "support/row.rs"]
+mod row;
+
 use anyhow::{Result, ensure};
 use dialog_notation::{ApplyError, Query};
 use dialog_query::ConceptConclusion;
@@ -145,7 +148,7 @@ async fn it_keeps_a_rule_that_rewrites_the_value_it_reads() -> Result<()> {
     for (rules, pattern, rows) in kept {
         assert_eq!(
             saved(rules, pattern).await?,
-            (0, rows.iter().map(|row| row.to_string()).collect()),
+            (0, rows.iter().map(row::value).collect()),
             "{rules:?}"
         );
     }

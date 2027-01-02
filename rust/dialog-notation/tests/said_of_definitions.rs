@@ -1,6 +1,9 @@
 //! What is said of a form, `@key value`, as facts about each definition
 //! the form gives (#1464).
 
+#[path = "support/row.rs"]
+mod row;
+
 use anyhow::{Context, Result};
 use dialog_notation::apply::Writer;
 use dialog_notation::compiler::{check, check_forms};
@@ -38,7 +41,7 @@ async fn submit<E: Writer>(
     let mut rows = Vec::new();
     for form in applied.answers.forms {
         if let Ok(answered) = form.answered {
-            rows.extend(answered.iter().map(ToString::to_string));
+            rows.extend(answered.iter().map(row::value));
         }
     }
     rows.sort();

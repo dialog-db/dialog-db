@@ -5,6 +5,9 @@
 //!
 //! The rules are evaluated the way `SYNTAX_EVAL` chooses.
 
+#[path = "support/row.rs"]
+mod row;
+
 use anyhow::{Result, bail};
 use dialog_notation::live::Live;
 use dialog_notation::{Analyzer, Checked, Error, Segment, Severity, Step, apply, syntax_rules};
@@ -75,7 +78,7 @@ async fn asked(ask: &str) -> Result<(Vec<Vec<String>>, usize)> {
     let applied = apply(&mut analyzer, &branch, &checked, &operator).await?;
     let mut answers = Vec::new();
     for form in applied.answers.forms {
-        let mut rows: Vec<String> = form.answered?.iter().map(ToString::to_string).collect();
+        let mut rows: Vec<String> = form.answered?.iter().map(row::value).collect();
         rows.sort();
         answers.push(rows);
     }
@@ -333,7 +336,7 @@ async fn a_select_by_stored_rules_is_kept_current() -> Result<()> {
         kept.push(live.standing(query(&checked)?)?);
     }
     let sorted = |rows: Vec<_>| {
-        let mut rows: Vec<String> = rows.iter().map(ToString::to_string).collect();
+        let mut rows: Vec<String> = rows.iter().map(row::value).collect();
         rows.sort();
         rows
     };
@@ -401,7 +404,7 @@ async fn a_refusal_of_one_form_leaves_the_others() -> Result<()> {
     };
     let mut kept = Live::new(branch.clone()).standing(query)?;
     let answered = kept.poll(&operator).await?.unwrap_or_default();
-    let mut rows: Vec<String> = answered.iter().map(ToString::to_string).collect();
+    let mut rows: Vec<String> = answered.iter().map(row::value).collect();
     rows.sort();
     let mut titles = ROWS[..3].to_vec();
     titles.sort();

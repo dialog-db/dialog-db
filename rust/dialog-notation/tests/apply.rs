@@ -3,6 +3,9 @@
 
 #![allow(deprecated)]
 
+#[path = "support/row.rs"]
+mod row;
+
 use anyhow::Result;
 use dialog_notation::compiler::{check, check_forms};
 use dialog_notation::{Analyzer, Applied, ApplyError, Did, apply, stage};
@@ -65,7 +68,7 @@ fn rows(applied: Applied) -> Result<Vec<String>> {
     let mut all = Vec::new();
     for form in applied.answers.forms {
         let rows = form.answered?;
-        all.extend(rows.iter().map(ToString::to_string));
+        all.extend(rows.iter().map(row::value));
     }
     Ok(all)
 }
@@ -439,7 +442,7 @@ async fn it_answers_each_form_apart_so_one_failing_hides_no_other() -> Result<()
         panic!("{:?}", applied.answers.forms[1].answered);
     };
     assert_eq!(
-        rows.iter().map(ToString::to_string).collect::<Vec<_>>(),
+        rows.iter().map(row::value).collect::<Vec<_>>(),
         vec![r#"(x:1 :k/lvl "a")"#]
     );
     Ok(())
@@ -507,7 +510,7 @@ async fn it_answers_many_forms_each_its_own_in_the_order_written() -> Result<()>
         let Ok(rows) = &form.answered else {
             panic!("{at}: {:?}", form.answered);
         };
-        let rows: Vec<String> = rows.iter().map(ToString::to_string).collect();
+        let rows: Vec<String> = rows.iter().map(row::value).collect();
         let expected = match at % 3 {
             0 => format!("(x:{at} :x/line {{:html [:li 1]}})"),
             _ => format!(r#"(x:{at} :m/tag* "t{at}")"#),

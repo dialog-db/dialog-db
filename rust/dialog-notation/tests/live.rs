@@ -5,6 +5,9 @@
 
 #![allow(deprecated)]
 
+#[path = "support/row.rs"]
+mod row;
+
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -569,7 +572,7 @@ async fn it_takes_off_the_overlay_what_it_laid_when_the_last_holder_goes() -> Re
 
 /// Answers as text, sorted.
 fn sorted(answers: Vec<dialog_notation::Syntax>) -> Vec<String> {
-    let mut said: Vec<String> = answers.iter().map(ToString::to_string).collect();
+    let mut said: Vec<String> = answers.iter().map(row::value).collect();
     said.sort();
     said
 }

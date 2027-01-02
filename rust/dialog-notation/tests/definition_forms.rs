@@ -4,6 +4,9 @@
 //!
 //! [`definition_syntax`]: super::definition_syntax
 
+#[path = "support/row.rs"]
+mod row;
+
 use anyhow::{Context as _, Result, anyhow};
 use dialog_corpus::{Cardinality, Changes, Entity, Relation, Statement as _, Update as _};
 use dialog_notation::apply::Writer;
@@ -163,7 +166,7 @@ impl<E: Writer> Desk<'_, E> {
         let mut rows = Vec::new();
         for form in applied.answers.forms {
             let answered = form.answered.map_err(|error| anyhow!("{text}: {error}"))?;
-            rows.extend(answered.iter().map(ToString::to_string));
+            rows.extend(answered.iter().map(row::value));
         }
         Ok(rows)
     }

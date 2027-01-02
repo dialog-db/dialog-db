@@ -9,6 +9,9 @@
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
+#[path = "support/row.rs"]
+mod row;
+
 use anyhow::{Result, bail};
 use std::fmt::Write as _;
 
@@ -94,7 +97,7 @@ impl Replica {
         }
         let mut rows = Vec::new();
         for form in answer(&self.stack, &checked, &self.operator).await.forms {
-            rows.extend(form.answered?.iter().map(ToString::to_string));
+            rows.extend(form.answered?.iter().map(row::value));
         }
         rows.sort();
         Ok(rows)

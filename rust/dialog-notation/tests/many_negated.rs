@@ -10,6 +10,9 @@
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
+#[path = "support/row.rs"]
+mod row;
+
 use std::collections::BTreeSet;
 
 use anyhow::Result;
@@ -65,7 +68,7 @@ async fn answered(rules: &str, select: &str, count: usize) -> Result<BTreeSet<St
     for facts in ["", &numbers, &marks] {
         notebook.submit(facts).await?;
         if let Some(rows) = kept.poll(&notebook.operator).await? {
-            held = rows.iter().map(|row| row.to_string()).collect();
+            held = rows.iter().map(row::value).collect();
         }
     }
     let fresh: BTreeSet<String> = notebook.submit(select).await?.0.into_iter().collect();
