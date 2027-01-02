@@ -91,13 +91,13 @@ fn shapes() -> Vec<String> {
         ),
         // Rows in the order of a value: texts as texts stand, of any length,
         // and numbers as numbers do.
-        of("{:items [... {?t {:title ?t}}]}", ITEMS),
+        of("{:items (list {:title ?t} :by ?t)}", ITEMS),
         of(
-            "{:items [... {?p {:title ?t}}]}",
+            "{:items (list {:title ?t} :by ?p)}",
             &format!("{ITEMS} (?i :item/price ?p)"),
         ),
         of(
-            "{:items [... {?r {:rank ?r}}]}",
+            "{:items (list {:rank ?r} :by ?r)}",
             "(?l :list/name _) (?i :item/list ?l) (?i :item/rank ?r)",
         ),
         // Rows that share nothing with what they stand under.
@@ -124,7 +124,7 @@ fn shapes() -> Vec<String> {
             &format!("{ITEMS} (?i :item/tag* ?g)"),
         ),
         of(
-            "{:groups [... (distinct {:tag ?g :titles [... {?p {:item ?i :title ?t}}]})]}",
+            "{:groups [... (distinct {:tag ?g :titles (list {:item ?i :title ?t} :by ?p)})]}",
             &format!("{ITEMS} (?i :item/tag* ?g) (?i :item/price ?p)"),
         ),
         of(
@@ -139,7 +139,7 @@ fn shapes() -> Vec<String> {
         // Titles in the order of a price, each item once however many tags it is
         // found by.
         of(
-            "{:titles [... {?p ?t}]}",
+            "{:titles (list ?t :by ?p)}",
             &format!("{ITEMS} (?i :item/tag* _) (?i :item/price ?p)"),
         ),
     ]
@@ -414,8 +414,8 @@ async fn it_says_beside_rows_of_a_missing_value_what_it_says_alone() -> Result<(
     for (at, (field, expected)) in [
         ("(count ?i)", "2"),
         ("(distinct ?t)", "#{\"Eggs\" \"Milk\"}"),
-        ("[... {?t ?t}]", "[\"Eggs\" \"Milk\"]"),
-        ("[... {?t {:v (option ?o)}}]", "[{} {:v \"fat\"}]"),
+        ("(list ?t :by ?t)", "[\"Eggs\" \"Milk\"]"),
+        ("(list {:v (option ?o)} :by ?t)", "[{} {:v \"fat\"}]"),
     ]
     .into_iter()
     .enumerate()
@@ -491,7 +491,7 @@ fn it_stores_a_shape_alike_whatever_its_variables_are_called() -> Result<()> {
              {tagged} (?a :item/tag* ?c))"
         ),
         // Which of two entries comes first says which of two items does.
-        "(rule (deduce (?l :list/shape {:keys [... {?k {:key ?k}}]})) (?l :list/name _) \
+        "(rule (deduce (?l :list/shape {:keys (list {:key ?k} :by ?k)})) (?l :list/name _) \
          (?p :item/list ?l) (?q :item/list ?l) (?p :item/log {?k ?a}) (?q :item/log {?k ?b}))"
             .to_string(),
     ];
@@ -521,7 +521,11 @@ async fn it_says_beside_rows_what_it_says_alone() -> Result<()> {
         ("(count ?i)", "[... (distinct [?t ?i])]", ITEMS),
         ("(distinct ?t)", "[... (distinct [?t ?i])]", ITEMS),
         ("[... (distinct ?t)]", "[... (distinct [?t ?i])]", ITEMS),
-        ("[... {?t {:title ?t}}]", "[... (distinct [?t ?i])]", ITEMS),
+        (
+            "(list {:title ?t} :by ?t)",
+            "[... (distinct [?t ?i])]",
+            ITEMS,
+        ),
         // Of what the rows alone read too: both are of the items that have it.
         ("(count ?t)", "[... (distinct [?t ?p ?i])]", &*priced),
         ("(distinct ?p)", "[... (distinct [?t ?p ?i])]", &*priced),
@@ -782,12 +786,15 @@ async fn it_lists_a_member_of_a_record_alike_whatever_stands_beside_it() -> Resu
         ),
     ];
     let shapes = [
-        ("{:p [... {?t %n}]}", r#"{:p ["A" "A"]}"#),
+        ("{:p (list %n :by ?t)}", r#"{:p ["A" "A"]}"#),
         (
-            "{:p [... {?t %n}] :q [... (distinct %m)]}",
+            "{:p (list %n :by ?t) :q [... (distinct %m)]}",
             r#"{:p ["A" "A"] :q ["B" "D"]}"#,
         ),
-        ("{:p [... {?t %n}] :q (count ?m)}", r#"{:p ["A" "A"] :q 2}"#),
+        (
+            "{:p (list %n :by ?t) :q (count ?m)}",
+            r#"{:p ["A" "A"] :q 2}"#,
+        ),
     ];
     let cases = records
         .iter()
@@ -834,18 +841,18 @@ async fn it_keeps_a_row_for_each_thing_that_is_a_member_of_its_record() -> Resul
     let repo = test_repo(&env, &peer).await;
     let premise = "(?p :s/has* ?a) (?a :s/rec {:id ?a :n ?n :m ?m})";
     let shapes = [
-        ("{:p [... {?n [:p ?n]}]}", r#"{:p [[:p "A"] [:p "A"]]}"#),
-        ("{:p [... {?m [:p ?n]}]}", r#"{:p [[:p "A"] [:p "A"]]}"#),
+        ("{:p (list [:p ?n] :by ?n)}", r#"{:p [[:p "A"] [:p "A"]]}"#),
+        ("{:p (list [:p ?n] :by ?m)}", r#"{:p [[:p "A"] [:p "A"]]}"#),
         (
-            "{:p [... {?n [:p ?n ?m]}]}",
+            "{:p (list [:p ?n ?m] :by ?n)}",
             r#"{:p [[:p "A" "B"] [:p "A" "B"]]}"#,
         ),
         (
-            "{:p [... {?n [:p ?n]}] :q [... (distinct ?m)]}",
+            "{:p (list [:p ?n] :by ?n) :q [... (distinct ?m)]}",
             r#"{:p [[:p "A"] [:p "A"]] :q ["B"]}"#,
         ),
         (
-            "{:p [... {?n [:p ?n]}] :q (count ?m)}",
+            "{:p (list [:p ?n] :by ?n) :q (count ?m)}",
             r#"{:p [[:p "A"] [:p "A"]] :q 1}"#,
         ),
     ];
