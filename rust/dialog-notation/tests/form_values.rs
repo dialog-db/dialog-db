@@ -6,7 +6,8 @@
 
 use anyhow::Result;
 use dialog_corpus::Composite;
-use dialog_notation::Error;
+use dialog_notation::compiler::check;
+use dialog_notation::{Analyzer, Error, Step};
 use dialog_query::{AttributeStatement, Cardinality, Entity, Value, the};
 use dialog_repository::CommitError;
 
@@ -658,5 +659,172 @@ async fn it_keeps_the_map_an_earlier_build_wrote() -> Result<()> {
     peer.submit(&format!("(retract {})", kept[0])).await?;
     let rows = answers(&mut peer, "(?x :t/form _)").await?;
     assert_eq!(rows, ["(x:1 :t/form '(greet 1))"]);
+    Ok(())
+}
+
+/// A backtick before a record or a tuple a premise reads by says nothing more:
+/// the record takes a stored one that holds more, as it does without, and the
+/// two are one rule.
+#[dialog_common::test]
+async fn it_reads_a_record_alike_with_a_backtick_and_without() -> Result<()> {
+    let mut notebook = open(&[
+        "(concept :t/record :the xyz.t/record :as {:a integer :b (option integer)})",
+        "(assert (x:1 :t/form {:a 1}))",
+        "(assert (x:2 :t/form {:a 1 :b 2}))",
+        "(assert (x:3 :t/form [1 {:a 1 :b 2}]))",
+        "(assert (x:4 :t/form {:in {:a 1 :b 2} :c 3}))",
+        "(assert (x:5 :t/form {:a 'foo/bar :b `(f 1) :c 2}))",
+        "(assert (x:6 :t/form #{{:a 1 :b 2}}))",
+        "(assert (x:7 :t/form {:a 1 :b 2})) (assert (x:7 :t/word 7))",
+        "(assert (x:1 :t/record {:a 1}))",
+        "(assert (x:2 :t/record {:a 1 :b 2}))",
+    ])
+    .await?;
+    for (marked, bare, found) in [
+        ("(?x :t/form `{:a 1})", "(?x :t/form {:a 1})", 3),
+        ("(?x :t/form `{:a ?a})", "(?x :t/form {:a ?a})", 4),
+        ("(?x :t/form `{})", "(?x :t/form {})", 5),
+        ("(?x :t/form `{\"a\" ?a})", "(?x :t/form {\"a\" ?a})", 4),
+        ("(?x :t/form `[1 {:a ?a}])", "(?x :t/form [1 {:a ?a}])", 1),
+        ("(?x :t/form [1 `{:a 1}])", "(?x :t/form [1 {:a 1}])", 1),
+        (
+            "(?x :t/form `{:in {:a ?a}})",
+            "(?x :t/form {:in {:a ?a}})",
+            1,
+        ),
+        ("(?x :t/form {:in `{:a 1}})", "(?x :t/form {:in {:a 1}})", 1),
+        (
+            "(?x :t/form `{:a foo/bar :b (f ?n)})",
+            "(?x :t/form {:a 'foo/bar :b `(f ?n)})",
+            1,
+        ),
+        (
+            "(?x :t/form #{... `{:a ?a}})",
+            "(?x :t/form #{... {:a ?a}})",
+            1,
+        ),
+        (
+            "(?x :t/form `{:a 1} :in :memory)",
+            "(?x :t/form {:a 1} :in :memory)",
+            3,
+        ),
+        (
+            "(?x :t/word _ :t/form `{:a 1})",
+            "(?x :t/word _ :t/form {:a 1})",
+            1,
+        ),
+        ("(?x :t/record `{:a 1})", "(?x :t/record {:a 1})", 2),
+        ("(?x :t/record `{:a ?a})", "(?x :t/record {:a ?a})", 2),
+    ] {
+        let rows = answers(&mut notebook, &format!("(select {marked})")).await?;
+        assert_eq!(rows.len(), found, "{marked}: {rows:?}");
+        let same = answers(&mut notebook, &format!("(select {bare})")).await?;
+        assert_eq!(rows, same, "{marked}");
+        let rule = |premise: &str| format!("(rule (deduce (?x :t/rest 1)) {premise})");
+        assert_eq!(names(&rule(marked))?, names(&rule(bare))?, "{marked}");
+    }
+    // Under `unless` too, and in the record a formula gives.
+    for (marked, bare, found) in [
+        (
+            "(unless (?x :t/form `{:a 1}))",
+            "(unless (?x :t/form {:a 1}))",
+            0,
+        ),
+        (
+            "(?x :t/form ?all) (?all collection-member `{:a ?a})",
+            "(?x :t/form ?all) (?all collection-member {:a ?a})",
+            0,
+        ),
+    ] {
+        let select = |premises: &str| format!("(select [?x] (?x :t/word _) {premises})");
+        let rows = answers(&mut notebook, &select(marked)).await?;
+        assert_eq!(rows.len(), found, "{marked}: {rows:?}");
+        assert_eq!(rows, answers(&mut notebook, &select(bare)).await?);
+    }
+    Ok(())
+}
+
+/// The names of the rules `document` writes.
+fn names(document: &str) -> Result<Vec<String>> {
+    let analyzer = Analyzer::new()?;
+    let claims = format!(
+        "{CLAIMS} (concept :t/record :the xyz.t/record :as {{:a integer :b (option integer)}})"
+    );
+    let checked = check(&analyzer, &format!("{claims} {document}"));
+    let names: Vec<String> = (checked.steps().iter())
+        .filter_map(|step| match step {
+            Step::Deduce(rule) => Some(rule.this().to_string()),
+            _ => None,
+        })
+        .collect();
+    anyhow::ensure!(names.len() == 1, "{document}: {:?}", checked.diagnostics());
+    Ok(names)
+}
+
+/// A record is exactly what it says after a quote, beside `=`, and inside the
+/// parentheses of a form, and with `...` it takes more in each but the quote.
+#[dialog_common::test]
+async fn it_reads_exactly_a_record_where_it_is_one() -> Result<()> {
+    let mut notebook = open(&[
+        "(assert (x:1 :t/form {:a 1}))",
+        "(assert (x:2 :t/form {:a 1 :b 2}))",
+        "(assert (x:3 :t/form `(f {:a 1})))",
+        "(assert (x:4 :t/form `(f {:a 1 :b 2})))",
+        // A key that is a number is one after a backtick alone.
+        "(assert (x:5 :t/form `{1 2}))",
+        "(assert (x:6 :t/form `{1 2 3 4}))",
+    ])
+    .await?;
+    for (premises, found) in [
+        ("(?x :t/form '{:a 1})", vec!["[x:1]"]),
+        ("(?x :t/form ?r) (?r = {:a 1})", vec!["[x:1]"]),
+        ("(?x :t/form ?r) (?r = `{:a 1})", vec!["[x:1]"]),
+        ("(?x :t/form ?r) (?r = `{:a _})", vec!["[x:1]"]),
+        (
+            "(?x :t/form ?r) (?r = `{:a 1 ... _})",
+            vec!["[x:1]", "[x:2]"],
+        ),
+        ("(?x :t/form `(f {:a _}))", vec!["[x:3]"]),
+        ("(?x :t/form `(f {:a _ ... _}))", vec!["[x:3]", "[x:4]"]),
+        ("(?x :t/form `{1 _})", vec!["[x:5]", "[x:6]"]),
+        ("(?x :t/form `{1 2})", vec!["[x:5]", "[x:6]"]),
+    ] {
+        let rows = answers(&mut notebook, &format!("(select [?x] {premises})")).await?;
+        assert_eq!(rows, found, "{premises}");
+    }
+    // What is written is the record it says and no more.
+    notebook
+        .submit("(rule (deduce (?x :t/word `{:n ?a})) (?x :t/form `{:a ?a}))")
+        .await?;
+    let rows = answers(&mut notebook, "(select (?x :t/word _))").await?;
+    assert_eq!(rows, ["(x:1 :t/word {:n 1})", "(x:2 :t/word {:n 1})"]);
+    Ok(())
+}
+
+/// A rule that is stored with a record it takes no more than, as an earlier
+/// build stored one for a backtick, answers as it did. No text of a `rule` says
+/// it, so it is shown as it is stored, and not as one that would take more.
+#[dialog_common::test]
+async fn it_keeps_a_stored_rule_that_reads_exactly_a_record() -> Result<()> {
+    for record in ["`{:a ?a}", "`{:a 1}"] {
+        let mut notebook = open(&[
+            "(assert (x:1 :t/form {:a 1}))",
+            "(assert (x:2 :t/form {:a 1 :b 2}))",
+            &format!(
+                "(deduce {{:when #{{(:memory claim-one {{:the :xyz.t/form :of ?x :is {record}}})}} \
+                           :assert #{{(?x :t/word 1)}}}})"
+            ),
+        ])
+        .await?;
+        let rows = answers(&mut notebook, "(select (?x :t/word _))").await?;
+        assert_eq!(rows, ["(x:1 :t/word 1)"], "{record}");
+        let forms = answers(&mut notebook, "(select (_ :syntax ?form))").await?;
+        let shown: Vec<&String> = (forms.iter())
+            .filter(|form| form.contains("xyz.t/word") && !form.contains("'(concept"))
+            .collect();
+        assert_eq!(shown.len(), 1, "{forms:?}");
+        assert!(shown[0].contains("can't be saved as shown"), "{shown:?}");
+        assert!(!shown[0].contains("... _"), "{shown:?}");
+    }
     Ok(())
 }

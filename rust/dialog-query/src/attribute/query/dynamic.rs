@@ -897,7 +897,7 @@ impl DynamicAttributeQuery {
     /// attribute to, where it reads every entry of the collection: a named
     /// attribute variable refined to a domain. `None` for a read of one
     /// relation, which a key range cannot narrow.
-    fn entry_variable(&self) -> Option<&str> {
+    pub(crate) fn entry_variable(&self) -> Option<&str> {
         let name = self.the().name()?;
         let (_, None) = self.collection()? else {
             return None;

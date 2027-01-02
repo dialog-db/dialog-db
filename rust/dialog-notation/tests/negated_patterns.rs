@@ -37,6 +37,17 @@ const REFUSED: &[(&str, &str, Option<&str>)] = &[
         "(?i :n/shop {:name ?n})",
         Some("(?shop = {:name ?n}) (unless (?i :n/shop ?shop))"),
     ),
+    // A backtick before the record says nothing more.
+    (
+        r#"(unless (?i :n/shop `{:name "Corner"}))"#,
+        r#"(?i :n/shop `{:name "Corner"})"#,
+        Some(r#"(?shop = {:name "Corner"}) (unless (?i :n/shop ?shop))"#),
+    ),
+    (
+        "(unless (?i :n/shop `{:name _}))",
+        "(?i :n/shop `{:name _})",
+        None,
+    ),
     (
         "(unless (?i :n/any [1 ?n]))",
         "(?i :n/any [1 ?n])",

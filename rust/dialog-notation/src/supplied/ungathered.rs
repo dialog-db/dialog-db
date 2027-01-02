@@ -29,6 +29,7 @@ use dialog_corpus::Value;
 
 use crate::pattern::{replaced, rest, rest_of};
 use crate::phase::compile::FOLDS;
+use crate::phase::fold::{redomained_all, renamed_by_rule};
 use crate::phase::view::events;
 use crate::phase::{apply, keyword, member, members, option, set, wrapped, written_type};
 use crate::primitive::{LIST, QUASIQUOTE, QUOTE};
@@ -179,7 +180,12 @@ fn written(form: &Syntax, to: To) -> Option<Syntax> {
         .filter(|(key, _)| member(key) != Some("when"))
         .map(|(key, held)| (key.clone(), writing.put(held)))
         .collect();
-    let (mut when, folds) = writing.when();
+    let (mut when, mut folds) = writing.when();
+    // The branch answers by a fold only under the name made from it.
+    let named = renamed_by_rule(&mut folds).into_iter().collect();
+    for form in &mut when {
+        *form = redomained_all(std::mem::replace(form, Syntax::Blank), &named);
+    }
     let writes = |(key, _): &&mut (Syntax, Syntax)| matches!(member(key), Some("assert"));
     if let Some((_, facts)) = written.iter_mut().find(|part| writes(part)) {
         of_any(&mut when, facts);
@@ -544,16 +550,30 @@ impl Writing {
             .flat_map(variables)
             .collect();
         let mut folds = Vec::new();
-        for (at, gather) in gathers.iter().enumerate() {
+        let premised = |gather: &Gather| {
             let written = writes && concluded.contains(&gather.gives);
             // In a head it would pick the whole record, `{:m (min ?a)}`.
             let elects = ELECTS.contains(&gather.word.as_str());
-            let premise = read.contains(&gather.gives) || written || elects;
+            read.contains(&gather.gives) || written || elects
+        };
+        // What the rule of a fold reads of another is part of that rule.
+        let mut within = Vec::new();
+        for gather in &gathers {
+            if to == To::Compile && premised(gather) && fold_of(gather, &all).is_some() {
+                every(gather.within.clone(), &mut within);
+            }
+        }
+        let within: BTreeSet<String> = within.into_iter().map(|gather| gather.gives).collect();
+        for (at, gather) in gathers.iter().enumerate() {
+            if within.contains(&gather.gives) {
+                continue;
+            }
+            let premise = premised(gather);
             let said = match (premise, to) {
                 (false, _) => None,
                 (true, To::Show) => folded(gather),
-                (true, To::Compile) => fold_of(gather, &all).map(|(rule, read)| {
-                    folds.push(rule);
+                (true, To::Compile) => fold_of(gather, &all).map(|(rules, read)| {
+                    folds.extend(rules);
                     read
                 }),
             };
@@ -1123,9 +1143,11 @@ fn plain(value: &Syntax) -> &Syntax {
 }
 
 /// A count or a set that a condition reads, as an author names it: what it is
-/// made of, and `(?n = (count ?t))`.
+/// made of, and `(?n = (count ?t))`. What it reads of another, the greatest age
+/// of those as old as that, is named so too, each by itself ([`every`]).
 fn folded(gather: &Gather) -> Option<Vec<Syntax>> {
-    let names = matches!(gather.is, Syntax::Variable(_)) && gather.within.is_empty();
+    let within = gather.within.iter().all(|one| folded(one).is_some());
+    let names = matches!(gather.is, Syntax::Variable(_)) && within;
     if !names || !COUNTED.contains(&gather.word.as_str()) {
         return None;
     }
@@ -1135,12 +1157,19 @@ fn folded(gather: &Gather) -> Option<Vec<Syntax>> {
     Some(said)
 }
 
-/// The rule that folds what `gather` does, and the conditions that read it.
-/// `all` are those of the whole rule.
-fn fold_of(gather: &Gather, all: &[Syntax]) -> Option<(Syntax, Vec<Syntax>)> {
-    let ([of], []) = (gather.of.as_slice(), gather.within.as_slice()) else {
+/// The rule that folds what `gather` does, after those of what it reads of
+/// others, and the conditions that read it. `all` are those of the whole rule.
+fn fold_of(gather: &Gather, all: &[Syntax]) -> Option<(Vec<Syntax>, Vec<Syntax>)> {
+    let [of] = gather.of.as_slice() else {
         return None;
     };
+    let mut rules = Vec::new();
+    let mut when = gather.when.clone();
+    for one in &gather.within {
+        let (others, read) = fold_of(one, &gather.when)?;
+        rules.extend(others);
+        when.extend(read);
+    }
     if !COUNTED.contains(&gather.word.as_str()) {
         return None;
     }
@@ -1163,7 +1192,7 @@ fn fold_of(gather: &Gather, all: &[Syntax]) -> Option<(Syntax, Vec<Syntax>)> {
     let rule = |the: &str| {
         let fold = apply(&gather.word, vec![gather.is.clone()]);
         let parts = vec![
-            (keyword("when"), set(gather.when.clone())),
+            (keyword("when"), set(when.clone())),
             (keyword("assert"), set(vec![fact(the, fold)])),
         ];
         apply("deduce", vec![Syntax::Map(parts)])
@@ -1194,7 +1223,8 @@ fn fold_of(gather: &Gather, all: &[Syntax]) -> Option<(Syntax, Vec<Syntax>)> {
     } else {
         read.push(fact(&the, gives));
     }
-    Some((rule(&the), read))
+    rules.push(rule(&the));
+    Some((rules, read))
 }
 
 /// `(left WORD right)`.

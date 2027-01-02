@@ -33,6 +33,7 @@ use dialog_corpus::{
 use futures_util::future::{self, Either, join_all, ready, try_join, try_join_all};
 use futures_util::stream::Fuse;
 use futures_util::{FutureExt, StreamExt, TryFutureExt, TryStreamExt, ready, stream};
+use std::cell::OnceCell;
 use std::collections::{BTreeSet, HashSet};
 use std::future::{Future, poll_fn};
 use std::mem;
@@ -312,9 +313,11 @@ impl Conjunction {
     ///
     /// [`LeavesOut`]: crate::unmade::LeavesOut
     pub fn made_by(self, maker: impl Fn() -> Maker) -> Self {
+        // One for every step: it holds the whole body.
+        let made = OnceCell::new();
         let hold = |mut plan: Self| {
             for step in plan.steps.iter_mut().filter(|step| step.makes()) {
-                step.hold(maker());
+                step.hold(made.get_or_init(&maker).clone());
             }
             plan
         };
