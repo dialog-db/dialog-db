@@ -71,7 +71,7 @@ use crate::matching::{self, Asked};
 use crate::negation::Negation;
 use crate::parameters::Parameters;
 use crate::planner::fit::{self, Check, Given};
-use crate::planner::{Conjunction, Planner};
+use crate::planner::{Conjunction, Planner, collected};
 use crate::premise::Premise;
 use crate::proposition::Proposition;
 #[cfg(test)]
@@ -1840,7 +1840,14 @@ impl SplitRule {
         let mut slots = Vec::new();
         let mut own = Vec::new();
         let mut base = Vec::new();
-        for premise in rule.analysis().premises() {
+        // The body is planned a few premises at a time, which do not tell what
+        // the others read.
+        let premises: Vec<Premise> = rule.analysis().premises().cloned().collect();
+        let premises = match stored {
+            true => premises,
+            false => collected(premises),
+        };
+        for premise in &premises {
             match in_component(premise, analysis, root, on)? {
                 Some(query) => {
                     // An occurrence names the concept under the

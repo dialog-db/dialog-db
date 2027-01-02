@@ -65,6 +65,22 @@ pub struct Equality {
     /// too ([`Self::meeting`]). Part of a plan, and never of what is stored.
     #[serde(skip)]
     pub meets: Vec<String>,
+    /// The variables of the sets it makes of what other premises read, each of
+    /// which it waits for ([`Self::making`]). Part of a plan, and never of
+    /// what is stored.
+    #[serde(skip)]
+    pub waits: Vec<String>,
+    /// The variables its sets take members into that may hold some of the
+    /// constants written beside them too, and those constants
+    /// ([`Self::holding`]). Part of a plan, and never of what is stored.
+    #[serde(skip)]
+    pub holds: Vec<(String, Vec<Value>)>,
+}
+
+/// The parameter that holds the variable at `at` of those an equality
+/// [waits](Equality::waits) for.
+fn waited(at: usize) -> String {
+    format!("waits-{at}")
 }
 
 /// The kind a side of an equality has: a leaf's own, and any composite's
@@ -154,6 +170,8 @@ impl Equality {
             this: equal(self.this),
             is: equal(self.is),
             meets: self.meets,
+            waits: self.waits,
+            holds: self.holds,
         }
     }
 
@@ -243,6 +261,8 @@ impl Equality {
             this: Pattern::Term(this),
             is: Pattern::Term(is),
             meets: Vec::new(),
+            waits: Vec::new(),
+            holds: Vec::new(),
         }
     }
 
@@ -253,6 +273,8 @@ impl Equality {
             this: this.into(),
             is: is.into(),
             meets: Vec::new(),
+            waits: Vec::new(),
+            holds: Vec::new(),
         }
     }
 
@@ -264,11 +286,126 @@ impl Equality {
     /// `[9 ... ?rest]` builds one tuple from the tuple `["a" "b"]` and from the
     /// set `#{"a" "b"}`, so `?list = [9 ... ?rest]` holds of both. Which of
     /// them `?rest` is, the premise that reads it says, whether it runs before
-    /// or after this. Where no other reads it, it is the tuple.
+    /// or after this. Where no other reads it, it is the tuple. A variable it
+    /// meets already it goes on to: a body planned a few premises at a time is
+    /// told of the others before.
     pub(crate) fn meeting(mut self, read: &HashSet<String>) -> Self {
+        let met = |name: &String| read.contains(name) || self.meets.contains(name);
         let runs = self.tuple_runs().into_iter().map(str::to_string);
-        self.meets = runs.filter(|name| read.contains(name)).collect();
+        self.meets = runs.filter(met).collect();
         self
+    }
+
+    /// This equality with each set that takes members after `...` into
+    /// variables of `known`, those other premises read, the set of what its
+    /// parts are. `None` where it holds no such set.
+    ///
+    /// `#{9 ... ?list}` builds one set from the tuple `["a" "b"]`, from
+    /// `["b" "a" "b"]` and from the set `#{"a" "b"}`, and `#{"a" "b"}` says
+    /// nothing of which. So where another premise reads `?list`, this waits
+    /// for it and makes the set, and is equal to the same values whatever else
+    /// is read.
+    pub(crate) fn making(&self, known: &HashSet<String>) -> Option<Self> {
+        let mut waits = Vec::new();
+        let made = Self {
+            this: self.this.of_known_parts(known, &mut waits),
+            is: self.is.of_known_parts(known, &mut waits),
+            meets: self.meets.clone(),
+            waits: Vec::new(),
+            holds: self.holds.clone(),
+        };
+        waits.sort_unstable();
+        waits.dedup();
+        (!waits.is_empty()).then_some(Self { waits, ..made })
+    }
+
+    /// This equality, which waits for every one of `names`, those of a set it
+    /// makes.
+    pub(crate) fn awaiting(mut self, names: &HashSet<String>) -> Self {
+        self.waits = names.iter().cloned().collect();
+        self.waits.sort_unstable();
+        self
+    }
+
+    /// The constants written beside `run` in the one set of this equality that
+    /// takes members into it ([`Pattern::beside_run`]).
+    pub(crate) fn beside_run(&self, run: &str) -> Option<Vec<Value>> {
+        let holds = |side: &Pattern| {
+            let mut runs = Vec::new();
+            side.set_runs(&mut runs);
+            runs.contains(&run)
+        };
+        match (holds(&self.this), holds(&self.is)) {
+            (true, false) => self.this.beside_run(run),
+            (false, true) => self.is.beside_run(run),
+            _ => None,
+        }
+    }
+
+    /// This equality, which where it gives `run` gives it with and without
+    /// each of `constants`, those it takes out of the set: `?a` is
+    /// `#{9 ... ?rest}` of a `?rest` that holds the `9` too. Where `run` has a
+    /// value already, the set is the one its parts are of that.
+    pub(crate) fn holding(&mut self, run: &str, constants: Vec<Value>) {
+        if !self.holds.iter().any(|(held, _)| held == run) {
+            self.holds.push((run.to_string(), constants));
+        }
+    }
+
+    /// This equality as it takes sets that share `run` after their `...` apart,
+    /// each into a variable of its own ([`Pattern::leaving`]), and as it then
+    /// holds of the one `run`, which it waits for.
+    pub(crate) fn sharing(
+        &self,
+        run: &str,
+        named: &mut impl FnMut(&Term<Any>) -> Term<Any>,
+    ) -> Option<[Self; 2]> {
+        let leaving = Self {
+            this: self.this.leaving(run, named),
+            is: self.is.leaving(run, named),
+            ..self.clone()
+        };
+        let made = self.making(&HashSet::from([run.to_string()]))?;
+        let made = Self {
+            this: made.this.without_gathered_sets(),
+            is: made.is.without_gathered_sets(),
+            ..made
+        };
+        Some([leaving, made])
+    }
+
+    /// Whether a side of this equality that holds a set which takes members
+    /// into `run` is taken apart where `env` is bound: its other side is known,
+    /// and not by `run`.
+    pub(crate) fn gives(&self, run: &str, env: &Environment) -> bool {
+        let takes = |side: &Pattern| {
+            let mut runs = Vec::new();
+            side.set_runs(&mut runs);
+            runs.contains(&run)
+        };
+        let known = |side: &Pattern| !side.variables().contains(&run) && side.is_bound(env);
+        (takes(&self.this) && known(&self.is)) || (takes(&self.is) && known(&self.this))
+    }
+
+    /// What this equality says of its sides beside the sets that take members
+    /// after `...`, as an equality of its own. `None` where it says nothing
+    /// more, or holds no such set.
+    ///
+    /// Beside [`making`](Self::making) it gives the variables that stand
+    /// outside the sets without waiting for those inside.
+    pub(crate) fn beside_sets(&self) -> Option<Self> {
+        if !self.this.gathers_sets() && !self.is.gathers_sets() {
+            return None;
+        }
+        let beside = Self {
+            this: self.this.without_gathered_sets(),
+            is: self.is.without_gathered_sets(),
+            ..self.clone()
+        };
+        let says = |side: &Pattern, other: &Pattern| {
+            side.is_composite() && !side.variables().is_empty() && !other.has_blank()
+        };
+        (says(&beside.this, &beside.is) || says(&beside.is, &beside.this)).then_some(beside)
     }
 
     /// The variables that stand after `...` in a tuple of either side.
@@ -281,7 +418,8 @@ impl Equality {
 
     /// `row`, which `self` extended `base` to, with the others it holds of:
     /// each where a variable it [meets](Self::meeting) is the set of the items
-    /// that `row` holds as a tuple.
+    /// that `row` holds as a tuple, and each where one it [holds](Self::holding)
+    /// has the constants beside it too.
     fn met(&self, base: &Match, row: Match) -> Vec<Match> {
         let mut rows = vec![row];
         for name in &self.meets {
@@ -295,6 +433,24 @@ impl Equality {
                     row
                 });
                 rows.extend(others.collect::<Vec<_>>());
+            }
+        }
+        for (name, constants) in &self.holds {
+            if base.get(name).is_some() {
+                continue;
+            }
+            for constant in constants {
+                let held = rows.iter().filter_map(|row| {
+                    let Some(Value::Composite(set)) = row.value_of(name) else {
+                        return None;
+                    };
+                    let items = set.items().chain([constant.clone()]);
+                    let mut other = row.clone();
+                    other.rebind(name, Value::from(Composite::set(items).ok()?));
+                    Some(other)
+                });
+                let held: Vec<Match> = held.collect();
+                rows.extend(held);
             }
         }
         rows
@@ -324,6 +480,17 @@ impl Equality {
                 cardinality: Cardinality::One,
             },
         );
+        for at in 0..self.waits.len() {
+            schema.insert(
+                waited(at),
+                Field {
+                    description: "Variable of a set that is made of it.".into(),
+                    content_type: None,
+                    requirement: Requirement::Required(None),
+                    cardinality: Cardinality::One,
+                },
+            );
+        }
         schema
     }
 
@@ -334,7 +501,11 @@ impl Equality {
     pub fn estimate(&self, env: &Environment) -> Option<usize> {
         // A side that is only ever built, the set of what its parts
         // are, is no way to bind its variables from the other side.
-        let ready = |side: &Pattern| side.is_bound(env) || !side.builds_only();
+        // With the sets it makes of known variables it takes the rest apart.
+        let ready = |side: &Pattern| match self.waits.as_slice() {
+            [] => side.is_bound(env) || !side.builds_only(),
+            waits => waits.iter().all(|name| env.contains(name)),
+        };
         if (self.this.is_bound(env) | self.is.is_bound(env)) && ready(&self.this) && ready(&self.is)
         {
             Some(EQUALITY_COST)
@@ -351,6 +522,9 @@ impl Equality {
                 Pattern::Term(term) => params.insert(name.to_string(), term.clone()),
                 shape => params.set(name.to_string(), shape.clone()),
             }
+        }
+        for (at, name) in self.waits.iter().enumerate() {
+            params.insert(waited(at), Term::var(name.clone()));
         }
         params
     }
@@ -377,9 +551,20 @@ impl Equality {
         outgrown: impl Fn(ValueLimit, &Match) + ConditionalSend,
     ) -> impl Selection {
         try_stream! {
+            // The sides with the sets of the variables that are known built,
+            // kept from one row to the next.
+            let mut made: Option<(HashSet<String>, Self)> = None;
             for await candidate in selection {
                 let base = candidate?;
-                match (&self.this, &self.is) {
+                let known = self.holds.iter().map(|(name, _)| name);
+                let known = known.filter(|name| base.get(name).is_some());
+                let known: HashSet<String> = known.cloned().collect();
+                if !known.is_empty() && made.as_ref().is_none_or(|(of, _)| *of != known) {
+                    made = self.making(&known).map(|equality| (known.clone(), equality));
+                }
+                let of_known = made.as_ref().filter(|_| !known.is_empty());
+                let sides = of_known.map_or(&self, |(_, equality)| equality);
+                match (&sides.this, &sides.is) {
                     (Pattern::Term(this), Pattern::Term(is)) => {
                         match (base.lookup(this), base.lookup(is)) {
                             // Both Present: yield iff values match, two
@@ -449,7 +634,7 @@ impl Equality {
                         }
                     }
                     (this, is) => {
-                        if self.meets.is_empty() {
+                        if self.meets.is_empty() && self.holds.is_empty() {
                             if let Some(extension) = Self::unify(base, this, is, &outgrown)? {
                                 yield extension;
                             }
