@@ -210,7 +210,7 @@ Only a program that uses the Rust API meets these:
 
 ### A count, a set, a `max` or a `min` stands in no fact that is read
 
-[#PR](https://github.com/dialog-db/dialog-db/pull/PR)
+[#2892](https://github.com/dialog-db/dialog-db/pull/2892)
 
 `(select (item:2 :grocery/tag* (max ?tag)))` answered the greatest tag, and
 `count` there answered a fact nobody stored, `(item:2 :grocery/tag* 2)`. A rule

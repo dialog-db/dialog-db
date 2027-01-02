@@ -747,7 +747,6 @@ pub(crate) fn lift(
         answers: Vec::new(),
     };
     let of_a_head = tree.applies() == Some("select") && matches!(held, Premises::Items(1));
-    let is_select = matches!(held, Premises::Items(0));
     for (index, premise) in written.iter().enumerate() {
         let refused = match (premise.applies(), premise.operand()) {
             (Some("unless"), Some(negated)) => negated.items.iter().find_map(|held| {
